@@ -42,6 +42,7 @@
 #include <QDebug>       // For debug logging
 #include <QDateTime>
 #include <QPainter>
+#include <QPointer>
 #include <QFont>
 #include <QVector3D>
 #include <QDialog>
@@ -61,6 +62,10 @@
 #include <QTabWidget>
 #include <QTabBar>
 #include <QSplitter>
+#include <QSaveFile>
+#include <QScopedValueRollback>
+#include <QShortcut>
+#include <QKeyEvent>
 #include <QEvent>
 #include <QCheckBox>
 #include <QComboBox>
@@ -86,6 +91,39 @@ namespace
 const QString deviceShareKey = QStringLiteral("Layout/DeviceWidthFraction");
 constexpr int compactWindowWidth = 1380;
 constexpr int workspaceHandleWidth = 30;
+
+QString programPathKey(const QString& path)
+{
+    if (path.isEmpty())
+        return {};
+    const QFileInfo file(path);
+    QString key = file.canonicalFilePath();
+    if (key.isEmpty()) {
+        const QString parent = QFileInfo(file.absolutePath()).canonicalFilePath();
+        key = QDir(parent.isEmpty() ? file.absolutePath() : parent).filePath(file.fileName());
+    }
+#ifdef Q_OS_WIN
+    key = key.toCaseFolded();
+#endif
+    return key;
+}
+
+class ProgramFindEdit final : public QLineEdit
+{
+public:
+    using QLineEdit::QLineEdit;
+    std::function<void()> closeSearch;
+protected:
+    void keyPressEvent(QKeyEvent* event) override
+    {
+        if (event->key() == Qt::Key_Escape && closeSearch) {
+            closeSearch();
+            event->accept();
+            return;
+        }
+        QLineEdit::keyPressEvent(event);
+    }
+};
 
 int manualCommandTimeoutMs(const QString& deviceId, const QString& command)
 {
@@ -415,7 +453,21 @@ void RobotWindow::InitOtherThreadObjects()
     thread->start();
 
     connect(DeviceManagerInstance, SIGNAL(GotDeviceInfo(QString)), this, SLOT(GetDeviceInfo(QString)));
-    connect(this, &RobotWindow::ChangeDeviceState, DeviceManagerInstance, &DeviceManager::SetDeviceState);
+    for (const auto& id : std::as_const(m_removedSerialDevices))
+        QMetaObject::invokeMethod(DeviceManagerInstance, "SetDeviceExcluded", Qt::QueuedConnection,
+                                  Q_ARG(QString, id), Q_ARG(bool, true));
+    connect(this, &RobotWindow::ChangeDeviceState, this,
+            [this](const QString& id, bool open, const QString& address, int baudrate) {
+        if (open && m_removedSerialDevices.contains(id)) {
+            statusBar()->showMessage(tr("Restore this device in Devices before connecting it."), 5000);
+            return;
+        }
+        if (open)
+            m_openingInventoryDevices.insert(id);
+        QMetaObject::invokeMethod(DeviceManagerInstance, "SetDeviceState", Qt::QueuedConnection,
+                                  Q_ARG(QString, id), Q_ARG(bool, open),
+                                  Q_ARG(QString, address), Q_ARG(int, baudrate));
+    });
     connect(DeviceManagerInstance, SIGNAL(Log(QString,QString,int)), this, SLOT(UpdateTermite(QString,QString,int)));
     connect(DeviceManagerInstance, SIGNAL(DeviceResponded(QString,QString)), this, SLOT(GetDeviceResponse(QString,QString)));
 
@@ -1189,6 +1241,7 @@ void RobotWindow::InitObjectDetectingModule()
             if (m_detectorCamera && frame.inputEpoch==m_cameraInputEpoch && frame.isValid()) {
                 const QSize old(m_calibrationFrame.cols,m_calibrationFrame.rows);
                 m_calibrationFrame=frame.image;
+                m_cachedVisionFrameAge.start();
                 const QSize current(frame.image.cols,frame.image.rows);
                 const auto key=sceneVisionKey();
                 if (old!=current && !key.isEmpty()) {
@@ -1581,7 +1634,14 @@ void RobotWindow::InitGcodeEditorModule()
     ui->tvGcodeExplorer->header()->setSectionHidden(2, true); // ?n c?t Type
     ui->tvGcodeExplorer->header()->setSectionHidden(3, true); // ?n c?t Type
 
-    QObject::connect(ui->tvGcodeExplorer, &QTreeView::clicked, this, &RobotWindow::LoadGcodeFromFileToEditor);
+    connect(ui->tvGcodeExplorer, &QTreeView::clicked, this, &RobotWindow::LoadGcodeFromFileToEditor);
+    for (const auto key : {Qt::Key_Return, Qt::Key_Enter}) {
+        auto* openSelection = new QShortcut(QKeySequence(key), ui->tvGcodeExplorer);
+        openSelection->setContext(Qt::WidgetShortcut);
+        connect(openSelection, &QShortcut::activated, this, [this] {
+            LoadGcodeFromFileToEditor(ui->tvGcodeExplorer->currentIndex());
+        });
+    }
 
     QObject::connect(ui->tbBackGcodeFolder, &QPushButton::clicked, this, &RobotWindow::BackParentExplorer);
 
@@ -1807,18 +1867,17 @@ void RobotWindow::InitGScriptWorkspace()
     auto* inspector = new GScriptVariableInspector(ProjectName, editor->viewport());
     connect(editor, &CodeEditor::variableClicked, inspector,
             [this, inspector](const QString& name, const QRect& anchor, bool mayBeLocal) {
-        if (!ui->cbEditGcodeLock->isChecked())
-            inspector->inspect(name, anchor, mayBeLocal);
+        inspector->inspect(name, anchor, mayBeLocal);
     });
     connect(editor, &QTextEdit::textChanged, inspector, &QWidget::hide);
     connect(editor->verticalScrollBar(), &QScrollBar::valueChanged, inspector, &QWidget::hide);
     connect(editor->horizontalScrollBar(), &QScrollBar::valueChanged, inspector, &QWidget::hide);
-    connect(ui->cbEditGcodeLock, &QCheckBox::toggled, inspector, &QWidget::hide);
     connect(ui->twModule, &QTabWidget::currentChanged, inspector, &QWidget::hide);
     connect(ui->twGcodeEditor, &QTabWidget::currentChanged, inspector, &QWidget::hide);
     connect(ui->cbProgramThreadID, QOverload<int>::of(&QComboBox::currentIndexChanged), inspector, &QWidget::hide);
 
     QFrame* statusBar = new QFrame(programTab);
+    m_programStatusBar = statusBar;
     statusBar->setObjectName("gscriptStatusBar");
     statusBar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     QVBoxLayout* statusLayout = new QVBoxLayout(statusBar);
@@ -1827,6 +1886,8 @@ void RobotWindow::InitGScriptWorkspace()
 
     gscriptStatusLabel = new QLabel(tr("Ready"), statusBar);
     gscriptStatusLabel->setObjectName("gscriptStatusLabel");
+    gscriptValidationLabel = new QLabel(programTab);
+    gscriptValidationLabel->setObjectName("gscriptValidationLabel");
     cellStateLabel = new QLabel(statusBar);
     cellStateLabel->setObjectName("cellStateLabel");
     cellResetButton = new QPushButton(tr("Reset fault"), statusBar);
@@ -1850,7 +1911,7 @@ void RobotWindow::InitGScriptWorkspace()
     gscriptValidateButton->setToolTip(tr("Analyze the program without moving any device"));
     gscriptDetailsButton = new QToolButton(statusBar);
     gscriptDetailsButton->setObjectName("gscriptDetailsButton");
-    gscriptDetailsButton->setText(tr("Details"));
+    gscriptDetailsButton->setText(tr("Inspect"));
     gscriptDetailsButton->setCheckable(true);
     gscriptDetailsButton->setToolTip(tr("Show problems, watched variables, threads and the device console"));
     gscriptStatusLabel->setWordWrap(true);
@@ -1860,16 +1921,10 @@ void RobotWindow::InitGScriptWorkspace()
     healthRow->addWidget(cellResetButton);
     healthRow->addWidget(programReconnectButton);
     statusLayout->addLayout(healthRow);
-    auto* validationRow = new QHBoxLayout;
-    validationRow->addWidget(gscriptStatusLabel, 1);
-    validationRow->addWidget(gscriptCursorLabel);
-    statusLayout->addLayout(validationRow);
-    auto* actionsRow = new QHBoxLayout;
-    actionsRow->addWidget(gscriptSignatureLabel, 1);
-    actionsRow->addWidget(gscriptDetailsButton);
-    actionsRow->addWidget(gscriptTemplateButton);
-    actionsRow->addWidget(gscriptValidateButton);
-    statusLayout->addLayout(actionsRow);
+    healthRow->insertWidget(1, gscriptStatusLabel, 3);
+    cellStateLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    gscriptTemplateButton->hide();
+    gscriptValidateButton->hide();
 
     gscriptInspectionTabs = new QTabWidget(programTab);
     gscriptInspectionTabs->setObjectName("gscriptInspectionTabs");
@@ -1905,6 +1960,9 @@ void RobotWindow::InitGScriptWorkspace()
     watchControls->addWidget(gscriptWatchEdit, 1);
     watchControls->addWidget(addWatchButton);
     watchControls->addWidget(removeWatchButton);
+    ui->pbAddPositionVariable->setText(tr("Capture position…"));
+    ui->pbAddPositionVariable->setMaximumWidth(QWIDGETSIZE_MAX);
+    watchControls->addWidget(ui->pbAddPositionVariable);
     gscriptWatchTable = new QTableWidget(0, 3, watchPage);
     gscriptWatchTable->setObjectName("gscriptWatchTable");
     gscriptWatchTable->setHorizontalHeaderLabels({tr("Variable"), tr("Value"), tr("Type")});
@@ -1921,19 +1979,19 @@ void RobotWindow::InitGScriptWorkspace()
     QWidget* threadsPage = new QWidget(gscriptInspectionTabs);
     QVBoxLayout* threadsLayout = new QVBoxLayout(threadsPage);
     threadsLayout->setContentsMargins(0, 0, 0, 0);
-    gscriptThreadTable = new QTableWidget(0, 5, threadsPage);
+    gscriptThreadTable = new QTableWidget(0, 6, threadsPage);
     gscriptThreadTable->setObjectName("gscriptThreadTable");
     gscriptThreadTable->setHorizontalHeaderLabels(
-        {tr("Thread"), tr("State"), tr("Line"), tr("Device"), tr("Detail")});
-    for (int column = 0; column < 4; ++column)
+        {tr("Worker"), tr("Program"), tr("State"), tr("Line"), tr("Device"), tr("Detail")});
+    for (int column = 0; column < 5; ++column)
         gscriptThreadTable->horizontalHeader()->setSectionResizeMode(
             column, QHeaderView::ResizeToContents);
-    gscriptThreadTable->horizontalHeader()->setSectionResizeMode(4, QHeaderView::Stretch);
+    gscriptThreadTable->horizontalHeader()->setSectionResizeMode(5, QHeaderView::Stretch);
     gscriptThreadTable->verticalHeader()->setVisible(false);
     gscriptThreadTable->setSelectionBehavior(QAbstractItemView::SelectRows);
     gscriptThreadTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
     threadsLayout->addWidget(gscriptThreadTable);
-    gscriptInspectionTabs->addTab(threadsPage, tr("Threads"));
+    gscriptInspectionTabs->addTab(threadsPage, tr("Workers"));
     connect(gscriptThreadTable, &QTableWidget::cellDoubleClicked,
             this, [this](int row, int) {
         if (row >= 0 && row < GcodeScripts.size())
@@ -1950,19 +2008,23 @@ void RobotWindow::InitGScriptWorkspace()
     ui->verticalLayout_3->setStretch(1, 1);
     programLayout->setStretch(programLayout->indexOf(ui->pteGcodeArea), 1);
     programLayout->addWidget(gscriptInspectionTabs);
-    programLayout->addWidget(statusBar);
+    auto* footer = new QHBoxLayout;
+    footer->setContentsMargins(4, 0, 4, 0);
+    footer->addWidget(gscriptValidationLabel);
+    footer->addWidget(gscriptSignatureLabel, 1);
+    footer->addWidget(gscriptCursorLabel);
+    ui->cbGScriptEditorZoom->setAccessibleName(tr("Editor zoom"));
+    ui->cbGScriptEditorZoom->setToolTip(tr("Editor zoom"));
+    footer->addWidget(ui->cbGScriptEditorZoom);
+    footer->addWidget(gscriptDetailsButton);
+    programLayout->addLayout(footer);
     gscriptInspectionTabs->hide();
     connect(gscriptDetailsButton, &QToolButton::toggled,
             gscriptInspectionTabs, &QWidget::setVisible);
-
-    // Source selection fits on the thread toolbar; it does not need a title row.
-    ui->horizontalLayout_120->removeWidget(ui->cbProgramSource);
-    ui->horizontalLayout_114->insertWidget(2, ui->cbProgramSource);
-    ui->cbProgramSource->setToolTip(tr("Program file source"));
-    ui->cbProgramSource->setAccessibleName(tr("Program file source"));
-    ui->robotTitile_18->hide();
-    ui->horizontalLayout_2->setStretch(0, 1);
-    ui->horizontalLayout_2->setStretch(1, 4);
+    connect(gscriptDetailsButton, &QToolButton::toggled, this, [this](bool visible) {
+        if (visible) RefreshGScriptRuntimePanels();
+    });
+    connect(gscriptInspectionTabs, &QTabWidget::currentChanged, this, &RobotWindow::RefreshGScriptRuntimePanels);
 
     connect(gscriptValidateButton, &QPushButton::clicked,
             this, &RobotWindow::ValidateGScriptNow);
@@ -2073,9 +2135,6 @@ void RobotWindow::InitGScriptWorkspace()
 
     ui->pbExecuteGcodes->setText(tr("Run"));
     ui->pbExecuteGcodes->setToolTip(tr("Validate and run the complete program"));
-    ui->cbEditGcodeLock->setText(tr("Safe line run"));
-    ui->cbEditGcodeLock->setToolTip(
-        tr("When enabled, clicking a source line can execute only that line"));
     if (m_cellSupervisor)
         updateCellStateUi(m_cellSupervisor->state(), m_cellSupervisor->stateName(),
                           m_cellSupervisor->faultReason());
@@ -2088,7 +2147,11 @@ void RobotWindow::updateProgramReconnect()
 {
     if (!programReconnectButton)
         return;
-    const QString device = m_deviceCommandBroker->queryReconnectDevices().value(0);
+    const auto devices = m_deviceCommandBroker->queryReconnectDevices();
+    const auto eligible = std::find_if(devices.cbegin(), devices.cend(), [this](const QString& id) {
+        return !m_removedSerialDevices.contains(id);
+    });
+    const QString device = eligible != devices.cend() ? *eligible : QString();
     const QString port = m_inventoryPorts.value(device);
     programReconnectButton->setProperty("robot", device);
     programReconnectButton->setVisible(!device.isEmpty() && !port.isEmpty() && port != "NONE" &&
@@ -2136,7 +2199,7 @@ void RobotWindow::RefreshGScriptRuntimePanels()
         return;
 
     VariableManager& variables = VariableManager::instance();
-    if (gscriptWatchTable && ui->pteGcodeArea) {
+    if (gscriptWatchTable && gscriptWatchTable->isVisible() && ui->pteGcodeArea) {
         const int documentRevision = ui->pteGcodeArea->document()->revision();
         if (documentRevision != gscriptWatchDocumentRevision) {
             gscriptAutomaticWatch = GScriptEditorSupport::referencedVariables(
@@ -2196,7 +2259,7 @@ void RobotWindow::RefreshGScriptRuntimePanels()
         gscriptWatchTable->setUpdatesEnabled(true);
     }
 
-    if (gscriptThreadTable) {
+    if (gscriptThreadTable && gscriptThreadTable->isVisible()) {
         gscriptThreadTable->setUpdatesEnabled(false);
         gscriptThreadTable->setRowCount(GcodeScripts.size());
         for (int row = 0; row < GcodeScripts.size(); ++row) {
@@ -2235,20 +2298,72 @@ void RobotWindow::RefreshGScriptRuntimePanels()
 
             QTableWidgetItem* deviceItem = new QTableWidgetItem(device);
             deviceItem->setToolTip(command);
-            gscriptThreadTable->setItem(row, 0, new QTableWidgetItem(id));
-            gscriptThreadTable->setItem(row, 1, stateItem);
-            gscriptThreadTable->setItem(row, 2,
+            auto* workerItem = new QTableWidgetItem(tr("Worker %1").arg(row + 1));
+            workerItem->setToolTip(id);
+            const QString file = variables.getVarScoped(ProjectName, runtimePrefix + "Program").toString();
+            const auto title = row == m_editorProgramWorker ? ui->twGcodeEditor->tabText(0)
+                : m_programDrafts.value(row).title;
+            gscriptThreadTable->setItem(row, 0, workerItem);
+            gscriptThreadTable->setItem(row, 1, new QTableWidgetItem(!file.isEmpty() && script &&
+                script->IsRunning() ? file : title.isEmpty() ? tr("Untitled") : title));
+            gscriptThreadTable->setItem(row, 2, stateItem);
+            gscriptThreadTable->setItem(row, 3,
                 new QTableWidgetItem(line.isValid() ? line.toString() : QStringLiteral("—")));
-            gscriptThreadTable->setItem(row, 3, deviceItem);
-            gscriptThreadTable->setItem(row, 4, new QTableWidgetItem(detail));
+            gscriptThreadTable->setItem(row, 4, deviceItem);
+            auto* detailItem = new QTableWidgetItem(detail);
+            detailItem->setToolTip(detail);
+            gscriptThreadTable->setItem(row, 5, detailItem);
         }
         gscriptThreadTable->setUpdatesEnabled(true);
     }
+    refreshProgramRunSummary();
+}
+
+void RobotWindow::refreshProgramRunSummary()
+{
+    if (!m_programWorkers)
+        return;
+    const int active = std::count_if(GcodeScripts.cbegin(), GcodeScripts.cend(),
+        [](GcodeScript* worker) { return worker && worker->IsRunning(); });
+    const auto title = active ? tr("Workers (%1 running)").arg(active) : tr("Workers");
+    if (m_programWorkers->text() != title)
+        m_programWorkers->setText(title);
+}
+
+void RobotWindow::refreshProgramTargets()
+{
+    if (!m_programTarget)
+        return;
+    const QSignalBlocker block(m_programTarget);
+    const auto saved = VariableManager::instance().getVarScoped(ProjectName, "Program.DefaultRobot");
+    const QString previous = saved.isValid() ? saved.toString() : m_programTarget->currentData().toString();
+    QList<QPair<QString, QString>> choices;
+    for (const auto& id : std::as_const(m_inventoryIds)) {
+        if (!id.startsWith("robot"))
+            continue;
+        const auto name = tr("Robot %1").arg(getIDfromName(id) + 1);
+        choices.append({m_onlineDevices.contains(id) ? name : tr("%1 (offline)").arg(name), id});
+    }
+    if (choices.isEmpty())
+        choices.append({tr("No robot"), QStringLiteral("unassigned")});
+    if (saved.isValid() && !previous.isEmpty() && previous.startsWith("robot") &&
+        std::none_of(choices.cbegin(), choices.cend(), [&previous](const auto& item) { return item.second == previous; }))
+        choices.prepend({tr("Robot %1 (unavailable)").arg(getIDfromName(previous) + 1), previous});
+    bool unchanged = choices.size() == m_programTarget->count();
+    for (int i = 0; unchanged && i < choices.size(); ++i)
+        unchanged = m_programTarget->itemText(i) == choices[i].first &&
+                    m_programTarget->itemData(i).toString() == choices[i].second;
+    if (!unchanged) {
+        m_programTarget->clear();
+        for (const auto& item : choices)
+            m_programTarget->addItem(item.first, item.second);
+    }
+    m_programTarget->setCurrentIndex(qMax(0, m_programTarget->findData(previous)));
 }
 
 void RobotWindow::ShowGScriptTemplateWizard()
 {
-    if (!ui || !ui->pteGcodeArea)
+    if (!ui || !ui->pteGcodeArea || !canEditSelectedProgram())
         return;
 
     QDialog dialog(this);
@@ -2352,30 +2467,7 @@ void RobotWindow::ShowGScriptTemplateWizard()
         generated = GScriptEditorSupport::robotTemplate(options);
     }
 
-    const QString current = ui->pteGcodeArea->toPlainText();
-    if (!current.trimmed().isEmpty()) {
-        QMessageBox choice(this);
-        choice.setIcon(QMessageBox::Question);
-        choice.setWindowTitle(tr("Insert generated G-Script"));
-        choice.setText(tr("The current editor is not empty."));
-        QPushButton* replaceButton = choice.addButton(tr("Replace editor"), QMessageBox::AcceptRole);
-        QPushButton* appendButton = choice.addButton(tr("Append"), QMessageBox::ActionRole);
-        choice.addButton(QMessageBox::Cancel);
-        choice.setDefaultButton(replaceButton);
-        choice.exec();
-        if (choice.clickedButton() == replaceButton)
-            ui->pteGcodeArea->setPlainText(generated);
-        else if (choice.clickedButton() == appendButton)
-            ui->pteGcodeArea->setPlainText(current.trimmed() + "\n\n" + generated);
-        else
-            return;
-    } else {
-        ui->pteGcodeArea->setPlainText(generated);
-    }
-    ui->pteGcodeArea->moveCursor(QTextCursor::Start);
-    ValidateGScriptNow();
-    RefreshGScriptAssistant();
-    RefreshGScriptRuntimePanels();
+    newProgramDocument(generated, tr("Untitled template"));
 }
 
 void RobotWindow::InitGScriptHelp()
@@ -2495,7 +2587,6 @@ void RobotWindow::InitEvents()
     connect(ui->pbExecuteGcodes, SIGNAL(clicked(bool)), this, SLOT(ExecuteProgram()));
     connect(ui->pbBlockly, &QToolButton::clicked, this, &RobotWindow::OpenBlocklyEditor);
     ui->pbBlockly->setVisible(false);
-    connect(ui->pteGcodeArea, SIGNAL(lineClicked(int, QString)), this, SLOT(ExecuteCurrentLine(int, QString)));
     connect(ui->pteGcodeArea, SIGNAL(textChanged()), this, SLOT(OnEditorTextChanged()));
     // ------------ Jogging -----------
 
@@ -2566,7 +2657,6 @@ void RobotWindow::InitEvents()
 	connect(ui->pbFormat, SIGNAL(clicked(bool)), this, SLOT(StandardFormatEditor()));
 	connect(ui->pbOpenGcodeDocs, SIGNAL(clicked(bool)), this, SLOT(OpenGcodeReference()));
 
-    connect(ui->cbEditGcodeLock, SIGNAL(stateChanged(int)), ui->pteGcodeArea, SLOT(setLockState(int)));
     connect(ui->cbGScriptEditorZoom, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &RobotWindow::changeFontSize);
 
     //------------ Image Processing -----------
@@ -3010,26 +3100,55 @@ void RobotWindow::LoadGcodeFromFileToEditor(const QModelIndex &index)
     const QString filePath = explorerModel.filePath(index);
     if (!QFileInfo(filePath).isFile())
         return;
-
-    if (ui->pbExecuteGcodes->isChecked() == true)
-    {
-        ui->pbExecuteGcodes->click();
-    }
-
-    if (hasUnsavedGcodeText())
-    {
-        SaveProgram();
-        if (hasUnsavedGcodeText())
-            return;
-    }
-
+    auto* worker = GcodeScripts.value(ui->cbProgramThreadID->currentIndex());
+    if (worker && QFileInfo(worker->GetProgramPath()) == QFileInfo(filePath))
+        return;
     LoadGcode(filePath);
+}
+
+bool RobotWindow::canEditSelectedProgram() const
+{
+    return canEditProgramWorker(ui->cbProgramThreadID->currentIndex());
+}
+
+bool RobotWindow::canEditProgramWorker(int workerIndex) const
+{
+    auto* worker = GcodeScripts.value(workerIndex);
+    return worker && !worker->IsRunning() && !m_pendingGScriptStarts.contains(workerIndex);
+}
+
+bool RobotWindow::prepareProgramReplacement()
+{
+    if (!canEditSelectedProgram()) {
+        statusBar()->showMessage(tr("Select an idle worker to open or create a program."), 5000);
+        return false;
+    }
+    if (!hasUnsavedGcodeText())
+        return true;
+    const auto answer = QMessageBox::question(this, tr("Unsaved program"),
+        tr("Save your changes before replacing this program?"),
+        QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
+    return (answer == QMessageBox::Discard || (answer == QMessageBox::Save && saveProgramDocument(false))) &&
+           canEditSelectedProgram();
+}
+
+void RobotWindow::openProgramDialog()
+{
+    if (!canEditSelectedProgram()) {
+        statusBar()->showMessage(tr("Select an idle worker to open a program."), 5000);
+        return;
+    }
+    const QString path = QFileDialog::getOpenFileName(this, tr("Open program"),
+        ui->leGcodeExplorer->text(), tr("G-Script programs (*.gcode *.gscript *.nc *.dtgc *.txt);;All files (*)"));
+    if (!path.isEmpty())
+        LoadGcode(path);
 }
 
 void RobotWindow::LoadGcode(QString filePath)
 {
     const int threadId = ui->cbProgramThreadID->currentIndex();
-    if (threadId < 0 || threadId >= GcodeScripts.size())
+    if (!GcodeScripts.value(threadId) || !prepareProgramReplacement() ||
+        threadId != ui->cbProgramThreadID->currentIndex())
         return;
     QFile file(filePath);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
@@ -3052,6 +3171,23 @@ void RobotWindow::LoadGcode(QString filePath)
     ProgramStartPage::rememberFile(ProjectName, info.absoluteFilePath());
     if (m_programEditorStack) m_programEditorStack->setCurrentIndex(1);
     markGcodeEditorClean();
+    ui->pteGcodeArea->setFocus();
+}
+
+void RobotWindow::newProgramDocument(const QString& source, const QString& title)
+{
+    if (!prepareProgramReplacement())
+        return;
+    auto* worker = GcodeScripts.value(ui->cbProgramThreadID->currentIndex());
+    if (!worker)
+        return;
+    worker->SetProgramPath(QString());
+    worker->SetGcodeScript(source);
+    ui->pteGcodeArea->setPlainText(source);
+    ui->twGcodeEditor->setTabText(0, title);
+    markGcodeEditorClean();
+    m_programEditorStack->setCurrentIndex(1);
+    ui->pteGcodeArea->setFocus();
 }
 
 void RobotWindow::setupProgramStart()
@@ -3059,41 +3195,247 @@ void RobotWindow::setupProgramStart()
     auto* layout = ui->verticalLayout;
     m_programEditorStack = new QStackedWidget(ui->tGcodeEditor);
     auto* start = new ProgramStartPage;
-    auto* editor = new QWidget;
+    auto* editor = new QWidget(m_programEditorStack);
+    editor->setObjectName("programEditorWorkspace");
     auto* editorLayout = new QVBoxLayout(editor);
-    editorLayout->setContentsMargins(0, 0, 0, 0);
-    // Wrap the entire code view (including Run), not the optional Blocks tab.
-    for (QWidget* part : QList<QWidget*>{ui->robotTitile_16, ui->frame_53}) {
+    editorLayout->setContentsMargins(4, 4, 4, 4);
+    editorLayout->setSpacing(6);
+    // Keep the legacy widgets for compatibility with the generated UI and plugins,
+    // but only mount the controls that belong to the new workspace.
+    for (auto* part : {ui->robotTitile_16, ui->frame_53}) {
         layout->removeWidget(part);
-        editorLayout->addWidget(part, part == ui->frame_53 ? 1 : 0);
+        part->hide();
     }
+    const auto makeButton = [editor](const QString& text, const char* name) {
+        auto* button = new QPushButton(text, editor);
+        button->setObjectName(QString::fromLatin1(name));
+        return button;
+    };
+    auto* fileRow = new QHBoxLayout;
+    auto* files = new QToolButton(editor);
+    files->setObjectName("programFilesToggle");
+    files->setText(tr("Files"));
+    files->setCheckable(true);
+    files->setToolTip(tr("Show or hide the program file browser"));
+    m_programTitle = new QLabel(tr("Untitled"), editor);
+    m_programTitle->setObjectName("programDocumentTitle");
+    m_programTitle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    auto titleFont = m_programTitle->font();
+    titleFont.setBold(true);
+    m_programTitle->setFont(titleFont);
+    const auto createBlankProgram = [this] { newProgramDocument({}, tr("Untitled")); };
+    auto* newProgram = makeButton(tr("New"), "programNew");
+    newProgram->setAccessibleName(tr("New program"));
+    newProgram->setToolTip(tr("Create a new program (%1)")
+        .arg(QKeySequence(QKeySequence::New).toString(QKeySequence::NativeText)));
+    auto* open = makeButton(tr("Open…"), "programOpen");
+    ui->pbSaveGcode->setText(tr("Save"));
+    ui->pbSaveGcode->setAccessibleName(tr("Save program"));
+    ui->pbSaveGcode->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    ui->pbSaveGcode->setToolTip(tr("Save program (Ctrl+S)"));
+    ui->pbSaveGcode->setAutoRaise(false);
+    ui->pbSaveGcode->setMaximumWidth(QWIDGETSIZE_MAX);
+    ui->pbSaveGcode->setMinimumWidth(58);
+    auto* more = new QToolButton(editor);
+    more->setObjectName("programMore");
+    more->setText(tr("More"));
+    more->setPopupMode(QToolButton::InstantPopup);
+    auto* commands = new QMenu(more);
+    commands->addAction(tr("New from template…"), this, &RobotWindow::ShowGScriptTemplateWizard);
+    commands->addAction(tr("Save as…"), this, [this] { saveProgramDocument(true); });
+    commands->addSeparator();
+    commands->addAction(tr("Format code"), this, [this] { if (canEditSelectedProgram()) StandardFormatEditor(); });
+    commands->addAction(tr("Validate syntax"), this, &RobotWindow::ValidateGScriptNow);
+    m_runCurrentProgramLine = commands->addAction(tr("Run current line…"), this, &RobotWindow::runCurrentProgramLine);
+    commands->addSeparator();
+    commands->addAction(tr("G-Script reference"), this, [this] {
+        QDialog reference(this);
+        reference.setWindowTitle(tr("G-Script reference"));
+        reference.resize(760, 620);
+        auto* root = new QVBoxLayout(&reference);
+        auto* text = new QTextBrowser(&reference);
+        text->setSearchPaths(ui->tbGcodeScriptHelp->searchPaths());
+        text->setHtml(ui->tbGcodeScriptHelp->toHtml());
+        root->addWidget(text);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &reference);
+        connect(buttons, &QDialogButtonBox::rejected, &reference, &QDialog::reject);
+        root->addWidget(buttons);
+        reference.exec();
+    });
+    connect(commands, &QMenu::aboutToShow, this, [this] {
+        m_runCurrentProgramLine->setEnabled(canEditSelectedProgram() &&
+                                          !ui->pteGcodeArea->textCursor().block().text().trimmed().isEmpty());
+    });
+    more->setMenu(commands);
+    fileRow->addWidget(files);
+    fileRow->addWidget(m_programTitle, 1);
+    auto* findButton = makeButton(tr("Find"), "programFind");
+    findButton->setToolTip(tr("Find in this program (Ctrl+F)"));
+    for (auto* button : {static_cast<QWidget*>(newProgram), static_cast<QWidget*>(open),
+                         static_cast<QWidget*>(ui->pbSaveGcode),
+                         static_cast<QWidget*>(findButton), static_cast<QWidget*>(more)})
+        fileRow->addWidget(button);
+    editorLayout->addLayout(fileRow);
+    connect(newProgram, &QPushButton::clicked, this, createBlankProgram);
+    connect(open, &QPushButton::clicked, this, &RobotWindow::openProgramDialog);
+
+    auto* findBar = new QWidget(editor);
+    findBar->setObjectName("programFindBar");
+    auto* findLayout = new QHBoxLayout(findBar);
+    findLayout->setContentsMargins(0, 0, 0, 0);
+    auto* query = new ProgramFindEdit(findBar);
+    query->setObjectName("programFindQuery");
+    query->setPlaceholderText(tr("Find text"));
+    query->setAccessibleName(tr("Find in program"));
+    auto* previousMatch = new QPushButton(tr("Previous"), findBar);
+    auto* nextMatch = new QPushButton(tr("Next"), findBar);
+    auto* closeFind = new QPushButton(tr("Close"), findBar);
+    auto* findStatus = new QLabel(findBar);
+    findStatus->setObjectName("programFindStatus");
+    findLayout->addWidget(query, 1);
+    findLayout->addWidget(findStatus);
+    findLayout->addWidget(previousMatch);
+    findLayout->addWidget(nextMatch);
+    findLayout->addWidget(closeFind);
+    findBar->hide();
+    const auto showFind = [findBar, query, this] {
+        const auto selection = ui->pteGcodeArea->textCursor().selectedText();
+        if (!selection.isEmpty() && !selection.contains(QChar::ParagraphSeparator))
+            query->setText(selection);
+        findBar->show();
+        query->setFocus();
+        query->selectAll();
+    };
+    const auto search = [this, query, findStatus](bool reverse) {
+        if (query->text().isEmpty())
+            return;
+        auto* text = ui->pteGcodeArea;
+        const auto flags = reverse ? QTextDocument::FindFlags(QTextDocument::FindBackward)
+                                   : QTextDocument::FindFlags();
+        auto result = text->document()->find(query->text(), text->textCursor(), flags);
+        if (result.isNull()) {
+            QTextCursor edge(text->document());
+            edge.movePosition(reverse ? QTextCursor::End : QTextCursor::Start);
+            result = text->document()->find(query->text(), edge, flags);
+        }
+        findStatus->setText(result.isNull() ? tr("No match") : QString());
+        if (!result.isNull()) {
+            text->setTextCursor(result);
+            text->ensureCursorVisible();
+        }
+    };
+    const auto hideFind = [this, findBar] { findBar->hide(); ui->pteGcodeArea->setFocus(); };
+    connect(findButton, &QPushButton::clicked, this, showFind);
+    connect(query, &QLineEdit::returnPressed, this, [search] { search(false); });
+    connect(query, &QLineEdit::textChanged, findStatus, &QLabel::clear);
+    connect(previousMatch, &QPushButton::clicked, this, [search] { search(true); });
+    connect(nextMatch, &QPushButton::clicked, this, [search] { search(false); });
+    connect(closeFind, &QPushButton::clicked, this, hideFind);
+    query->closeSearch = hideFind;
+
+    auto* runRow = new QHBoxLayout;
+    runRow->addWidget(new QLabel(tr("Worker"), editor));
+    runRow->addWidget(ui->cbProgramThreadID);
+    ui->cbProgramThreadID->setAccessibleName(tr("Program worker"));
+    m_programWorkers = makeButton(tr("Workers"), "programWorkersButton");
+    runRow->addWidget(m_programWorkers);
+    runRow->addStretch();
+    runRow->addWidget(new QLabel(tr("Default robot"), editor));
+    m_programTarget = new QComboBox(editor);
+    m_programTarget->setObjectName("programDefaultRobot");
+    m_programTarget->setAccessibleName(tr("Default robot"));
+    m_programTarget->setToolTip(tr("Target for robot commands without an explicit device ID."));
+    runRow->addWidget(m_programTarget);
+    runRow->addWidget(ui->pbExecuteGcodes);
+    editorLayout->addLayout(runRow);
+    editorLayout->addWidget(m_programStatusBar);
+    editorLayout->addWidget(findBar);
+    connect(m_programWorkers, &QPushButton::clicked, this, [this] {
+        gscriptDetailsButton->setChecked(true);
+        gscriptInspectionTabs->setCurrentWidget(gscriptThreadTable->parentWidget());
+    });
+    connect(m_programTarget, qOverload<int>(&QComboBox::activated), this, [this] {
+        auto& vars = VariableManager::instance();
+        vars.updateVarScoped(ProjectName, "Program.DefaultRobot", m_programTarget->currentData());
+        vars.scheduleSave();
+    });
+    refreshProgramTargets();
+
+    auto* split = new QSplitter(Qt::Horizontal, editor);
+    split->setChildrenCollapsible(false);
+    auto* browser = new QWidget(split);
+    browser->setObjectName("programFilesPane");
+    browser->setMinimumWidth(160);
+    browser->setMaximumWidth(390);
+    auto* browserLayout = new QVBoxLayout(browser);
+    browserLayout->setContentsMargins(0, 0, 4, 0);
+    auto* folderRow = new QHBoxLayout;
+    folderRow->addWidget(ui->tbBackGcodeFolder);
+    folderRow->addWidget(ui->tbOpenGcodePath);
+    folderRow->addWidget(ui->leGcodeExplorer, 1);
+    ui->tbBackGcodeFolder->setToolTip(tr("Parent folder"));
+    ui->tbOpenGcodePath->setToolTip(tr("Choose program folder"));
+    ui->leGcodeExplorer->setReadOnly(true);
+    ui->leGcodeExplorer->setMinimumWidth(35);
+    browserLayout->addLayout(folderRow);
+    ui->tvGcodeExplorer->setToolTip(tr("Click a file to open it."));
+    browserLayout->addWidget(ui->tvGcodeExplorer, 1);
+    split->addWidget(browser);
+    split->addWidget(ui->twGcodeEditor);
+    ui->twGcodeEditor->tabBar()->hide();
+    ui->pteGcodeArea->setMinimumSize(180, 130);
+    ui->pteGcodeArea->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    ui->pteGcodeArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    split->setStretchFactor(1, 1);
+    split->setSizes({210, 780});
+    editorLayout->addWidget(split, 1);
+    const auto filesKey = QStringLiteral("ProgramEditor/FilesVisible/") + ProjectName;
+    const bool filesVisible = QSettings().value(filesKey, false).toBool();
+    browser->setVisible(filesVisible);
+    files->setChecked(filesVisible);
+    connect(files, &QToolButton::toggled, editor, [browser, filesKey](bool visible) {
+        browser->setVisible(visible);
+        QSettings().setValue(filesKey, visible);
+    });
+    ui->tvGcodeExplorer->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(ui->tvGcodeExplorer, &QTreeView::customContextMenuRequested, this, [this](const QPoint& point) {
+        const auto index = ui->tvGcodeExplorer->indexAt(point);
+        if (!index.isValid() || !QFileInfo(explorerModel.filePath(index)).isFile())
+            return;
+        ui->tvGcodeExplorer->setCurrentIndex(index);
+        QMenu menu(this);
+        menu.addAction(tr("Open"), this, [this, index] { LoadGcodeFromFileToEditor(index); });
+        menu.addAction(tr("Delete file…"), this, &RobotWindow::DeleteGcodeFile);
+        menu.exec(ui->tvGcodeExplorer->viewport()->mapToGlobal(point));
+    });
+    const auto addShortcut = [this](const QKeySequence& keys, auto action) {
+        auto* shortcut = new QShortcut(keys, ui->tGcodeEditor);
+        shortcut->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(shortcut, &QShortcut::activated, this, action);
+    };
+    addShortcut(QKeySequence::New, createBlankProgram);
+    addShortcut(QKeySequence::Open, &RobotWindow::openProgramDialog);
+    addShortcut(QKeySequence::Find, [this, showFind] {
+        if (m_programEditorStack->currentIndex() == 1) showFind();
+    });
+    addShortcut(QKeySequence::Save, [this] {
+        if (m_programEditorStack->currentIndex() == 1) SaveProgram();
+    });
+    addShortcut(QKeySequence::SaveAs, [this] {
+        if (m_programEditorStack->currentIndex() == 1) saveProgramDocument(true);
+    });
     m_programEditorStack->addWidget(start);
     m_programEditorStack->addWidget(editor);
     layout->addWidget(m_programEditorStack);
-    connect(start, &ProgramStartPage::openRequested, this, [this] {
-        const QString path = QFileDialog::getOpenFileName(this, tr("Open program"),
-            ui->leGcodeExplorer->text(), tr("G-Script programs (*.gcode *.gscript *.nc *.txt);;All files (*)"));
-        if (!path.isEmpty()) LoadGcode(path);
+    UiTheme::prepareForm(editor);
+    connect(start, &ProgramStartPage::openRequested, this, &RobotWindow::openProgramDialog);
+    connect(start, &ProgramStartPage::exampleRequested, this, [this] {
+        newProgramDocument(ProgramStartPage::exampleSource(), tr("First program"));
     });
-    const auto newDocument = [this](const QString& source, const QString& title) {
-        const auto worker = GcodeScripts.value(ui->cbProgramThreadID->currentIndex());
-        if (!worker || worker->IsRunning()) return;
-        worker->SetProgramPath(QString());
-        worker->SetGcodeScript(source);
-        ui->pteGcodeArea->setPlainText(source);
-        ui->twGcodeEditor->setTabText(0, title);
-        markGcodeEditorClean();
-        m_programEditorStack->setCurrentIndex(1);
-        ui->pteGcodeArea->setFocus();
-    };
-    connect(start, &ProgramStartPage::exampleRequested, this, [this, newDocument] {
-        newDocument(ProgramStartPage::exampleSource(), tr("First program"));
-    });
-    connect(start, &ProgramStartPage::blankRequested, this, [this, newDocument] {
-        newDocument(QString(), tr("Untitled"));
-    });
+    connect(start, &ProgramStartPage::blankRequested, this, createBlankProgram);
     const QString lastFile = ProgramStartPage::lastFile(ProjectName);
     if (!lastFile.isEmpty()) LoadGcode(lastFile);
+    updateProgramTitle();
 }
 
 void RobotWindow::SelectGcodeExplorer()
@@ -3118,6 +3460,7 @@ void RobotWindow::BackParentExplorer()
     QModelIndex parentIndex = rootIndex.parent();
     if (parentIndex.isValid())
     {
+        ui->leGcodeExplorer->setText(explorerModel.filePath(parentIndex));
         ui->tvGcodeExplorer->setRootIndex(parentIndex);
     }
 }
@@ -3181,36 +3524,27 @@ void RobotWindow::RefreshExplorer()
 
 void RobotWindow::DeleteGcodeFile()
 {
-    int ret = QMessageBox::warning(this, tr("Delete file"), tr("Are you sure you want to delete this file?"), QMessageBox::Yes | QMessageBox::No);
-    if (ret == QMessageBox::Yes)
-    {
-        QString filePath = explorerModel.filePath(ui->tvGcodeExplorer->currentIndex());
-        QFile file(filePath);
-        if (file.remove())
-        {
-
-        } else
-        {
-
-        }
-    } else
-    {
-
+    const QFileInfo file(explorerModel.filePath(ui->tvGcodeExplorer->currentIndex()));
+    if (!file.isFile())
+        return;
+    if (std::any_of(GcodeScripts.cbegin(), GcodeScripts.cend(), [&file](GcodeScript* worker) {
+        return worker && QFileInfo(worker->GetProgramPath()) == file;
+    })) {
+        statusBar()->showMessage(tr("Open a different program before deleting this file."), 5000);
+        return;
     }
-
+    if (QMessageBox::warning(this, tr("Delete file"), tr("Move %1 to the trash?").arg(file.fileName()),
+        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) == QMessageBox::Yes) {
+        QFile trash(file.absoluteFilePath());
+        if (!trash.moveToTrash())
+            QMessageBox::warning(this, tr("Could not delete file"), trash.errorString());
+    }
 }
 
 void RobotWindow::ChangeSelectedEditorThread(int id)
 {
-    if (ui->cbProgramThreadID->currentText() == "+")
-    {
-        QStandardItemModel *model = qobject_cast<QStandardItemModel*>(ui->cbProgramThreadID->model());
-        QStandardItem *item = model->item(id);
-        item->setText(QString("program") + QString::number(id));
-
+    if (id == GcodeScripts.size() && id >= 0) {
         AddScriptThread();
-
-        ui->cbProgramThreadID->addItem("+");
     }
 
     LoadScriptThread();
@@ -3235,21 +3569,17 @@ void RobotWindow::RequestPosition()
 
 void RobotWindow::closeEvent(QCloseEvent * event)
 {
-    qDebug() << "RobotWindow::closeEvent triggered for" << ProjectName;
-    bool result = CloseDialog->PopUp("Close software", "Do you want to close the software?");
-    qDebug() << "RobotWindow::closeEvent dialog result =" << result;
-
-    if(result == false)
-    {
-        qDebug() << "RobotWindow::closeEvent ignored";
+    auto* manager = SoftwareManager::GetInstance()->SoftwareProjectManager;
+    QList<RobotWindow*> projects = manager ? manager->RobotWindows : QList<RobotWindow*>{};
+    if (!projects.contains(this))
+        projects.append(this);
+    if (!confirmCloseWithPrograms(this, projects, tr("Close software"),
+                                  tr("Do you want to close the software?"))) {
         event->ignore();
+        return;
     }
-    else
-    {        
-        qDebug() << "RobotWindow::closeEvent accepting and calling qApp->exit()";
-        qApp->exit();
-        event->accept();
-    }
+    qApp->exit();
+    event->accept();
 }
 
 QVariantList RobotWindow::pluginGScriptWorkers(QString* error) const
@@ -3390,7 +3720,7 @@ bool RobotWindow::requestRobotAutoConnect(QString* error)
     if (robotConnected())
         return true;
     const QString robotId = ui->cbSelectedRobot->currentText().trimmed();
-    if (robotId.isEmpty()) {
+    if (robotId.isEmpty() || m_removedSerialDevices.contains(robotId)) {
         if (error)
             *error = QStringLiteral("no robot is selected");
         return false;
@@ -3446,20 +3776,20 @@ QString RobotWindow::cellFaultReason() const
 
 bool RobotWindow::robotConnected() const
 {
-    return ui && ui->pbConnectRobot &&
-           ui->pbConnectRobot->text() == QStringLiteral("Disconnect");
+    return ui && m_onlineDevices.contains(selectedDeviceName(DeviceManager::ROBOT));
 }
 
 bool RobotWindow::startGScript(int workerIndex, const QString& source,
-                              QString* error, bool interactive, bool allowUnhomed)
+                              QString* error, bool interactive, bool allowUnhomed,
+                              bool preserveEditor)
 {
     if (QThread::currentThread() != thread()) {
         bool result = false;
         QString nestedError;
         const bool invoked = QMetaObject::invokeMethod(
             this,
-            [this, workerIndex, source, interactive, allowUnhomed, &result, &nestedError]() {
-                result = startGScript(workerIndex, source, &nestedError, interactive, allowUnhomed);
+            [this, workerIndex, source, interactive, allowUnhomed, preserveEditor, &result, &nestedError]() {
+                result = startGScript(workerIndex, source, &nestedError, interactive, allowUnhomed, preserveEditor);
             },
             Qt::BlockingQueuedConnection);
         if (!invoked && nestedError.isEmpty())
@@ -3501,7 +3831,7 @@ bool RobotWindow::startGScript(int workerIndex, const QString& source,
         return false;
     }
 
-    if (!interactive && index == selected && hasUnsavedGcodeText()) {
+    if (!interactive && unsavedProgramWorkers().contains(index)) {
         if (error) *error = QStringLiteral("The editor has unsaved changes. Save them or use another thread.");
         return false;
     }
@@ -3511,9 +3841,14 @@ bool RobotWindow::startGScript(int workerIndex, const QString& source,
         if (!queued) m_pendingGScriptStarts.remove(index);
     });
 
-    if (!allowUnhomed && ui && ui->leZ && ui->pbConnectRobot &&
-        ui->leZ->text().toFloat() > -200 &&
-        ui->pbConnectRobot->text() == QStringLiteral("Disconnect")) {
+    const QString selectedRobot = ui->cbSelectedRobot->currentText();
+    const QString targetRobot = interactive && m_programTarget
+        ? m_programTarget->currentData().toString() : selectedRobot;
+    const auto height = VariableManager::instance().getVarScoped(ProjectName, targetRobot + ".Position.Z");
+    const bool needsHomeWarning = targetRobot == selectedRobot
+        ? robotConnected() && ui->leZ->text().toFloat() > -200
+        : m_onlineDevices.contains(targetRobot) && height.isValid() && height.toFloat() > -200;
+    if (!allowUnhomed && needsHomeWarning) {
         if (!interactive) {
             if (error) *error = QStringLiteral(
                 "The GUI Home check requires confirmation. Home the robot first, or use --allow-unhomed (Run Anyway).");
@@ -3522,7 +3857,7 @@ bool RobotWindow::startGScript(int workerIndex, const QString& source,
         QMessageBox confirmDialog(this);
         confirmDialog.setIcon(QMessageBox::Warning);
         confirmDialog.setWindowTitle(tr("Confirm Program Run"));
-        confirmDialog.setText(tr("The robot has not returned to Home."));
+        confirmDialog.setText(tr("%1 has not returned to Home.").arg(targetRobot));
         confirmDialog.setInformativeText(
             tr("Cancel and return the robot to Home, or explicitly continue the program."));
         QPushButton* cancelButton = confirmDialog.addButton(
@@ -3542,13 +3877,13 @@ bool RobotWindow::startGScript(int workerIndex, const QString& source,
     if (!interactive)
         worker->SetProgramPath(QString());
     if (ui) {
-        worker->DefaultRobot = ui->cbSelectedRobot->currentText();
+        worker->DefaultRobot = targetRobot;
         worker->DefaultConveyor = ui->cbSelectedConveyor->currentText();
         worker->DefaultEncoder = ui->cbSelectedEncoder->currentText();
         worker->DefaultSlider = ui->cbSelectedSlider->currentText();
         worker->DefaultDevice = ui->cbSelectedDevice->currentText();
         if (index == selected && ui->pteGcodeArea) {
-            if (ui->pteGcodeArea->toPlainText() != source) {
+            if (!preserveEditor && ui->pteGcodeArea->toPlainText() != source) {
                 ui->pteGcodeArea->setPlainText(source);
                 ui->pteGcodeArea->moveCursor(QTextCursor::Start);
             }
@@ -3564,6 +3899,8 @@ bool RobotWindow::startGScript(int workerIndex, const QString& source,
         worker, "ExecuteGcode", Qt::QueuedConnection,
         Q_ARG(QString, source), Q_ARG(int, int(GcodeScript::BEGIN)));
     if (!queued && error) *error = QStringLiteral("Could not queue G-Script execution");
+    if (queued && index == ui->cbProgramThreadID->currentIndex())
+        UpdateGScriptExecutionState(GcodeScript::ExecutionState::Validating, tr("Starting Worker %1").arg(index + 1));
     return queued;
 }
 
@@ -4069,6 +4406,10 @@ void RobotWindow::LoadPlugin()
 void RobotWindow::InitScriptThread()
 {
     AddScriptThread();
+    const QSignalBlocker block(ui->cbProgramThreadID);
+    ui->cbProgramThreadID->clear();
+    ui->cbProgramThreadID->addItem(tr("Worker 1"));
+    ui->cbProgramThreadID->addItem(tr("Add worker…"));
 }
 
 void RobotWindow::AddScriptThread()
@@ -4211,6 +4552,12 @@ void RobotWindow::AddScriptThread()
     GcodeScriptThread->thread()->start();
 
     GcodeScripts.append(GcodeScriptThread);
+    const int index = GcodeScripts.size() - 1;
+    if (index > 0) {
+        const QSignalBlocker block(ui->cbProgramThreadID);
+        ui->cbProgramThreadID->setItemText(index, tr("Worker %1").arg(index + 1));
+        ui->cbProgramThreadID->addItem(tr("Add worker…"));
+    }
 
     connect(GcodeScriptThread, &GcodeScript::CatchVariable2, this, &RobotWindow::UpdateVarToView);
 }
@@ -4220,19 +4567,46 @@ void RobotWindow::LoadScriptThread()
     int threadId = ui->cbProgramThreadID->currentIndex();
     if (threadId < 0 || threadId >= GcodeScripts.size())
         return;
-    ui->pteGcodeArea->setPlainText(GcodeScripts.at(threadId)->GetGcodeScript());
-    markGcodeEditorClean();
-    ui->pbExecuteGcodes->setChecked(GcodeScripts.at(threadId)->IsRunning());
-    UpdateGScriptExecutionState(GcodeScripts.at(threadId)->State(), QString());
+    auto* editor = ui->pteGcodeArea;
+    auto* worker = GcodeScripts.at(threadId);
+    if (threadId != m_editorProgramWorker) {
+        const QScopedValueRollback<bool> loading(m_loadingProgramDraft, true);
+        m_programDrafts[m_editorProgramWorker] = {editor->toPlainText(), m_cleanGcodeText,
+            ui->twGcodeEditor->tabText(0), editor->textCursor().position(),
+            editor->verticalScrollBar()->value()};
+        m_editorProgramWorker = threadId;
+        const auto title = worker->GetProgramName();
+        const auto source = worker->GetGcodeScript();
+        const auto draft = m_programDrafts.value(threadId,
+            {source, source, title.isEmpty() ? tr("Untitled") : title, 0, 0});
+        editor->setPlainText(draft.text);
+        m_cleanGcodeText = draft.clean;
+        ui->twGcodeEditor->setTabText(0, draft.title);
+        auto cursor = editor->textCursor();
+        cursor.setPosition(qBound(0, draft.cursor, editor->document()->characterCount() - 1));
+        editor->setTextCursor(cursor);
+        editor->verticalScrollBar()->setValue(draft.scroll);
+        ConnectionManager->updateLatestGscript(draft.text);
+    }
+    const auto& vars = VariableManager::instance();
+    const auto runtimePrefix = QStringLiteral("GScript.%1.").arg(worker->ID);
+    UpdateGScriptExecutionState(worker->State(), vars.getVarScoped(ProjectName, runtimePrefix + "StateMessage").toString());
+    editor->setExecutionLine(worker->IsRunning() ?
+        vars.getVarScoped(ProjectName, runtimePrefix + "CurrentLine", -1).toInt() : -1);
     ValidateGScriptNow();
+    updateProgramTitle();
 }
 
 void RobotWindow::LoadGscriptFromRemote(QString gcode)
 {
-    if (!ui || !ui->pteGcodeArea)
+    if (!ui || !ui->pteGcodeArea || !canEditSelectedProgram() || hasUnsavedGcodeText())
         return;
 
+    GcodeScripts.at(ui->cbProgramThreadID->currentIndex())->SetProgramPath({});
     ui->pteGcodeArea->setPlainText(gcode);
+    ui->twGcodeEditor->setTabText(0, tr("Imported program"));
+    m_cleanGcodeText.clear();
+    updateProgramTitle();
     ui->pteGcodeArea->moveCursor(QTextCursor::Start);
     SoftwareLog(QString("Received a Blockly script from the web server (%1 characters).").arg(gcode.length()));
 }
@@ -4461,14 +4835,16 @@ void RobotWindow::LoadGeneralSettings()
         
         for (int id = 0; id < 20; id++)
         {
-            QString prefix = ProjectName + "." + device + QString::number(id);
-            if (m_inventoryIds.contains(device + QString::number(id)))
+            const QString name = device + QString::number(id);
+            if (m_removedSerialDevices.contains(name))
+                continue;
+            const QString prefix = ProjectName + "." + name;
+            if (m_inventoryIds.contains(name))
                 QMetaObject::invokeMethod(DeviceManagerInstance, "EnsureRegistered", Qt::QueuedConnection,
                                           Q_ARG(int, i), Q_ARG(int, id));
 
             if (VariableManager::instance().containsSubKey(prefix))
             {
-                const QString name = device + QString::number(id);
                 if (device == "encoder")
                     applyEncoderRoute(name);
                 QString comName = VariableManager::instance().getVar(prefix + ".COM.Name", "NONE").toString();
@@ -4592,7 +4968,8 @@ void RobotWindow::applyEncoderRoute(const QString& encoder)
                             (type == ui->cbEncoderType->findText("X Encoder") && linked))
         ? variables.getVarScoped(ProjectName, encoder + ".ConveyorSource", "conveyor0").toString()
         : QString();
-    if (!source.isEmpty() && ui->cbConveyorLinkToEncoder->findText(source) < 0)
+    if (!source.isEmpty() && !m_removedSerialDevices.contains(source) &&
+        ui->cbConveyorLinkToEncoder->findText(source) < 0)
         source = QStringLiteral("conveyor0");
     const int channel = qBound(1, variables.getVarScoped(ProjectName, encoder + ".ConveyorChannel",
                                                         getIDfromName(encoder) + 1).toInt(), 3);
@@ -6083,6 +6460,13 @@ void RobotWindow::GetDeviceInfo(QString json)
     QString gcode = jsonObject.value("gcode").toString();
 
     const QString transportDevice = device.toLower() + QString::number(id);
+    if (gcode == QStringLiteral("connect"))
+        m_openingInventoryDevices.remove(transportDevice);
+    if (m_removedSerialDevices.contains(transportDevice)) {
+        if (state == QStringLiteral("open"))
+            emit ChangeDeviceState(transportDevice, false, {});
+        return;
+    }
     const bool wasOnline = m_onlineDevices.contains(transportDevice);
     if (state == QStringLiteral("open") || state == QStringLiteral("close")) {
         if (state == QStringLiteral("open")) {
@@ -6386,8 +6770,11 @@ void RobotWindow::Load3DComponents()
 void RobotWindow::industrialSceneConnection(bool connected, QString name)
 {
     const auto previous=m_liveIndustrialCamera;
-    m_liveIndustrialCamera = connected ? CellScene::rememberCamera(ProjectName,
-        "industrial:"+name, name) : QString();
+    const bool explicitSetup = m_deviceNavigation && m_cameraDevicePage &&
+        m_deviceNavigation->currentWidget() == m_cameraDevicePage &&
+        m_cameraDeviceId == QStringLiteral("industrialSetup");
+    m_liveIndustrialCamera = connected && !name.isEmpty() ? CellScene::rememberCamera(ProjectName,
+        "industrial:"+name, name, explicitSetup) : QString();
     auto& vars=VariableManager::instance();
     if (!previous.isEmpty() && previous!=m_liveIndustrialCamera)
         vars.updateVarScoped(ProjectName,previous+".Connected",false,VariableManager::Persistence::Runtime);
@@ -7127,58 +7514,162 @@ void RobotWindow::ChangeRobotModel(int id)
 
 void RobotWindow::SaveProgram()
 {
-    const int threadId = ui->cbProgramThreadID->currentIndex();
-    if (threadId < 0 || threadId >= GcodeScripts.size())
-        return;
+    saveProgramDocument(false);
+}
 
-    GcodeScript* script = GcodeScripts.at(threadId);
-    const QString content = ui->pteGcodeArea->toPlainText();
-    QString name = script->GetProgramName();
+bool RobotWindow::saveProgramDocument(bool choosePath)
+{
+    return saveProgramForWorker(ui->cbProgramThreadID->currentIndex(), choosePath, this);
+}
+
+QString RobotWindow::programTextForWorker(int workerIndex) const
+{
+    if (workerIndex == m_editorProgramWorker)
+        return ui->pteGcodeArea->toPlainText();
+    const auto draft = m_programDrafts.constFind(workerIndex);
+    if (draft != m_programDrafts.cend())
+        return draft->text;
+    auto* worker = GcodeScripts.value(workerIndex);
+    return worker ? worker->GetGcodeScript() : QString();
+}
+
+QList<int> RobotWindow::unsavedProgramWorkers() const
+{
+    QList<int> workers;
+    for (int index = 0; index < GcodeScripts.size(); ++index) {
+        const auto draft = m_programDrafts.constFind(index);
+        if (index == m_editorProgramWorker ? hasUnsavedGcodeText()
+                                          : draft != m_programDrafts.cend() && draft->text != draft->clean)
+            workers.append(index);
+    }
+    return workers;
+}
+
+bool RobotWindow::confirmCloseWithPrograms(QWidget* parent, const QList<RobotWindow*>& projects,
+                                          const QString& title, const QString& closeQuestion)
+{
+    struct PendingProgram {
+        QPointer<RobotWindow> project;
+        int worker;
+        QString path;
+        QString label;
+    };
+    QList<PendingProgram> pending;
+    QStringList labels;
+    for (auto* project : projects) {
+        if (!project)
+            continue;
+        for (const int index : project->unsavedProgramWorkers()) {
+            const auto path = project->GcodeScripts.at(index)->GetProgramPath();
+            const auto name = path.isEmpty() ? tr("Untitled") : QFileInfo(path).fileName();
+            const auto label = tr("%1 / Worker %2: %3").arg(project->ProjectName).arg(index + 1).arg(name);
+            pending.append({project, index, path, label});
+            labels.append(label);
+        }
+    }
+
+    if (pending.isEmpty())
+        return QMessageBox::question(parent, title, closeQuestion, QMessageBox::Yes | QMessageBox::No,
+                                     QMessageBox::No) == QMessageBox::Yes;
+
+    QMessageBox prompt(QMessageBox::Question, tr("Unsaved programs"), {},
+                       QMessageBox::SaveAll | QMessageBox::Discard | QMessageBox::Cancel, parent);
+    prompt.setObjectName(QStringLiteral("unsavedProgramsOnClose"));
+    prompt.setTextFormat(Qt::PlainText);
+    const int visibleCount = 6;
+    const auto visible = labels.mid(0, visibleCount);
+    prompt.setText(tr("Save changes before closing?") + QStringLiteral("\n\n") +
+                   visible.join(QLatin1Char('\n')));
+    if (labels.size() > visibleCount)
+        prompt.setDetailedText(labels.join(QLatin1Char('\n')));
+    prompt.setDefaultButton(QMessageBox::SaveAll);
+    prompt.setEscapeButton(QMessageBox::Cancel);
+    const int answer = prompt.exec();
+    if (answer != QMessageBox::SaveAll)
+        return answer == QMessageBox::Discard;
+
+    // Reserve the destinations of all named drafts before opening any save dialog.
+    // Two unsaved drafts targeting the same file must be saved as separate files.
+    QSet<QString> reservedPaths;
+    for (const auto& item : pending) {
+        if (!item.project || !item.project->canEditProgramWorker(item.worker)) {
+            QMessageBox::warning(parent, tr("Could not save programs"),
+                                 tr("Stop this worker before saving: %1").arg(item.label));
+            return false;
+        }
+        if (item.path.isEmpty())
+            continue;
+        const auto key = programPathKey(item.path);
+        if (reservedPaths.contains(key)) {
+            QMessageBox::warning(parent, tr("Could not save programs"),
+                                 tr("More than one unsaved program uses the same file. Use Save as… "
+                                    "to give each program a different file before closing.\n\n%1")
+                                     .arg(QDir::toNativeSeparators(item.path)));
+            return false;
+        }
+        reservedPaths.insert(key);
+    }
+    for (const auto& item : pending) {
+        if (!item.project ||
+            item.project->GcodeScripts.at(item.worker)->GetProgramPath() != item.path ||
+            !item.project->saveProgramForWorker(item.worker, false, parent,
+                                                item.path.isEmpty() ? &reservedPaths : nullptr))
+            return false;
+    }
+    return true;
+}
+
+bool RobotWindow::saveProgramForWorker(int workerIndex, bool choosePath, QWidget* dialogParent,
+                                     QSet<QString>* reservedPaths)
+{
+    auto* script = GcodeScripts.value(workerIndex);
+    if (!canEditProgramWorker(workerIndex))
+        return false;
+    const QString content = programTextForWorker(workerIndex);
+    const QString originalPath = script->GetProgramPath();
+    QString savedPath = originalPath;
+    if (choosePath || savedPath.isEmpty()) {
+        const auto suggested = savedPath.isEmpty()
+            ? QDir(ui->leGcodeExplorer->text()).filePath(QStringLiteral("untitled.gcode")) : savedPath;
+        const auto title = reservedPaths ? tr("Save program — %1 / Worker %2")
+                                               .arg(ProjectName).arg(workerIndex + 1)
+                                         : tr("Save program");
+        savedPath = QFileDialog::getSaveFileName(dialogParent, title, suggested,
+            tr("G-Script programs (*.gcode *.gscript *.nc *.dtgc *.txt);;All files (*)"));
+        if (savedPath.isEmpty())
+            return false;
+    }
+    if (!canEditProgramWorker(workerIndex) || script != GcodeScripts.value(workerIndex) ||
+        originalPath != script->GetProgramPath() || content != programTextForWorker(workerIndex))
+        return false;
+    const auto key = reservedPaths ? programPathKey(savedPath) : QString();
+    if (reservedPaths && reservedPaths->contains(key)) {
+        QMessageBox::warning(dialogParent, tr("Could not save program"),
+                             tr("This file is already used by another program in Save All. Choose a different file."));
+        return false;
+    }
+    QSaveFile file(savedPath);
+    const QByteArray data = content.toUtf8();
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text) || file.write(data) != data.size() || !file.commit()) {
+        QMessageBox::warning(dialogParent, tr("Could not save program"), file.errorString());
+        return false;
+    }
+    if (reservedPaths)
+        reservedPaths->insert(key);
     script->SetGcodeScript(content);
-
-    if (name == "")
-    {
-        QInputDialog inputDialog(this);
-        inputDialog.setWindowTitle(tr("Save G-code Program"));
-
-        inputDialog.setInputMode(QInputDialog::TextInput);
-        inputDialog.setLabelText(tr("G-code file name:"));
-        QLineEdit *lineEdit = inputDialog.findChild<QLineEdit *>();
-        if (lineEdit) {
-            lineEdit->setFixedWidth(500);
-        }
-
-        if (inputDialog.exec() != QDialog::Accepted)
-            return;
-        name = inputDialog.textValue().trimmed();
-        if (name.isEmpty())
-            return;
-
-    }
-
-    QString savedPath = script->GetProgramPath();
-    if (!savedPath.isEmpty()) {
-        QFile file(savedPath);
-        if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-            QTextStream out(&file);
-            out << content;
-            file.close();
-        } else {
-            savedPath.clear();
-        }
-    } else {
-        savedPath = SaveGcodeFile(name, content);
-    }
-
-    if (savedPath.isEmpty()) {
-        SoftwareLog(tr("Could not save G-code program '%1'.").arg(name));
-        return;
-    }
-
     script->SetProgramPath(savedPath);
     ProgramStartPage::rememberFile(ProjectName, savedPath);
-    ui->twGcodeEditor->setTabText(0, QFileInfo(savedPath).fileName());
-    markGcodeEditorClean();
+    const auto name = QFileInfo(savedPath).fileName();
+    if (workerIndex == m_editorProgramWorker) {
+        ui->twGcodeEditor->setTabText(0, name);
+        markGcodeEditorClean();
+    } else {
+        auto& draft = m_programDrafts[workerIndex];
+        draft.text = draft.clean = content;
+        draft.title = name;
+    }
+    statusBar()->showMessage(tr("Saved %1").arg(name), 3000);
+    return true;
 }
 
 void RobotWindow::ExecuteProgram()
@@ -7216,12 +7707,14 @@ void RobotWindow::ExecuteProgram()
     const GScriptAnalysisResult analysis = GScriptAnalyzer::analyze(
         ui->pteGcodeArea->toPlainText());
     ShowGScriptDiagnostics(analysis.diagnostics);
-    if (analysis.hasErrors())
+    if (analysis.hasErrors() || analysis.executableLineCount == 0)
     {
         ui->pbExecuteGcodes->setChecked(false);
-        if (gscriptStatusLabel)
-            gscriptStatusLabel->setText(
-                tr("Cannot run: %1 error(s)").arg(analysis.errorCount()));
+        if (gscriptStatusLabel) {
+            UiTheme::setStatusRole(gscriptStatusLabel, QStringLiteral("warning"));
+            gscriptStatusLabel->setText(analysis.hasErrors() ?
+                tr("Cannot run: %1 error(s)").arg(analysis.errorCount()) : tr("Nothing to run"));
+        }
         if (!analysis.diagnostics.isEmpty())
             ui->pteGcodeArea->goToLine(analysis.diagnostics.first().line);
         return;
@@ -7274,32 +7767,28 @@ void RobotWindow::ExecuteSelectPrograms()
 
 }
 
+void RobotWindow::runCurrentProgramLine()
+{
+    const auto block = ui->pteGcodeArea->textCursor().block();
+    ExecuteCurrentLine(block.blockNumber(), block.text());
+}
+
 void RobotWindow::ExecuteCurrentLine(int linNumber, QString lineText)
 {
-    int threadId = ui->cbProgramThreadID->currentIndex();
-    if (threadId < 0 || threadId >= GcodeScripts.size())
+    if (linNumber < 0 || lineText.trimmed().isEmpty() || !canEditSelectedProgram())
         return;
-    GcodeScript* currentScript = GcodeScripts.at(threadId);
-    if (currentScript->IsRunning() || m_pendingGScriptStarts.contains(threadId))
+    const int worker = ui->cbProgramThreadID->currentIndex();
+    const QString defaultRobot = m_programTarget ? m_programTarget->currentText() : QString();
+    if (QMessageBox::question(this, tr("Run current line"),
+        tr("Run line %1 on Worker %2?\n\n%3\n\nDefault robot: %4")
+            .arg(linNumber + 1).arg(worker + 1).arg(lineText, defaultRobot),
+        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes ||
+        worker != ui->cbProgramThreadID->currentIndex())
         return;
-
-    if (m_cellSupervisor && !m_cellSupervisor->automationAllowed())
-        return;
-
-    if (ui->cbEditGcodeLock->isChecked() == false)
-	{
-		return;
-	}
-
-    const GScriptAnalysisResult analysis = GScriptAnalyzer::analyze(lineText);
-    if (analysis.hasErrors()) {
-        ShowGScriptDiagnostics(analysis.diagnostics);
-        return;
-    }
-
-    m_pendingGScriptStarts.insert(threadId);
-    QMetaObject::invokeMethod(currentScript, "ExecuteGcode", Qt::QueuedConnection, Q_ARG(QString, lineText), Q_ARG(int, GcodeScript::BEGIN));
-
+    QString error;
+    const QString source = QString(linNumber, QLatin1Char('\n')) + lineText;
+    if (!startGScript(worker, source, &error, true, false, true))
+        gscriptStatusLabel->setText(error);
 }
 
 void RobotWindow::HighLineCurrentLine(int pos)
@@ -7317,12 +7806,15 @@ void RobotWindow::HighLineCurrentLine(int pos)
 
 void RobotWindow::OnEditorTextChanged()
 {
+    if (m_loadingProgramDraft)
+        return;
     // Drawing, plugins and remote editor imports can supply a document too.
     if (m_programEditorStack && m_programEditorStack->currentIndex() == 0 &&
         !ui->pteGcodeArea->document()->isEmpty())
         m_programEditorStack->setCurrentIndex(1);
     if (gscriptValidationTimer)
         gscriptValidationTimer->start();
+    updateProgramTitle();
 
     if (ConnectionManager)
     {
@@ -7342,6 +7834,20 @@ void RobotWindow::markGcodeEditorClean()
 {
     m_cleanGcodeText = ui->pteGcodeArea->toPlainText();
     ui->pteGcodeArea->document()->setModified(false);
+    updateProgramTitle();
+}
+
+void RobotWindow::updateProgramTitle()
+{
+    if (!m_programTitle)
+        return;
+    QString title = ui->twGcodeEditor->tabText(0);
+    if (title == tr("Main Program") || title.isEmpty())
+        title = tr("Untitled");
+    m_programTitle->setText(hasUnsavedGcodeText() ? title + QStringLiteral(" *") : title);
+    auto* worker = GcodeScripts.value(ui->cbProgramThreadID->currentIndex());
+    const auto path = worker ? worker->GetProgramPath() : QString();
+    m_programTitle->setToolTip(path.isEmpty() ? title : path);
 }
 
 void RobotWindow::ValidateGScriptNow()
@@ -7349,22 +7855,21 @@ void RobotWindow::ValidateGScriptNow()
     const GScriptAnalysisResult analysis = GScriptAnalyzer::analyze(
         ui->pteGcodeArea->toPlainText());
     ShowGScriptDiagnostics(analysis.diagnostics);
-    if (!gscriptStatusLabel)
+    if (!gscriptValidationLabel)
         return;
 
     if (analysis.hasErrors()) {
-        UiTheme::setStatusRole(gscriptStatusLabel, QStringLiteral("danger"));
-        gscriptStatusLabel->setText(
+        UiTheme::setStatusRole(gscriptValidationLabel, QStringLiteral("danger"));
+        gscriptValidationLabel->setText(
             tr("%1 error(s), %2 warning(s)")
                 .arg(analysis.errorCount()).arg(analysis.warningCount()));
     } else if (analysis.warningCount() > 0) {
-        UiTheme::setStatusRole(gscriptStatusLabel, QStringLiteral("warning"));
-        gscriptStatusLabel->setText(
-            tr("Valid with %1 warning(s)").arg(analysis.warningCount()));
+        UiTheme::setStatusRole(gscriptValidationLabel, QStringLiteral("warning"));
+        gscriptValidationLabel->setText(tr("Syntax: %1 warning(s)").arg(analysis.warningCount()));
     } else {
-        UiTheme::setStatusRole(gscriptStatusLabel, QStringLiteral("success"));
-        gscriptStatusLabel->setText(
-            tr("Valid · %1 executable line(s)").arg(analysis.executableLineCount));
+        UiTheme::setStatusRole(gscriptValidationLabel, QStringLiteral("success"));
+        gscriptValidationLabel->setText(analysis.executableLineCount > 0 ?
+            tr("Syntax OK") : tr("Empty program"));
     }
 }
 
@@ -7440,18 +7945,23 @@ void RobotWindow::UpdateGScriptExecutionState(GcodeScript::ExecutionState state,
     UiTheme::setStatusRole(gscriptStatusLabel, statusRole);
     gscriptStatusLabel->setText(message.isEmpty() ? stateName
                                                   : stateName + " · " + message);
-    const bool active = state == GcodeScript::ExecutionState::Running ||
+    const bool active = state == GcodeScript::ExecutionState::Validating ||
+                        state == GcodeScript::ExecutionState::Running ||
                         state == GcodeScript::ExecutionState::WaitingForDevice ||
                         state == GcodeScript::ExecutionState::WaitingForTimer ||
                         state == GcodeScript::ExecutionState::WaitingForCondition ||
                         state == GcodeScript::ExecutionState::Stopping;
-    if (active)
-        ui->pteGcodeArea->setReadOnly(true);
-    else
-        ui->pteGcodeArea->setLockState(ui->cbEditGcodeLock->checkState());
+    ui->pteGcodeArea->setReadOnly(active);
+    ui->pbExecuteGcodes->setChecked(active);
     ui->pbExecuteGcodes->setText(active ? tr("Stop") : tr("Run"));
     if (!active)
         ui->pteGcodeArea->setExecutionLine(-1);
+    ui->pbExecuteGcodes->setIcon(style()->standardIcon(active ? QStyle::SP_MediaStop : QStyle::SP_MediaPlay));
+    UiTheme::setControlRole(ui->pbExecuteGcodes, active ? QStringLiteral("danger") : QStringLiteral("primary"));
+    ui->pbExecuteGcodes->setToolTip(active ? tr("Stop the selected worker") : tr("Validate and run this program"));
+    if (m_programTarget)
+        m_programTarget->setEnabled(!active);
+    refreshProgramRunSummary();
 }
 
 void RobotWindow::changeFontSize(int index)
@@ -8451,16 +8961,15 @@ void RobotWindow::LoadWebcam()
 
 void RobotWindow::LoadImages()
 {
-    QStringList imageNames;
-    imageNames = QFileDialog::getOpenFileNames(this, tr("Open Image/Video"), "", tr("Image Files (*.png *.jpg *.bmp *.avi *.mp4)"));
+    loadVisionMedia(QFileDialog::getOpenFileNames(this, tr("Open Image/Video"), "", tr("Image Files (*.png *.jpg *.bmp *.avi *.mp4)")));
+}
 
-    if (imageNames.empty())
-        return;
-
-    if (!cameraEditsAllowed() || detectorInput()!=QStringLiteral("media"))
-        return;
-
-    if (imageNames.at(0).contains(".avi") || imageNames.at(0).contains(".mp4"))
+bool RobotWindow::loadVisionMedia(const QStringList& imageNames)
+{
+    if (imageNames.isEmpty() || !cameraEditsAllowed() || detectorInput()!=QStringLiteral("media"))
+        return false;
+    const auto suffix = QFileInfo(imageNames.first()).suffix().toLower();
+    if (suffix == "avi" || suffix == "mp4")
     {
         bool opened = false;
         const QString videoPath = imageNames.first();
@@ -8473,7 +8982,7 @@ void RobotWindow::LoadImages()
         }, Qt::BlockingQueuedConnection);
         if (!opened) {
             SoftwareLog(QStringLiteral("Cannot open video file: %1").arg(videoPath));
-            return;
+            return false;
         }
         m_detectorUsesVideo=true;
         m_detectorBackend.clear();
@@ -8492,7 +9001,7 @@ void RobotWindow::LoadImages()
         // Add safety check for CameraInstance
         if (!CameraInstance) {
             qDebug() << "Warning: CameraInstance is null, cannot load images";
-            return;
+            return false;
         }
 
         QList<cv::Mat> loadedImages;
@@ -8522,7 +9031,7 @@ void RobotWindow::LoadImages()
             refreshDetectorCameraRouting();
         } else {
             qDebug() << "Warning: No valid images loaded, CaptureImage remains empty";
-            return;
+            return false;
         }
 
 //        QImage qImage(imageName);
@@ -8534,10 +9043,11 @@ void RobotWindow::LoadImages()
 //        }
 
 //        CameraInstance->CaptureImage = ImageTool::QImageToCvMat(qImage, true);
-        ui->pbCapture->clicked();
+        QMetaObject::invokeMethod(CameraInstance, &Camera::GeneralCapture, Qt::QueuedConnection);
         ui->pbStartAcquisition->setChecked(true);
-        ui->pbStartAcquisition->clicked(true);
+        StartContinuousCapture(true);
     }
+    return true;
 }
 
 void RobotWindow::StopCapture()
@@ -9295,7 +9805,7 @@ void RobotWindow::ProcessShortcutKey()
 void RobotWindow::ChangeEncoderType(int index)
 {
     const QString encoder = ui->cbSelectedEncoder->currentText();
-    if (!encoder.startsWith("encoder"))
+    if (!encoder.startsWith("encoder") || m_removedSerialDevices.contains(encoder))
         return;
     VariableManager::instance().updateVarScoped(ProjectName, encoder + ".EncoderType", index);
     applyEncoderRoute(encoder);

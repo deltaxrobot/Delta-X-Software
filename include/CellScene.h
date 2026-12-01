@@ -39,8 +39,10 @@ class CellScene final : public QWidget
     void setTrackingObjects(const QVector<ObjectInfo>& objects, QString robot);
     QMatrix4x4 appliedTransform(const QString& id) const;
     bool hasAppliedPose(const QString& id) const;
+    bool applyDevicePose(const QString& id, const CellPose& pose, bool replaceDraft = false);
     static QString rememberCamera(const QString& project, const QString& identity,
-                                  const QString& name);
+                                  const QString& name, bool restoreRemoved = false);
+    static bool removeCamera(const QString& project, const QString& id);
     static QVector<CellDevice> cameras(const QString& project, const QStringList& connected);
     static QString cameraIdentity(const QString& project, const QString& id);
 

@@ -45,6 +45,19 @@ QString RobotWindow::detectorInput() const
     return m_detectorCamera ? m_detectorCamera->currentData().toString() : QString();
 }
 
+bool RobotWindow::selectDetectorSource(const QString& id)
+{
+    if (!cameraEditsAllowed() || m_detectorTracking ||
+        (!id.isEmpty() && id != images && CellScene::cameraIdentity(ProjectName,id).isEmpty()))
+        return false;
+    auto& vars = VariableManager::instance();
+    vars.updateVarScoped(ProjectName,ui->cbSelectedDetecting->currentText() + ".CameraSourceId",id);
+    vars.scheduleSave();
+    refreshCameraDevices();
+    refreshDetectorCameraRouting();
+    return true;
+}
+
 int RobotWindow::detectorTrackingTarget() const
 {
     bool valid = false;
@@ -224,10 +237,10 @@ void RobotWindow::setupCameraDevices(QMenu* menu)
             QString identity, name;
             const int index = CameraSelectionDialog::getCameraID(this, &accepted, &identity, &name,
                                                                  nullptr, {}, true);
-            if (!accepted || index < 0)
+            if (!accepted || index < 0 || !cameraEditsAllowed())
                 return;
             const QString id =
-                CellScene::rememberCamera(ProjectName, usbIdentity(index, identity), name);
+                CellScene::rememberCamera(ProjectName, usbIdentity(index, identity), name, true);
             refreshDeviceInventory();
             selectInventoryDevice(id);
         });
@@ -239,7 +252,7 @@ void RobotWindow::setupCameraDevices(QMenu* menu)
                         if (!cameraEditsAllowed())
                             return;
                         const auto id = CellScene::rememberCamera(ProjectName, "phone:station",
-                                                                  tr("Phone camera"));
+                                                                  tr("Phone camera"), true);
                         refreshDeviceInventory();
                         selectInventoryDevice(id);
                     });
@@ -392,18 +405,8 @@ void RobotWindow::setupCameraDevices(QMenu* menu)
     connect(m_detectorCamera, &QComboBox::currentIndexChanged, this,
             [this]
             {
-                if (!cameraEditsAllowed())
-                {
+                if (!selectDetectorSource(detectorInput()))
                     refreshCameraDevices();
-                    return;
-                }
-                auto& vars = VariableManager::instance();
-                vars.updateVarScoped(ProjectName,
-                                     ui->cbSelectedDetecting->currentText() + ".CameraSourceId",
-                                     detectorInput());
-                vars.scheduleSave();
-                refreshCameraDevices();
-                refreshDetectorCameraRouting();
             });
     connect(ui->cbSelectedDetecting, &QComboBox::currentTextChanged, this,
             [this]

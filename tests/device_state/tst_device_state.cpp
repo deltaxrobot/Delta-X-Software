@@ -16,6 +16,7 @@ class DeviceStateTest : public QObject
 private slots:
     void disconnectedQueryHasNoIoSideEffect();
     void inventoryRegistrationDoesNotConnectOrSelect();
+    void removedDeviceDoesNotAcceptConnectOrCommands();
     void encoderSnapshotIsThreadSafe();
     void conveyorPublishesParsedPosition();
     void disconnectedEncoderDoesNotPublishCachedSample();
@@ -35,6 +36,28 @@ void DeviceStateTest::inventoryRegistrationDoesNotConnectOrSelect()
     QCOMPARE(manager.SelectedRobotID, 0);
     for (auto* robot : manager.Robots) QVERIFY(!robot->IsOpen());
     QCOMPARE(replies.count(), 0);
+}
+
+void DeviceStateTest::removedDeviceDoesNotAcceptConnectOrCommands()
+{
+    DeviceManager manager;
+    const auto slotsBefore = manager.Robots.size();
+    QSignalSpy unavailable(&manager, &DeviceManager::DeviceNotAvailable);
+    QSignalSpy info(&manager, &DeviceManager::GotDeviceInfo);
+    manager.SetDeviceExcluded("robot0", true);
+    manager.SetDeviceState("robot0", true, "auto");
+    manager.SendGcode("robot", "G28");
+    QCOMPARE(unavailable.size(), 3);
+    for (const auto& rejection : unavailable)
+        QCOMPARE(rejection.at(0).toString(), QString("robot0"));
+    QCOMPARE(manager.Robots.size(), slotsBefore);
+    for (auto* robot : manager.Robots)
+        QVERIFY(!robot->IsOpen());
+    QVERIFY(info.isEmpty());
+    manager.SetDeviceExcluded("robot0", false);
+    manager.EnsureRegistered(DeviceManager::ROBOT, 0);
+    QCOMPARE(manager.Robots.size(), qMax<qsizetype>(slotsBefore, 1));
+    QVERIFY(!manager.Robots.first()->IsOpen());
 }
 
 void DeviceStateTest::disconnectedQueryHasNoIoSideEffect()

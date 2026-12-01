@@ -30,7 +30,7 @@ The application analyzes every program before execution. Structural errors, inva
 SELECT robot0
 G28
 G01 X0 Y0 Z-100 F500
-M98 Pdelay(200)
+delay(200)
 ```
 
 `SELECT` chooses the active device for the thread. A device may also be addressed explicitly at the start of a line:
@@ -44,18 +44,31 @@ device0 M42 P1
 
 Valid device names are `robotN`, `conveyorN`, `encoderN`, `sliderN`, and `deviceN`. Explicit device addressing is recommended in production programs.
 
+### Call by name
+
+Write `delay(200)`, `logMessage("Ready")`, or `captureCamera()` directly. Parentheses are required even when there are no arguments. The same syntax calls a user-defined `FUNCTION`, a plugin primitive, or a named legacy subprogram (for example, `PickPart()` calls `OPickPart`). To pass parameters to your own routine, declare it with `FUNCTION`.
+
+`M98 Pdelay(200)` and other legacy spellings still work. Keep using `M98 P2000` for a numbered subprogram such as `O2000`.
+
 ### Editor assistance
 
+- Use **New**, **Open**, and **Save** on the editor toolbar. **New** creates a blank program and asks before replacing unsaved work. **Files** opens the optional browser; click a file once to open it. Switch to an idle worker before loading another program while one is running. Each worker keeps its own unsaved draft while the project is open.
+- When closing a project or quitting, the app lists unsaved programs across the affected workers. **Save All** asks for a path for unnamed programs; canceling a file picker or encountering a save error keeps the window open. Files saved before a later failure stay saved. **Discard** closes without saving the listed drafts, and **Cancel** keeps them open. If two drafts use the same file, use **Save as…** to separate them before closing.
+- Select the **Default robot** before pressing **Run**. Explicit device IDs in source are unchanged. **Stop** affects the selected worker; **Workers** shows other running workers. The syntax indicator does not describe hardware readiness.
+- **More → Run current line** runs only the line at the cursor after confirmation. Clicking source text never runs it.
+- **Find** (`Ctrl+F`) searches the current program. Use line numbers in the editor to match diagnostics and runtime messages.
 - Autocomplete opens after entering a keyword or variable; press `Ctrl+Space` explicitly. Suggestions include control flow, G/M codes, primitives, devices, and variables in the active project.
-- Inside `M98 P...(...)`, the editor displays the primitive signature and active argument.
-- **Details** shows or hides the Problems, Watch, Threads, and Console pane. It is closed initially to leave more room for source code; validation errors open Problems automatically. Software cell faults remain visible outside this pane.
+- Inside a primitive call such as `delay(...)` or `M98 Pdelay(...)`, the editor displays the signature and active argument.
+- **Inspect** shows or hides Problems, Watch, Workers, and Console. Validation errors open Problems automatically. The run status and software cell faults remain visible outside this pane.
 - **Problems** lists diagnostics; double-click an entry to navigate to the source line.
 - **Watch** automatically follows `#...` variables referenced by source. Use **Pin variable** for telemetry or I/O not present in source. Values come from the current project's `VariableManager` namespace.
-- **Threads** displays state, line, device, and detail for every G-Script thread. Double-click a row to switch editors.
+- **Workers** displays the program, state, line, device, and detail for every G-Script worker. Double-click a row to switch editors.
 - **Console** contains the device log, command input, and destination selector. Submitting a command can operate hardware; opening the tab alone does not.
 - **New from template** creates a vision worker or robot pick worker. Generated code still requires real mapping, zone, pose, and machine-limit review.
 
-`Validate`, autocomplete, Watch, and the template wizard never send hardware commands.
+**Validate syntax**, autocomplete, Watch, and the template wizard never send hardware commands.
+
+The workshop file `01-fixed-pick-place.gcode` is configured for a **Delta X 2** at `robot0` with a physical lower limit of `Z = -345 mm`. **Run** starts homing and then traces the pick-and-place path without vacuum by default. Clear the full path first. The demo checks that there are no work offsets and does not command a move below `Z = -335 mm`. Use `#Fixed.RunRobot = 0` to preview without sending any commands. Do not use this setup on another machine without reviewing its limits and fixture clearances.
 
 ## 3. Generic commands and responses
 

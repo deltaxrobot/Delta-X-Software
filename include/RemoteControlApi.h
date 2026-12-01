@@ -50,5 +50,6 @@ private:
     qint64 m_deadline = 0, m_maxDeadline = 0;
     QString m_owner;
     QHash<QString, QJsonObject> m_jobs;
+    QHash<QString, QJsonArray> m_jobRequests;
     QStringList m_jobOrder;
 };

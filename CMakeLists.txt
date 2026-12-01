@@ -136,13 +136,14 @@ set_target_properties(DeltaRobotSoftware PROPERTIES
 )
 
 include(GNUInstallDirs)
-add_executable(delta-x-cli cli/main.cpp include/CliProtocol.h)
+add_executable(delta-x-cli cli/main.cpp cli/McpStdio.cpp cli/McpStdio.h include/CliProtocol.h)
+find_package(Threads REQUIRED)
 target_include_directories(delta-x-cli PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(delta-x-cli PRIVATE
     DELTA_X_VERSION_STRING="${PROJECT_VERSION}"
     DELTA_X_SOURCE_REVISION="${DELTA_X_SOURCE_REVISION}")
-target_link_libraries(delta-x-cli PRIVATE Qt6::Core Qt6::Network)
+target_link_libraries(delta-x-cli PRIVATE Qt6::Core Qt6::Network Threads::Threads)
 install(TARGETS delta-x-cli RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(TARGETS DeltaRobotSoftware
     BUNDLE DESTINATION .

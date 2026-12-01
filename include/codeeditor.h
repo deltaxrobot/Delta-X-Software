@@ -65,7 +65,6 @@ private:
     void showCompletionPopup(bool force = false);
 
 signals:
-    void lineClicked(int lineNumber, QString lineText);
     void variableClicked(const QString& name, const QRect& anchor, bool mayBeLocal);
 };
 

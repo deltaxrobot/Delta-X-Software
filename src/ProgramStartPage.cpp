@@ -58,5 +58,5 @@ QString ProgramStartPage::exampleSource()
     return QStringLiteral("; First program: count parts without moving a device.\n"
                           "#Example.Parts = 3\n"
                           "#Example.Total = #Example.Parts * 2\n"
-                          "M98 Passert(#Example.Total == 6, \"Expected six parts\")\n");
+                          "assert(#Example.Total == 6, \"Expected six parts\")\n");
 }

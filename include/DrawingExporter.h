@@ -23,6 +23,7 @@ public:
     void LoadSettings(QSettings*);
     void SaveSettings(QSettings*) const;
     QVariantMap parameters() const;
+    bool applyParameters(const QVariantMap& changes, QString* error);
     void restoreParameters(const QVariantMap&);
     bool loadImage(const QString& fileName, QString* error);
     bool importVectorFile(const QString& fileName, QString* error, QString* notice = nullptr);

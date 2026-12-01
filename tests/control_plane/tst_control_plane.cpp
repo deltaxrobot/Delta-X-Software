@@ -130,6 +130,9 @@ void ControlPlaneTest::remoteCommandIsAcknowledgedAndNotDuplicated()
                         {"id", "test_command_001"}};
     QVERIFY(api.handle(request).value("ok").toBool());
     QVERIFY(api.handle(request).value("result").toObject().value("duplicate").toBool());
+    auto conflict = request;
+    conflict.insert("command","M311 1");
+    QCOMPARE(api.handle(conflict).value("error").toObject().value("code").toString(),"id_conflict");
     QCOMPARE(writes.count(), 1);
     broker.HandleDeviceResponse("conveyor0", "Ok");
     const auto job = api.handle({{"op", "command.status"}, {"commandId", "test_command_001"}})

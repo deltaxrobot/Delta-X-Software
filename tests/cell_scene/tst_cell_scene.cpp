@@ -145,6 +145,28 @@ class SceneTest : public QObject
                 scope, "industrial:Hikrobot Test  ·  GigE Vision  ·  S/N X34  ·  10.0.0.2", "A"),
             "camera2");
     }
+    void removedCameraCanOnlyReturnThroughExplicitRestore()
+    {
+        const QString scope = "camera-removal-test";
+        auto& vars = VariableManager::instance();
+        vars.removeVarScoped(scope);
+        QCOMPARE(CellScene::rememberCamera(scope, "industrial:Fixture A", "Fixture A"), "camera0");
+        QCOMPARE(CellScene::rememberCamera(scope, "industrial:Fixture B", "Fixture B"), "camera1");
+        vars.updateBatchScoped(scope, {{"detect0.CameraSourceId", "camera0"}, {"detect1.CameraSourceId", "camera1"},
+            {"Cell.Vision.detect2.0.LastCamera", "camera0"}, {"camera0.Capture.Fps", 20}});
+        QVERIFY(CellScene::removeCamera(scope, "camera0"));
+        QVERIFY(!CellScene::removeCamera(scope, "camera0"));
+        QVERIFY(CellScene::cameraIdentity(scope, "camera0").isEmpty());
+        QVERIFY(CellScene::rememberCamera(scope, "industrial:Fixture A", "Fixture A").isEmpty());
+        QCOMPARE(CellScene::cameras(scope, {}).size(), 1);
+        QCOMPARE(CellScene::cameras(scope, {}).first().id, QString("camera1"));
+        QCOMPARE(vars.getVarScoped(scope, "detect0.CameraSourceId").toString(), QString());
+        QCOMPARE(vars.getVarScoped(scope, "Cell.Vision.detect2.0.LastCamera").toString(), QString());
+        QCOMPARE(vars.getVarScoped(scope, "detect1.CameraSourceId").toString(), QString("camera1"));
+        QCOMPARE(CellScene::rememberCamera(scope, "industrial:Fixture A", "Fixture A", true), "camera0");
+        QCOMPARE(vars.getVarScoped(scope, "camera0.Capture.Fps").toInt(), 20);
+        QVERIFY(vars.getVarScoped(scope, "detect0.CameraSourceId").toString().isEmpty());
+    }
     void dragPreview()
     {
         CellScene scene("scene-gesture-test");

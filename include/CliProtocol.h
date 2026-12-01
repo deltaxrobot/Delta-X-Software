@@ -17,4 +17,9 @@ inline QByteArray encode(const QJsonObject& message)
 {
     return QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n';
 }
+inline QString endpointLock(const QString& name)
+{
+    const auto key = QCryptographicHash::hash(name.toUtf8(), QCryptographicHash::Sha256).toHex();
+    return QDir::tempPath() + "/deltax-cli-" + key + ".lock";
+}
 }

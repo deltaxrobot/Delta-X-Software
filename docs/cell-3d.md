@@ -8,6 +8,12 @@ models keep the same ID when offline. The updated optional industrial camera
 plugin reports discoveries and connections; legacy plugins without identity
 signals cannot add reliable camera rows automatically.
 
+To remove an offline device, open its **...** menu in **Devices**, choose
+**Remove device...**, and confirm. Stop any program or tracking session first.
+The device disappears from Cell 3D as well. Its ID and settings are kept;
+use **Add device → Restore device** for a serial device, or add the same
+camera again. If it was a detector source, select it again explicitly.
+
 1. Choose a device in the scene selector or click its model. Picking from the
    scene highlights the inventory row without changing the manual jogging target.
 2. The default **Orbit** tool changes only the view. To edit the model, choose

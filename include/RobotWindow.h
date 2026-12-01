@@ -162,6 +162,7 @@ public:
     void AddTrackingThread();
     void LoadTrackingThread();
     void InitDefaultValue();
+    QJsonObject automationOperation(const QString& name, const QJsonObject& args);
 
     // ========== SETTINGS MANAGEMENT ==========
     void LoadSettings();
@@ -202,6 +203,8 @@ public:
     void DisablePositionUpdatingEvents();
     void EnablePositionUpdatingEvents();
     void closeEvent(QCloseEvent *event);
+    static bool confirmCloseWithPrograms(QWidget* parent, const QList<RobotWindow*>& projects,
+                                         const QString& title, const QString& closeQuestion);
 
     // ========== PUBLIC MEMBER VARIABLES ==========
     SocketConnectionManager* ConnectionManager;
@@ -272,7 +275,8 @@ public:
 public slots:
     // ========== EXTERNAL CONTROL SLOTS ==========
     bool startGScript(int workerIndex, const QString& source, QString* error,
-                      bool interactive = true, bool allowUnhomed = false);
+                      bool interactive = true, bool allowUnhomed = false,
+                      bool preserveEditor = false);
     bool requestRobotAutoConnect(QString* error = nullptr);
     bool resetCellFault(bool operatorConfirmedSafe, QString* error = nullptr);
     QString cellStateName() const;
@@ -518,6 +522,20 @@ private:
     bool hasUnsavedGcodeText() const;
     void markGcodeEditorClean();
     void setupProgramStart();
+    bool prepareProgramReplacement();
+    bool canEditSelectedProgram() const;
+    void openProgramDialog();
+    void newProgramDocument(const QString& source, const QString& title);
+    bool saveProgramDocument(bool choosePath);
+    bool saveProgramForWorker(int workerIndex, bool choosePath, QWidget* dialogParent,
+                              QSet<QString>* reservedPaths = nullptr);
+    bool canEditProgramWorker(int workerIndex) const;
+    QString programTextForWorker(int workerIndex) const;
+    QList<int> unsavedProgramWorkers() const;
+    void updateProgramTitle();
+    void refreshProgramTargets();
+    void runCurrentProgramLine();
+    void refreshProgramRunSummary();
     void updateProgramReconnect();
     void updateModuleTabLabels();
     void updateHomeAvailability();
@@ -528,6 +546,10 @@ private:
     void updateShellToggleState();
     void applyWorkspaceSplit();
     void loadDeviceInventory();
+    QString inventoryRemovalBlock(const QString& id) const;
+    QString removeInventoryDevice(const QString& id);
+    void confirmRemoveInventoryDevice(const QString& id, const QString& name);
+    void applyRemovedSerialDevicesToSelectors();
     void setupDeviceInventory();
     void addInventoryDevice(const QString& id);
     void refreshDeviceInventory();
@@ -556,6 +578,7 @@ private:
     QString m_cameraDeviceId, m_chosenDetectorInput, m_detectorBackend;
     QString m_pendingCameraDevice;
     cv::Mat m_calibrationFrame;
+    QElapsedTimer m_cachedVisionFrameAge;
     bool m_detectorUsesVideo = false;
     quint64 m_cameraInputEpoch = 0;
     bool m_restoringCameraMapping = false;
@@ -564,6 +587,7 @@ private:
     QString m_detectorFault;
     QString m_detectorTrackingHealth;
     QString detectorInput() const;
+    bool selectDetectorSource(const QString& id);
     int detectorTrackingTarget() const;
     bool detectorHasLiveInput() const;
     void refreshDetectorTrackingTargets();
@@ -577,6 +601,7 @@ private:
     void detectorCaptureTick();
     QString calibrationLensKey() const;
     bool cameraEditsAllowed() const;
+    bool loadVisionMedia(const QStringList& files);
     QString cameraBackend(const QString& id) const;
     void setupCameraDevices(QMenu* addMenu);
     void showCameraDevice(const QString& id);
@@ -711,6 +736,8 @@ private:
     QStackedWidget* m_programEditorStack = nullptr;
     double m_preferredDeviceShare = -1.0; // No saved drag: use the responsive default.
     QStringList m_inventoryIds;
+    QStringList m_removedSerialDevices;
+    QSet<QString> m_openingInventoryDevices;
     QHash<QString, QString> m_inventoryPorts;
     QSet<QString> m_onlineDevices;
     QTreeWidget* m_inventoryList = nullptr;
@@ -732,6 +759,20 @@ private:
     GCodeHighlighter *highlighter;
     QTimer* gscriptValidationTimer = nullptr;
     QLabel* gscriptStatusLabel = nullptr;
+    QLabel* gscriptValidationLabel = nullptr;
+    QLabel* m_programTitle = nullptr;
+    QComboBox* m_programTarget = nullptr;
+    QPushButton* m_programWorkers = nullptr;
+    QFrame* m_programStatusBar = nullptr;
+    QAction* m_runCurrentProgramLine = nullptr;
+    struct ProgramDraft {
+        QString text, clean, title;
+        int cursor = 0;
+        int scroll = 0;
+    };
+    QHash<int, ProgramDraft> m_programDrafts;
+    int m_editorProgramWorker = 0;
+    bool m_loadingProgramDraft = false;
     QLabel* gscriptCursorLabel = nullptr;
     QTableWidget* gscriptProblemsTable = nullptr;
     QTableWidget* gscriptWatchTable = nullptr;

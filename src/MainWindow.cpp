@@ -203,26 +203,17 @@ void MainWindow::InitVariables()
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
-    qDebug() << "MainWindow::closeEvent triggered";
-    bool result = CloseDialog->PopUp("Close software", "Do you want to close the software?");
-    qDebug() << "MainWindow::closeEvent dialog result =" << result;
-
-    if(result == false)
-    {
-        qDebug() << "MainWindow::closeEvent ignored";
+    const auto projects = SoftwareProjectManager ? SoftwareProjectManager->RobotWindows
+                                                 : QList<RobotWindow*>{};
+    if (!RobotWindow::confirmCloseWithPrograms(this, projects, tr("Close software"),
+                                               tr("Do you want to close the software?"))) {
         event->ignore();
+        return;
     }
-    else
-    {
-        // Auto-save settings before closing
-        if (m_settingsPanel) {
-            m_settingsPanel->autoSaveSettings();
-        }
-        
-        qDebug() << "MainWindow::closeEvent accepting and calling qApp->exit()";
-        qApp->exit();
-        event->accept();
-    }
+    if (m_settingsPanel)
+        m_settingsPanel->autoSaveSettings();
+    qApp->exit();
+    event->accept();
 }
 
 void MainWindow::InitProjectUX()

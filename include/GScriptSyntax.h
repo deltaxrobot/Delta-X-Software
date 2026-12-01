@@ -185,10 +185,46 @@ inline QString normalizeMacroTarget(QString target)
 struct MacroCall {
     bool valid = false;
     bool parenthesized = false;
+    bool direct = false;
+    bool complete = true;
+    QString name;
     QString target;
     QStringList arguments;
     int openParenthesis = -1;
 };
+
+// Parse an already isolated executable statement (not its enclosing IF).
+inline MacroCall parseDirectCall(const QString& statement)
+{
+    static const QRegularExpression pattern("^([A-Za-z_][A-Za-z0-9_]*)\\s*(\\()");
+    static const QRegularExpression reserved(
+        "^(?:[GMO]\\d+|IF|ELIF|ELSE|ENDIF|WHILE|ENDWHILE|FOR|ENDFOR|"
+        "SWITCH|CASE|DEFAULT|ENDSWITCH|FUNCTION|ENDFUNCTION|RETURN|LOCAL|"
+        "LABEL|JUMP|GOTO|SELECT|SYNC|BREAK|CONTINUE)$",
+        QRegularExpression::CaseInsensitiveOption);
+    MacroCall result;
+    const auto match = pattern.match(statement);
+    if (!match.hasMatch() || reserved.match(match.captured(1)).hasMatch())
+        return result;
+
+    result.valid = result.direct = result.parenthesized = true;
+    result.complete = false;
+    result.name = match.captured(1);
+    result.target = QString(result.name).remove('_').toLower();
+    result.openParenthesis = match.capturedStart(2);
+    const QString syntax = maskStringsAndComments(statement);
+    int depth = 1;
+    for (int i = result.openParenthesis + 1; i < syntax.size(); ++i) {
+        if (syntax.at(i) == '(') ++depth;
+        else if (syntax.at(i) == ')' && --depth == 0) {
+            result.complete = statement.mid(i + 1).trimmed().isEmpty();
+            result.arguments = splitArguments(
+                statement.mid(result.openParenthesis + 1, i - result.openParenthesis - 1));
+            return result;
+        }
+    }
+    return result;
+}
 
 inline MacroCall parseMacroCall(const QString& input)
 {
@@ -197,9 +233,10 @@ inline MacroCall parseMacroCall(const QString& input)
     static const QRegularExpression pattern("^M98\\s+([A-Za-z0-9_]+)\\s*",
                                             QRegularExpression::CaseInsensitiveOption);
     const auto match = pattern.match(maskStringsAndComments(statement));
-    if (!match.hasMatch()) return result;
+    if (!match.hasMatch()) return parseDirectCall(statement);
     result.valid = true;
-    result.target = normalizeMacroTarget(match.captured(1));
+    result.name = match.captured(1);
+    result.target = normalizeMacroTarget(result.name);
     const QString tail = statement.mid(match.capturedEnd()).trimmed();
     result.parenthesized = tail.startsWith('(');
     if (result.parenthesized) {

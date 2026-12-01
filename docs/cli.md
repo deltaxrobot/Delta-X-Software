@@ -6,6 +6,9 @@ calibration, camera, tracking and plugins. CLI, Code Run and Block Run share
 launch checks and the `GcodeScript` worker, including command response handling.
 This version is a local desktop companion, not a standalone headless runtime.
 
+MCP clients can use the same executable with `--mcp`. See [Delta X MCP](mcp.md)
+for configuration, available operations and how discovery follows the running app.
+
 From a source checkout, `python start.py` builds and opens the current sources.
 Use the build directory reported by that command for the matching CLI. Run
 `delta-x-cli --version` or `delta-x-cli --build-info` to inspect its compiled

@@ -1,13 +1,17 @@
 #include "CellScene.h"
+#include "DeviceInventoryRow.h"
 #include "ImageViewer.h"
 #include "RobotWindow.h"
 #include "UiTheme.h"
 #include <QAbstractButton>
 #include <QDoubleSpinBox>
+#include <QFileDialog>
 #include <QGroupBox>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QUuid>
 #include <QtTest>
+#include <tuple>
 
 namespace
 {
@@ -30,7 +34,311 @@ class CellSceneSmoke final : public QObject
     Q_OBJECT
   private slots:
     void trackingAndCalibration();
+    void removeOfflineDevicesFromProject();
+    void programWorkspaceKeepsWorkerDrafts();
+    void programCloseChecksAllDrafts();
 };
+
+void CellSceneSmoke::programCloseChecksAllDrafts()
+{
+    QTemporaryDir files;
+    QVERIFY(files.isValid());
+    const auto first = files.filePath("first.gcode");
+    const auto second = files.filePath("second.gcode");
+    const auto inAnotherProject = files.filePath("third.gcode");
+    const auto makeFile = [](const QString& path) {
+        QFile file(path);
+        const QByteArray original = "#Original = 0";
+        return file.open(QIODevice::WriteOnly) && file.write(original) == original.size();
+    };
+    for (const auto& path : {first, second, inAnotherProject})
+        QVERIFY(makeFile(path));
+    const auto read = [](const QString& path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readAll()) : QString();
+    };
+
+    QTextEdit logSink;
+    teSoftwareLog = &logSink;
+    const auto resetLog = qScopeGuard([] { teSoftwareLog = nullptr; });
+    RobotWindow project(nullptr, "drafts-a");
+    RobotWindow other(nullptr, "drafts-b");
+    project.show();
+    auto* worker = control<QComboBox>(project, "cbProgramThreadID");
+    auto* editor = control<QTextEdit>(project, "pteGcodeArea");
+    auto* title = control<QLabel>(project, "programDocumentTitle");
+    auto* otherEditor = control<QTextEdit>(other, "pteGcodeArea");
+    project.LoadGcode(first);
+    editor->setPlainText("#First = 1");
+    worker->setCurrentIndex(1);
+    project.LoadGcode(second);
+    editor->setPlainText("#Second = 2");
+    other.LoadGcode(inAnotherProject);
+    otherEditor->setPlainText("#Third = 3");
+
+    const auto askToClose = [&](const QList<RobotWindow*>& projects,
+                               QMessageBox::StandardButton answer) {
+        QString promptText, error;
+        bool filePickerCanceled = false;
+        QTimer answerDialogs;
+        connect(&answerDialogs, &QTimer::timeout, &project, [&] {
+            if (auto* picker = qobject_cast<QFileDialog*>(QApplication::activeModalWidget())) {
+                filePickerCanceled = true;
+                picker->reject();
+            } else if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+                if (box->objectName() == "unsavedProgramsOnClose") {
+                    promptText = box->text();
+                    box->button(answer)->click();
+                } else if (auto* ok = box->button(QMessageBox::Ok)) {
+                    error = box->text();
+                    ok->click();
+                } else {
+                    box->reject();
+                }
+            }
+        });
+        answerDialogs.start(5);
+        const bool canClose = RobotWindow::confirmCloseWithPrograms(
+            &project, projects, "Close test", "Close?");
+        return std::make_tuple(canClose, promptText, error, filePickerCanceled);
+    };
+
+    const auto [cancelClose, cancelPrompt, cancelError, canceledPicker] =
+        askToClose({&project}, QMessageBox::Cancel);
+    QVERIFY(!cancelClose);
+    QVERIFY(cancelPrompt.contains("Worker 1: first.gcode"));
+    QVERIFY(cancelPrompt.contains("Worker 2: second.gcode"));
+    QVERIFY(!cancelPrompt.contains("third.gcode"));
+    QCOMPARE(read(first), QString("#Original = 0"));
+    QCOMPARE(worker->currentIndex(), 1);
+    QCOMPARE(editor->toPlainText(), QString("#Second = 2"));
+
+    const auto [saveClose, savePrompt, saveError, saveCanceledPicker] =
+        askToClose({&project, &other}, QMessageBox::SaveAll);
+    QVERIFY2(saveClose, qPrintable(saveError));
+    QVERIFY(savePrompt.contains("drafts-b / Worker 1: third.gcode"));
+    QCOMPARE(read(first), QString("#First = 1"));
+    QCOMPARE(read(second), QString("#Second = 2"));
+    QCOMPARE(read(inAnotherProject), QString("#Third = 3"));
+    QCOMPARE(worker->currentIndex(), 1);
+    QCOMPARE(title->text(), QString("second.gcode"));
+    worker->setCurrentIndex(0);
+    QCOMPARE(editor->toPlainText(), QString("#First = 1"));
+    QCOMPARE(title->text(), QString("first.gcode"));
+
+    other.LoadGcode(first);
+    editor->setPlainText("#First = 10");
+    otherEditor->setPlainText("#Other = 11");
+    const auto [conflictClose, conflictPrompt, conflictError, conflictPicker] =
+        askToClose({&project, &other}, QMessageBox::SaveAll);
+    QVERIFY(!conflictClose);
+    QVERIFY(conflictError.contains("same file"));
+    QCOMPARE(read(first), QString("#First = 1"));
+    QVERIFY(title->text().endsWith(" *"));
+
+    const auto [discardClose, discardPrompt, discardError, discardPicker] =
+        askToClose({&other}, QMessageBox::Discard);
+    QVERIFY(discardClose);
+    QCOMPARE(read(first), QString("#First = 1"));
+
+    QVERIFY(QDir(files.path()).mkdir("output"));
+    const auto missingDestination = files.filePath("output/missing.gcode");
+    QVERIFY(makeFile(missingDestination));
+    worker->setCurrentIndex(1);
+    project.LoadGcode(missingDestination);
+    editor->setPlainText("#Failed = 4");
+    QVERIFY(QDir(files.path()).rename("output", "old-output"));
+    const auto [failedClose, failedPrompt, failedError, failedPicker] =
+        askToClose({&project}, QMessageBox::SaveAll);
+    QVERIFY(!failedClose);
+    QVERIFY(!failedError.isEmpty());
+    QCOMPARE(editor->toPlainText(), QString("#Failed = 4"));
+    QVERIFY(title->text().endsWith(" *"));
+    QVERIFY(!QFileInfo::exists(missingDestination));
+
+    // Test the unnamed worker in the project with no failed destination.
+    auto* otherWorker = control<QComboBox>(other, "cbProgramThreadID");
+    otherWorker->setCurrentIndex(otherWorker->count() - 1);
+    otherEditor->setPlainText("#Unnamed = 6");
+    const auto [unnamedClose, unnamedPrompt, unnamedError, unnamedPicker] =
+        askToClose({&other}, QMessageBox::SaveAll);
+    QVERIFY(!unnamedClose);
+    QVERIFY(unnamedPicker);
+    QVERIFY(unnamedPrompt.contains("Worker 2: Untitled"));
+    QCOMPARE(otherEditor->toPlainText(), QString("#Unnamed = 6"));
+}
+
+void CellSceneSmoke::programWorkspaceKeepsWorkerDrafts()
+{
+    const QString project = QStringLiteral("program-workspace-test");
+    auto& vars = VariableManager::instance();
+    vars.updateVarScoped(project, "Devices.Inventory", QStringList{"robot0", "robot1"});
+    QTextEdit logSink;
+    teSoftwareLog = &logSink;
+    {
+        RobotWindow w(nullptr, project);
+        w.resize(1200, 760);
+        w.show();
+        auto* start = control<QWidget>(w, "programStartPage");
+        QVERIFY(start->isVisible());
+        for (auto* button : start->findChildren<QPushButton*>())
+            if (button->text() == "New program")
+                button->click();
+        auto* workspace = control<QWidget>(w, "programEditorWorkspace");
+        QTRY_VERIFY(workspace->isVisible());
+        auto* files = control<QToolButton>(w, "programFilesToggle");
+        auto* browser = control<QWidget>(w, "programFilesPane");
+        QVERIFY(!browser->isVisible());
+        files->click();
+        QVERIFY(browser->isVisible());
+        files->click();
+        QVERIFY(!browser->isVisible());
+        auto* worker = control<QComboBox>(w, "cbProgramThreadID");
+        auto* robot = control<QComboBox>(w, "programDefaultRobot");
+        auto* editor = control<QTextEdit>(w, "pteGcodeArea");
+        auto* title = control<QLabel>(w, "programDocumentTitle");
+        QCOMPARE(worker->count(), 2);
+        QCOMPARE(worker->currentText(), QString("Worker 1"));
+        QCOMPARE(robot->findData("robot1"), 1);
+        editor->setPlainText("#Draft.A = 23");
+        QTRY_VERIFY(title->text().endsWith(" *"));
+        worker->setCurrentIndex(1);
+        QCOMPARE(worker->currentText(), QString("Worker 2"));
+        QVERIFY(editor->toPlainText().isEmpty());
+        editor->setPlainText("#Draft.B = 17");
+        worker->setCurrentIndex(0);
+        QCOMPARE(editor->toPlainText(), QString("#Draft.A = 23"));
+        QVERIFY(title->text().endsWith(" *"));
+        worker->setCurrentIndex(1);
+        QCOMPARE(editor->toPlainText(), QString("#Draft.B = 17"));
+        QVERIFY(title->text().endsWith(" *"));
+        QTRY_COMPARE(control<QLabel>(w, "gscriptValidationLabel")->text(), QString("Syntax OK"));
+        QVERIFY(control<QWidget>(w, "gscriptLineNumbers")->isVisible());
+        control<QPushButton>(w, "programFind")->click();
+        auto* query = control<QLineEdit>(w, "programFindQuery");
+        QVERIFY(query->isVisible());
+        query->setText("Draft.B");
+        QTest::keyClick(query, Qt::Key_Return);
+        QCOMPARE(editor->textCursor().selectedText(), QString("Draft.B"));
+        QTest::keyClick(query, Qt::Key_Escape);
+        QVERIFY(!query->isVisible());
+        const auto before = vars.getVarScoped(project, "Draft.B");
+        QTest::mouseClick(editor->viewport(), Qt::LeftButton, Qt::NoModifier,
+                          editor->cursorRect().center());
+        QCoreApplication::processEvents();
+        QCOMPARE(vars.getVarScoped(project, "Draft.B"), before);
+        QVERIFY(!control<QCheckBox>(w, "cbEditGcodeLock")->isVisible());
+        QVERIFY(!control<QComboBox>(w, "cbProgramSource")->isVisible());
+
+        auto* newProgram = control<QPushButton>(w, "programNew");
+        QVERIFY(newProgram->isVisible());
+        const auto answerNewProgramPrompt = [&w](QMessageBox::StandardButton answer) {
+            QTimer::singleShot(0, &w, [answer] {
+                auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                if (dialog && dialog->button(answer))
+                    dialog->button(answer)->click();
+            });
+        };
+        answerNewProgramPrompt(QMessageBox::Cancel);
+        QTest::mouseClick(newProgram, Qt::LeftButton);
+        QCOMPARE(editor->toPlainText(), QString("#Draft.B = 17"));
+        QVERIFY(title->text().endsWith(" *"));
+        answerNewProgramPrompt(QMessageBox::Discard);
+        QTest::mouseClick(newProgram, Qt::LeftButton);
+        QVERIFY(editor->toPlainText().isEmpty());
+        QCOMPARE(title->text(), QString("Untitled"));
+        worker->setCurrentIndex(0);
+        QCOMPARE(editor->toPlainText(), QString("#Draft.A = 23"));
+    }
+    teSoftwareLog = nullptr;
+}
+
+void CellSceneSmoke::removeOfflineDevicesFromProject()
+{
+    const QString project = QStringLiteral("removal-test");
+    auto& vars = VariableManager::instance();
+    vars.updateVarScoped(project, "Devices.Inventory", QStringList{"robot0"});
+    QCOMPARE(CellScene::rememberCamera(project, "industrial:Fixture", "Fixture"), QString("camera0"));
+    vars.updateVarScoped(project, "detect0.CameraSourceId", QStringLiteral("camera0"));
+    QTextEdit logSink;
+    teSoftwareLog = &logSink;
+    {
+        RobotWindow w(nullptr, project);
+        w.resize(1300, 800);
+        w.show();
+        auto* list = control<QTreeWidget>(w, "projectDeviceList");
+        auto* source = control<QComboBox>(w, "detectorCamera");
+        QTRY_COMPARE(list->topLevelItemCount(), 2);
+        QCOMPARE(source->currentData().toString(), QString("camera0"));
+        const auto openMenu = [&](const QString& id) -> QAction* {
+            for (int i = 0; i < list->topLevelItemCount(); ++i) {
+                auto* row = list->topLevelItem(i);
+                if (row->data(0, Qt::UserRole).toString() != id)
+                    continue;
+                list->setCurrentItem(row);
+                const QPoint center = DeviceInventoryRow::menuRect(list->visualItemRect(row)).center();
+                QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier, center);
+                for (auto* menu : list->findChildren<QMenu*>("deviceRowMenu"))
+                    if (menu->isVisible())
+                        return menu->findChild<QAction*>("removeProjectDevice");
+            }
+            return nullptr;
+        };
+        const auto answer = [&w](bool remove) {
+            QTimer::singleShot(0, &w, [&w, remove] {
+                auto* dialog = w.findChild<QMessageBox*>("confirmRemoveProjectDevice");
+                if (!dialog)
+                    return;
+                if (remove)
+                    control<QPushButton>(w, "confirmRemoveDeviceButton")->click();
+                else
+                    dialog->button(QMessageBox::Cancel)->click();
+            });
+        };
+        auto* remove = openMenu("robot0");
+        QVERIFY(remove && remove->isEnabled());
+        QPointer<QMenu> menu = qobject_cast<QMenu*>(remove->parent());
+        answer(false);
+        remove->trigger();
+        if (menu) menu->hide();
+        QCOMPARE(list->topLevelItemCount(), 2);
+
+        QVERIFY(QMetaObject::invokeMethod(&w, "industrialSceneConnection", Q_ARG(bool, true),
+                                          Q_ARG(QString, QString("Fixture"))));
+        remove = openMenu("camera0");
+        QVERIFY(remove && !remove->isEnabled());
+        qobject_cast<QMenu*>(remove->parent())->hide();
+        QVERIFY(QMetaObject::invokeMethod(&w, "industrialSceneConnection", Q_ARG(bool, false),
+                                          Q_ARG(QString, QString("Fixture"))));
+        remove = openMenu("camera0");
+        QVERIFY(remove && remove->isEnabled());
+        menu = qobject_cast<QMenu*>(remove->parent());
+        answer(true);
+        remove->trigger();
+        if (menu) menu->hide();
+        QCOMPARE(list->topLevelItemCount(), 1);
+        QCOMPARE(source->findData("camera0"), -1);
+        QVERIFY(source->currentData().toString().isEmpty());
+
+        remove = openMenu("robot0");
+        QVERIFY(remove && remove->isEnabled());
+        menu = qobject_cast<QMenu*>(remove->parent());
+        answer(true);
+        remove->trigger();
+        if (menu) menu->hide();
+        QCOMPARE(list->topLevelItemCount(), 0);
+        QCOMPARE(vars.getVarScoped(project, "Devices.RemovedSerial").toStringList(), QStringList{"robot0"});
+        QVERIFY(vars.getVarScoped(project, "Devices.Inventory").toStringList().isEmpty());
+    }
+    {
+        RobotWindow reopened(nullptr, project);
+        QCOMPARE(control<QTreeWidget>(reopened, "projectDeviceList")->topLevelItemCount(), 0);
+        QVERIFY(QMetaObject::invokeMethod(&reopened, "industrialSceneSources",
+                                          Q_ARG(QStringList, QStringList{"Fixture"})));
+        QCOMPARE(control<QTreeWidget>(reopened, "projectDeviceList")->topLevelItemCount(), 0);
+    }
+    teSoftwareLog = nullptr;
+}
 
 void CellSceneSmoke::trackingAndCalibration()
 {
@@ -229,6 +537,7 @@ void CellSceneSmoke::trackingAndCalibration()
 
 int main(int argc, char** argv)
 {
+    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QStandardPaths::setTestModeEnabled(true);
     QTemporaryDir config;
     if (!config.isValid())

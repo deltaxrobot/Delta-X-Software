@@ -80,8 +80,13 @@ private slots:
     void movingPickExample();
     void trackingListPickExample_data();
     void trackingListPickExample();
+    void robotWorkshopExamples_data();
+    void robotWorkshopExamples();
+    void deltaX2FixedProgramRespectsLowerLimit_data();
+    void deltaX2FixedProgramRespectsLowerLimit();
     void globalScriptCounterIsAtomic();
     void pluginPrimitiveIsAnalyzedExecutedAndStored();
+    void executesDirectCallsAndKeepsLegacyCalls();
     void inlineCommentsRespectQuotedSemicolons();
     void macroAliasesDoNotModifyArgumentIdentifiers();
     void inlineStatementsAdvanceExactlyOnce_data();
@@ -122,6 +127,205 @@ void GScriptRuntimeTest::cleanup()
 {
     PluginExtensionRegistry::instance().clearForTests();
     VariableManager::instance().removeVarScoped(scope, QString());
+}
+
+void GScriptRuntimeTest::robotWorkshopExamples_data()
+{
+    QTest::addColumn<QString>("file");
+    QTest::addColumn<QString>("prefix");
+    QTest::addColumn<bool>("runRobot");
+    QTest::addColumn<bool>("configuredTool");
+    QTest::addColumn<int>("angle");
+    QTest::addColumn<int>("direction");
+    QTest::newRow("grid-preview") << "02-area-to-grid.gcode" << "Grid" << false << false << 0 << 1;
+    QTest::newRow("grid-transfer") << "02-area-to-grid.gcode" << "Grid" << true << true << 0 << 1;
+    QTest::newRow("grid-no-tool") << "02-area-to-grid.gcode" << "Grid" << true << false << 0 << 1;
+    QTest::newRow("vector-preview") << "03-vector-out-and-back.gcode" << "VectorRun" << false << false << 0 << 1;
+    QTest::newRow("vector-quarter-turn") << "03-vector-out-and-back.gcode" << "VectorRun" << false << false << 90 << 1;
+    QTest::newRow("vector-reversed") << "03-vector-out-and-back.gcode" << "VectorRun" << true << false << 90 << -1;
+}
+
+void GScriptRuntimeTest::robotWorkshopExamples()
+{
+    QFETCH(QString, file);
+    QFETCH(QString, prefix);
+    QFETCH(bool, runRobot);
+    QFETCH(bool, configuredTool);
+    QFETCH(int, angle);
+    QFETCH(int, direction);
+    QFile fixture(QFINDTESTDATA("../../script-example/robot-workshop") + '/' + file);
+    QVERIFY(fixture.open(QIODevice::ReadOnly));
+    QString source = QString::fromUtf8(fixture.readAll());
+    const auto set = [&](const QString& key, const QString& value) {
+        const QRegularExpression assignment("(?m)^#" + prefix + "\\." + key + " = [^\\r\\n]*");
+        QVERIFY(assignment.match(source).hasMatch());
+        source.replace(assignment, "#" + prefix + "." + key + " = " + value);
+    };
+    if (runRobot)
+        set("RunRobot", "1");
+    if (configuredTool) {
+        set("VacuumOn", "\"M03\"");
+        set("VacuumOff", "\"M05\"");
+        source.replace("delay(300)", "delay(1)"); // Only the mock acknowledgement is timed.
+    }
+    if (prefix == "VectorRun" && (angle != 0 || direction != 1)) {
+        set("AngleDeg", QString::number(angle));
+        set("Direction", QString::number(direction));
+    }
+    const auto analysis = GScriptAnalyzer::analyze(source);
+    QStringList diagnostics;
+    for (const auto& diagnostic : analysis.diagnostics)
+        diagnostics << QString("%1: %2").arg(diagnostic.line).arg(diagnostic.message);
+    QVERIFY2(!analysis.hasErrors(), qPrintable(diagnostics.join('\n')));
+
+    auto& vars = VariableManager::instance();
+    if (runRobot)
+        vars.updateVarScoped(scope, "robot0.HOME_Z", -280, VariableManager::Persistence::Runtime);
+
+    // No real device is created. This fixture captures and acknowledges every command.
+    GcodeScript script;
+    script.ProjectName = scope;
+    script.ID = "robot_workshop";
+    QStringList commands;
+    QSignalSpy finished(&script, &GcodeScript::ExecutionFinished);
+    QSignalSpy logs(&script, &GcodeScript::LogMessage);
+    connect(&script, &GcodeScript::SendGcodeToDevice, &script,
+            [&](const QString& device, const QString& command) {
+        QCOMPARE(device, QString("robot0"));
+        commands.append(command);
+        QTimer::singleShot(1, &script, [&, device] { script.GetResponse(device, "Ok"); });
+    });
+    script.ExecuteGcode(source, GcodeScript::BEGIN);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 4000);
+    if (runRobot && prefix != "VectorRun" && !configuredTool) {
+        QVERIFY(!finished.first()[0].toBool());
+        QVERIFY(commands.isEmpty());
+        return;
+    }
+    QVERIFY2(finished.first()[0].toBool(), qPrintable(finished.first()[1].toString()));
+    if (!runRobot)
+        QVERIFY(commands.isEmpty());
+
+    const auto value = [&](const QString& key) { return vars.getVarScoped(scope, prefix + '.' + key); };
+    if (prefix == "Grid") {
+        QCOMPARE(value("PlaceX").toDouble(), 75.);
+        QCOMPARE(value("PlaceY").toDouble(), 0.);
+        QCOMPARE(logs.size(), 6 * 5);
+        for (int i = 0; i < 6; ++i) {
+            const double pickX = logs.at(i * 5 + 1).first().toString().toDouble();
+            const double pickY = logs.at(i * 5 + 2).first().toString().toDouble();
+            QVERIFY(pickX > -90. && pickX < -35.);
+            QVERIFY(pickY > -35. && pickY < 35.);
+            QCOMPARE(logs.at(i * 5 + 3).first().toString().toDouble(), 25. + (i % 3) * 25.);
+            QCOMPARE(logs.at(i * 5 + 4).first().toString().toDouble(), -25. + (i / 3) * 25.);
+        }
+        if (runRobot) {
+            QCOMPARE(commands.count("M03"), 6);
+            QCOMPARE(commands.count("M05"), 6);
+        }
+    } else {
+        QVERIFY(qAbs(value("BX").toDouble() - (angle == 0 ? 50. : 0.)) < 0.001);
+        QVERIFY(qAbs(value("BY").toDouble() - (angle == 90 ? 50. * direction : 0.)) < 0.001);
+        if (runRobot) {
+            QCOMPARE(commands.size(), 5);
+            QVERIFY(commands.at(3).contains(QRegularExpression("Y-50(\\.0+)? ")));
+            QVERIFY(commands.last().contains(QRegularExpression("X0(\\.0+)? Y0")));
+        }
+    }
+}
+
+void GScriptRuntimeTest::deltaX2FixedProgramRespectsLowerLimit_data()
+{
+    QTest::addColumn<int>("homeZ");
+    QTest::addColumn<int>("workOffset");
+    QTest::addColumn<int>("model");
+    QTest::addColumn<int>("taughtZ");
+    QTest::addColumn<bool>("vacuum");
+    QTest::addColumn<bool>("preview");
+    QTest::addColumn<bool>("success");
+    QTest::addColumn<int>("contactZ");
+    QTest::addColumn<int>("commandCount");
+    QTest::newRow("default-clamps-before-floor") << -280 << 0 << 1 << 0 << false << false << true << -335 << 10;
+    QTest::newRow("retains-home-minus-80") << -245 << 0 << 1 << 0 << false << false << true << -325 << 10;
+    QTest::newRow("stays-below-travel-plane") << -220 << 0 << 1 << 0 << false << false << true << -315 << 10;
+    QTest::newRow("taught-vacuum-transfer") << -245 << 0 << 1 << -330 << true << false << true << -330 << 12;
+    QTest::newRow("rejects-work-offsets") << -245 << 3 << 1 << 0 << false << false << false << 0 << 2;
+    QTest::newRow("rejects-home-below-travel") << -310 << 0 << 1 << 0 << false << false << false << 0 << 2;
+    QTest::newRow("rejects-unsafe-taught-height") << -245 << 0 << 1 << -346 << true << false << false << 0 << 0;
+    QTest::newRow("rejects-other-model") << -245 << 0 << 2 << 0 << false << false << false << 0 << 0;
+    QTest::newRow("preview-no-device") << 0 << 0 << 0 << 0 << false << true << true << 0 << 0;
+}
+
+void GScriptRuntimeTest::deltaX2FixedProgramRespectsLowerLimit()
+{
+    QFETCH(int, homeZ);
+    QFETCH(int, workOffset);
+    QFETCH(int, model);
+    QFETCH(int, taughtZ);
+    QFETCH(bool, vacuum);
+    QFETCH(bool, preview);
+    QFETCH(bool, success);
+    QFETCH(int, contactZ);
+    QFETCH(int, commandCount);
+    QFile fixture(QFINDTESTDATA("../../script-example/robot-workshop/01-fixed-pick-place.gcode"));
+    QVERIFY(fixture.open(QIODevice::ReadOnly));
+    QString source = QString::fromUtf8(fixture.readAll());
+    if (preview)
+        source.replace("#Fixed.RunRobot = 1", "#Fixed.RunRobot = 0");
+    if (vacuum) {
+        source.replace("#Fixed.TaughtZ = 0", QString("#Fixed.TaughtZ = %1").arg(taughtZ));
+        source.replace("VacuumOn = \"\"", "VacuumOn = \"M03\"");
+        source.replace("VacuumOff = \"\"", "VacuumOff = \"M05\"");
+        source.replace("delay(300)", "delay(1)");
+    }
+    QVERIFY(!GScriptAnalyzer::analyze(source).hasErrors());
+
+    auto& vars = VariableManager::instance();
+    if (!preview)
+        vars.updateBatchScoped(scope, {{"robot0.Model", model}, {"robot0.HOME_Z", -200}},
+                               VariableManager::Persistence::Runtime);
+    GcodeScript script;
+    script.ProjectName = scope;
+    script.ID = "delta_x2_fixed";
+    QStringList commands;
+    QSignalSpy finished(&script, &GcodeScript::ExecutionFinished);
+    connect(&script, &GcodeScript::SendGcodeToDevice, &script,
+            [&](const QString& device, const QString& command) {
+        QCOMPARE(device, QString("robot0"));
+        commands.append(command);
+        QTimer::singleShot(1, &script, [&, device, command] {
+            QString response = "Ok";
+            if (command == "G28") {
+                response = QString("0.00,0.00,%1.00").arg(homeZ);
+            } else if (command == "PositionOffset") {
+                response = QString("0.00,0.00,%1.00").arg(homeZ + workOffset);
+            }
+            script.GetResponse(device, response);
+        });
+    });
+    script.ExecuteGcode(source, GcodeScript::BEGIN);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 2000);
+    QVERIFY2(finished.first()[0].toBool() == success, qPrintable(finished.first()[1].toString()));
+    QCOMPARE(commands.size(), commandCount);
+    if (commandCount > 0)
+        QCOMPARE(commands.mid(0, 2), QStringList({"G28", "PositionOffset"}));
+    if (contactZ == 0)
+        return;
+    QCOMPARE(vars.getVarScoped(scope, "Fixed.ContactZ").toInt(), contactZ);
+    QCOMPARE(commands.count("M03"), int(vacuum));
+    QCOMPARE(commands.count("M05"), int(vacuum));
+    QVERIFY(commands.join('\n').contains(QRegularExpression("X45(\\.0+)? Y-20")));
+    const QRegularExpression zTarget("\\bZ(-?\\d+(?:\\.\\d+)?)\\b");
+    int contacts = 0;
+    for (const auto& command : commands) {
+        const auto match = zTarget.match(command);
+        if (!match.hasMatch())
+            continue;
+        const double z = match.captured(1).toDouble();
+        QVERIFY(z >= -335.0);
+        contacts += z == contactZ;
+    }
+    QCOMPARE(contacts, 2);
 }
 
 void GScriptRuntimeTest::trackingListPickExample_data()
@@ -974,7 +1178,8 @@ void GScriptRuntimeTest::pluginPrimitiveIsAnalyzedExecutedAndStored()
     script.ProjectName = scope;
     script.ID = QStringLiteral("plugin_primitive");
     const QString source = QStringLiteral(
-        "M98 PtestRuntime(#Product, 6, 7)\n");
+        "M98 PtestRuntime(#Product, 6, 7)\n"
+        "testRuntime(#DirectProduct, 6, 8)\n");
     const QList<GScriptDiagnostic> validDiagnostics = script.Validate(source);
     QVERIFY(std::none_of(validDiagnostics.cbegin(), validDiagnostics.cend(),
                          [](const GScriptDiagnostic& diagnostic) {
@@ -987,6 +1192,10 @@ void GScriptRuntimeTest::pluginPrimitiveIsAnalyzedExecutedAndStored()
                  .getVarScoped(scope, QStringLiteral("Product"))
                  .toDouble(),
              42.0);
+    QCOMPARE(VariableManager::instance()
+                 .getVarScoped(scope, QStringLiteral("DirectProduct"))
+                 .toDouble(),
+             48.0);
 
     const QList<GScriptDiagnostic> invalid = script.Validate(
         QStringLiteral("M98 PtestRuntime(#Product, 6)\n"));
@@ -994,6 +1203,30 @@ void GScriptRuntimeTest::pluginPrimitiveIsAnalyzedExecutedAndStored()
                         [](const GScriptDiagnostic& diagnostic) {
         return diagnostic.code == QStringLiteral("GS1920");
     }));
+}
+
+void GScriptRuntimeTest::executesDirectCallsAndKeepsLegacyCalls()
+{
+    GcodeScript script;
+    script.ProjectName = scope;
+    script.ID = "direct_calls";
+    QSignalSpy completed(&script, &GcodeScript::ExecutionFinished);
+    const QString source = QStringLiteral(
+        "#Total = 0\n"
+        "IF [0] THEN\n  IF [1] THEN assert(0)\nENDIF\n"
+        "N10 IF [1] THEN OpenValve(2)\n"
+        "IF [0] THEN assert(0)\n"
+        "PickPart()\n"
+        "delay(1)\nM98 Pdelay(1)\n"
+        "logMessage(\"A; B, C) (D robot0\")\n"
+        "assert(#Total == 5, \"Named routines did not run\")\n"
+        "FUNCTION OpenValve(value)\n  #Total = #Total + #value\nENDFUNCTION\n"
+        "OPickPart\n  #Total = #Total + 3\nM99\n");
+    script.ExecuteGcode(source, GcodeScript::BEGIN);
+    QTRY_COMPARE_WITH_TIMEOUT(completed.count(), 1, 1000);
+    QVERIFY2(completed.first().first().toBool(),
+             qPrintable(completed.first().at(1).toString()));
+    QCOMPARE(VariableManager::instance().getVarScoped(scope, "Total").toDouble(), 5.0);
 }
 
 void GScriptRuntimeTest::globalScriptCounterIsAtomic()

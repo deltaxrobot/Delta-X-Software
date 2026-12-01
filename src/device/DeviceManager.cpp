@@ -64,6 +64,17 @@ DeviceManager::~DeviceManager()
     }
 }
 
+void DeviceManager::SetDeviceExcluded(const QString& device, bool excluded)
+{
+    if (excluded) {
+        m_excludedDevices.insert(device);
+        // Also invalidate dependent encoder readings, without sending hardware commands.
+        reportUnavailable(device, tr("Device was removed from the project"));
+    } else {
+        m_excludedDevices.remove(device);
+    }
+}
+
 void DeviceManager::EnsureRegistered(int type, int id)
 {
     if (id < 0 || id >= 20)
@@ -131,7 +142,7 @@ void DeviceManager::reportUnavailable(const QString& device, const QString& reas
         const int source = Encoders.at(id)->LinkedConveyorId();
         const auto transport = source < 0 ? QStringLiteral("encoder%1").arg(id)
                                           : QStringLiteral("conveyor%1").arg(source);
-        if (device == transport)
+        if (device == transport || device == QStringLiteral("encoder%1").arg(id))
             emit EncoderUnavailable(id);
     }
 }
@@ -168,8 +179,11 @@ void DeviceManager::AddConveyor(QString address="auto")
     wireTransport(conveyor);
     connect(conveyor, &Conveyor::GotEncoderPosition, this,
             [this](int conveyorId, int channel, float value) {
+        if (m_excludedDevices.contains(QStringLiteral("conveyor%1").arg(conveyorId)))
+            return;
         for (auto it = m_encoderChannels.cbegin(); it != m_encoderChannels.cend(); ++it) {
-            if (it.value() == channel && Encoders.at(it.key())->LinkedConveyorId() == conveyorId)
+            if (it.value() == channel && Encoders.at(it.key())->LinkedConveyorId() == conveyorId &&
+                !m_excludedDevices.contains(QStringLiteral("encoder%1").arg(it.key())))
                 emit GotEncoderPosition(it.key(), value);
         }
     });
@@ -191,7 +205,7 @@ void DeviceManager::AddEncoder(QString address = "auto")
     connect(encoderThread, SIGNAL(started()), encoder, SLOT(Run()));
     wireTransport(encoder);
     connect(encoder, &Encoder::GotPosition, this, [this, encoder](int id, float value) {
-        if (encoder->LinkedConveyorId() < 0)
+        if (encoder->LinkedConveyorId() < 0 && !m_excludedDevices.contains(QStringLiteral("encoder%1").arg(id)))
             emit GotEncoderPosition(id, value);
     });
 
@@ -242,6 +256,11 @@ void DeviceManager::SetDeviceState(QString deviceName, bool isOpen, QString addr
         return;
 
     const QString type = match.captured(1);
+    const QString canonical = type + QString::number(id);
+    if (isOpen && m_excludedDevices.contains(canonical)) {
+        reportUnavailable(canonical, tr("Device was removed from the project"));
+        return;
+    }
     const auto change = [&](auto& devices, auto add) {
         if (isOpen && id == devices.size())
             (this->*add)(address);
@@ -336,6 +355,11 @@ void DeviceManager::SendGcode(QString deviceName, QString gcode)
     }
 
     const QString type = match.captured(1);
+    const QString canonical = type + QString::number(id);
+    if (m_excludedDevices.contains(canonical)) {
+        reportUnavailable(canonical, tr("Device was removed from the project"));
+        return;
+    }
     Device* device = nullptr;
     if (type == "robot")
         device = Robots.value(id);
@@ -411,7 +435,9 @@ void DeviceManager::GetCommand(QString cmd)
         {
             QString pos = cmd.mid(5 + paras[1].length() + 1);
             int id = paras[1].mid(5).toInt();
-            Robot* robot = Robots[id];
+            Robot* robot = id >= 0 ? Robots.value(id) : nullptr;
+            if (!robot || m_excludedDevices.contains(QStringLiteral("robot%1").arg(id)))
+                return;
             if (pos.contains("home"))
             {
                 robot->GoHome();

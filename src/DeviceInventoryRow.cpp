@@ -50,6 +50,12 @@ QSize DeviceInventoryRow::sizeHint(const QStyleOptionViewItem& o, const QModelIn
     return {180, QFontMetrics(titleFont(o.font)).height() + o.fontMetrics.height() + 45};
 }
 
+QRect DeviceInventoryRow::menuRect(const QRect& row)
+{
+    const QRect card = row.adjusted(2, 3, -3, -4);
+    return {card.right() - 41, card.center().y() - 15, 32, 30};
+}
+
 void DeviceInventoryRow::paint(QPainter* painter, const QStyleOptionViewItem& o,
                                const QModelIndex& index) const
 {
@@ -76,7 +82,8 @@ void DeviceInventoryRow::paint(QPainter* painter, const QStyleOptionViewItem& o,
         drawDevice(p, icon, index.data(Qt::UserRole).toString());
         left = icon.right() + 14;
     }
-    const int available = qMax(0, card.right() - left - 10);
+    const QRect menu = menuRect(o.rect);
+    const int available = qMax(0, menu.left() - left - 6);
     const QFont title = titleFont(o.font);
     const QFontMetrics tf(title), fm(o.font);
     const int actionHeight = fm.height() + 8;
@@ -106,5 +113,12 @@ void DeviceInventoryRow::paint(QPainter* painter, const QStyleOptionViewItem& o,
     p.drawRoundedRect(button, 4, 4);
     p.setPen(pal.color(online ? QPalette::HighlightedText : QPalette::ButtonText));
     p.drawText(button, Qt::AlignCenter, action);
+    p.setPen(QPen(pal.color(QPalette::Mid)));
+    p.setBrush(pal.color(hot ? QPalette::Window : QPalette::Button));
+    p.drawRoundedRect(menu, 5, 5);
+    p.setPen(Qt::NoPen);
+    p.setBrush(pal.color(QPalette::ButtonText));
+    for (int offset : {-6, 0, 6})
+        p.drawEllipse(QPointF(menu.center().x() + offset, menu.center().y()), 1.5, 1.5);
     p.restore();
 }

@@ -4,17 +4,43 @@
 #include "CellScene.h"
 
 #include <QHeaderView>
+#include <QContextMenuEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QSignalBlocker>
+#include <QStandardItemModel>
 #include <QTabBar>
+#include <functional>
 
 namespace {
 
 class InventoryList final : public QTreeWidget {
 public:
     using QTreeWidget::QTreeWidget;
+    std::function<void(QTreeWidgetItem*, QPoint)> openMenu;
 protected:
+    void mousePressEvent(QMouseEvent* event) override
+    {
+        const auto point = event->pos();
+        if (auto* item = itemAt(point); event->button() == Qt::LeftButton && item &&
+            DeviceInventoryRow::menuRect(visualItemRect(item)).contains(point)) {
+            setCurrentItem(item);
+            event->accept();
+            if (openMenu)
+                openMenu(item, viewport()->mapToGlobal(point));
+            return;
+        }
+        QTreeWidget::mousePressEvent(event);
+    }
+    void contextMenuEvent(QContextMenuEvent* event) override
+    {
+        auto* item = event->reason() == QContextMenuEvent::Keyboard ? currentItem() : itemAt(event->pos());
+        if (item && openMenu) {
+            setCurrentItem(item);
+            openMenu(item, event->globalPos());
+            event->accept();
+        }
+    }
     void mouseMoveEvent(QMouseEvent* event) override
     {
         viewport()->setCursor(itemAt(event->pos()) ? Qt::PointingHandCursor : Qt::ArrowCursor);
@@ -22,6 +48,14 @@ protected:
     }
     void keyPressEvent(QKeyEvent* event) override
     {
+        if (auto* item = currentItem(); item && openMenu &&
+            (event->key() == Qt::Key_Menu ||
+             (event->key() == Qt::Key_F10 && event->modifiers() == Qt::ShiftModifier))) {
+            const auto anchor = DeviceInventoryRow::menuRect(visualItemRect(item)).bottomRight();
+            openMenu(item, viewport()->mapToGlobal(anchor));
+            event->accept();
+            return;
+        }
         if (currentItem() && event->modifiers() == Qt::NoModifier &&
             (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter || event->key() == Qt::Key_Space)) {
             event->accept();
@@ -45,6 +79,7 @@ protected:
     }
 };
 const QString rosterKey = QStringLiteral("Devices.Inventory");
+const QString removedSerialKey = QStringLiteral("Devices.RemovedSerial");
 constexpr int maxPerType = 20; // Same range as the legacy project loader.
 const QStringList prefixes = {"robot", "conveyor", "encoder", "slider", "device"};
 QString labelFor(int type)
@@ -97,6 +132,9 @@ void RobotWindow::loadDeviceInventory()
 {
     auto& vars = VariableManager::instance();
     const auto saved = vars.getVarScoped(ProjectName, rosterKey);
+    for (const auto& id : vars.getVarScoped(ProjectName, removedSerialKey).toStringList())
+        if (typeFor(id) >= 0 && !m_removedSerialDevices.contains(id))
+            m_removedSerialDevices.append(id);
     if (saved.isValid()) {
         for (const auto& id : saved.toStringList())
             if (typeFor(id) >= 0 && !m_inventoryIds.contains(id)) m_inventoryIds.append(id);
@@ -108,7 +146,10 @@ void RobotWindow::loadDeviceInventory()
             if (typeFor(id) >= 0 && !m_inventoryIds.contains(id)) m_inventoryIds.append(id);
         }
     }
-    if (m_inventoryIds.isEmpty()) m_inventoryIds.append("robot0");
+    for (const auto& id : std::as_const(m_removedSerialDevices))
+        m_inventoryIds.removeAll(id);
+    if (!saved.isValid() && m_inventoryIds.isEmpty() && !m_removedSerialDevices.contains("robot0"))
+        m_inventoryIds.append("robot0");
     if (!saved.isValid()) {
         vars.updateVarScoped(ProjectName, rosterKey, m_inventoryIds);
         vars.scheduleSave();
@@ -126,12 +167,111 @@ void RobotWindow::addInventoryDevice(const QString& id)
     if (type == DeviceManager::CONVEYOR && ui->cbConveyorLinkToEncoder->findText(id) < 0)
         ui->cbConveyorLinkToEncoder->addItem(id);
     auto& vars = VariableManager::instance();
-    vars.updateVarScoped(ProjectName, rosterKey, m_inventoryIds);
+    const bool restored = m_removedSerialDevices.removeAll(id);
+    vars.updateBatchScoped(ProjectName, {{rosterKey, m_inventoryIds}, {removedSerialKey, m_removedSerialDevices}});
     vars.scheduleSave();
     const int slot = getIDfromName(id);
+    if (restored) {
+        QMetaObject::invokeMethod(DeviceManagerInstance, "SetDeviceExcluded", Qt::QueuedConnection,
+                                  Q_ARG(QString, id), Q_ARG(bool, false));
+        applyRemovedSerialDevicesToSelectors();
+    }
     QMetaObject::invokeMethod(DeviceManagerInstance, "EnsureRegistered", Qt::QueuedConnection,
                               Q_ARG(int, type), Q_ARG(int, slot));
     refreshDeviceInventory();
+}
+
+QString RobotWindow::inventoryRemovalBlock(const QString& id) const
+{
+    if (!cameraEditsAllowed() || m_detectorTracking || !m_pendingGScriptStarts.isEmpty())
+        return tr("Stop the running program or tracking before removing a device.");
+    if (typeFor(id) >= 0) {
+        if (!m_inventoryIds.contains(id))
+            return tr("This device is no longer in the project.");
+        if (m_openingInventoryDevices.contains(id))
+            return tr("Wait for the connection attempt to finish.");
+        if (m_onlineDevices.contains(id) || m_localJogDevices.contains(id))
+            return tr("Disconnect this device before removing it.");
+    } else {
+        if (CellScene::cameraIdentity(ProjectName, id).isEmpty())
+            return tr("This camera is no longer in the project.");
+        if (isCameraOpenPending || m_liveVisionCamera == id || m_liveIndustrialCamera == id)
+            return tr("Disconnect the camera and wait for any connection attempt to finish.");
+    }
+    return {};
+}
+
+void RobotWindow::applyRemovedSerialDevicesToSelectors()
+{
+    for (auto* selector : {ui->cbConveyorLinkToEncoder, ui->cbTrackingEncoderSource}) {
+        auto* model = qobject_cast<QStandardItemModel*>(selector->model());
+        if (!model)
+            continue;
+        for (int i = 0; i < selector->count(); ++i) {
+            if (auto* item = model->item(i)) {
+                const bool removed = m_removedSerialDevices.contains(selector->itemText(i));
+                item->setEnabled(!removed);
+                item->setToolTip(removed ? tr("Removed from this project") : QString());
+            }
+        }
+    }
+}
+
+void RobotWindow::confirmRemoveInventoryDevice(const QString& id, const QString& name)
+{
+    if (const auto reason = inventoryRemovalBlock(id); !reason.isEmpty()) {
+        statusBar()->showMessage(reason, 6000);
+        return;
+    }
+    QMessageBox confirm(QMessageBox::Warning, tr("Remove device"),
+        tr("Remove %1 from this project?").arg(name), QMessageBox::NoButton, this);
+    confirm.setObjectName("confirmRemoveProjectDevice");
+    confirm.setInformativeText(tr("Its settings are kept if you add it again. References will not switch to another device."));
+    auto* remove = confirm.addButton(tr("Remove"), QMessageBox::DestructiveRole);
+    remove->setObjectName("confirmRemoveDeviceButton");
+    confirm.setDefaultButton(confirm.addButton(QMessageBox::Cancel));
+    confirm.exec();
+    if (confirm.clickedButton() != remove)
+        return;
+    const auto error = removeInventoryDevice(id);
+    statusBar()->showMessage(error.isEmpty() ? tr("Removed %1 from this project.").arg(name) : error, 5000);
+}
+
+QString RobotWindow::removeInventoryDevice(const QString& id)
+{
+    if (const auto reason = inventoryRemovalBlock(id); !reason.isEmpty())
+        return reason;
+    if (typeFor(id) >= 0) {
+        m_inventoryIds.removeAll(id);
+        m_removedSerialDevices.append(id);
+        auto& vars = VariableManager::instance();
+        vars.updateBatchScoped(ProjectName, {{rosterKey, m_inventoryIds},
+            {removedSerialKey, m_removedSerialDevices}, {id + ".COM.State", QStringLiteral("close")}});
+        vars.scheduleSave();
+        QMetaObject::invokeMethod(DeviceManagerInstance, "SetDeviceExcluded", Qt::QueuedConnection,
+                                  Q_ARG(QString, id), Q_ARG(bool, true));
+        if (id.startsWith("encoder") && TrackingManagerInstance) {
+            for (auto* tracking : TrackingManagerInstance->Trackings) {
+                QMetaObject::invokeMethod(tracking, [tracking, id] {
+                    if (tracking->GetEncoderName() == id) {
+                        tracking->SetEncoderSourceType({});
+                        tracking->OnEncoderUnavailable();
+                    }
+                }, Qt::QueuedConnection);
+            }
+        }
+        applyRemovedSerialDevicesToSelectors();
+        updateProgramReconnect();
+    } else {
+        if (!CellScene::removeCamera(ProjectName, id))
+            return tr("Could not remove camera.");
+        if (m_cameraDeviceId == id)
+            m_cameraDeviceId.clear();
+    }
+    m_deviceNavigation->setCurrentIndex(0);
+    refreshDeviceInventory();
+    refreshDetectorCameraRouting();
+    return {};
 }
 
 void RobotWindow::setupDeviceInventory()
@@ -181,12 +321,13 @@ void RobotWindow::setupDeviceInventory()
         connect(menu, &QMenu::aboutToShow, action, [=] {
             int used = 0;
             for (const auto& id : m_inventoryIds) used += typeFor(id) == t;
+            for (const auto& id : m_removedSerialDevices) used += typeFor(id) == t;
             action->setEnabled(used < maxPerType);
         });
         connect(action, &QAction::triggered, this, [this, t] {
             for (int i = 0; i < maxPerType; ++i) {
                 const QString id = prefixes[t] + QString::number(i);
-                if (m_inventoryIds.contains(id)) continue;
+                if (m_inventoryIds.contains(id) || m_removedSerialDevices.contains(id)) continue;
                 addInventoryDevice(id);
                 selectInventoryDevice(id);
                 break;
@@ -194,11 +335,24 @@ void RobotWindow::setupDeviceInventory()
         });
     }
     setupCameraDevices(menu);
+    auto* restore = menu->addMenu(tr("Restore device"));
+    connect(menu, &QMenu::aboutToShow, this, [this, restore] {
+        restore->clear();
+        restore->setEnabled(!m_removedSerialDevices.isEmpty() && cameraEditsAllowed() && !m_detectorTracking);
+        for (const auto& id : std::as_const(m_removedSerialDevices))
+            restore->addAction(friendly(id), this, [this, id] {
+                if (!cameraEditsAllowed() || m_detectorTracking || !m_removedSerialDevices.contains(id))
+                    return;
+                addInventoryDevice(id);
+                selectInventoryDevice(id);
+            });
+    });
     add->setMenu(menu);
     row->addWidget(add);
 
     overviewLayout->addWidget(bar);
-    m_inventoryList = new InventoryList(overview);
+    auto* inventory = new InventoryList(overview);
+    m_inventoryList = inventory;
     m_inventoryList->setObjectName(QStringLiteral("projectDeviceList"));
     m_inventoryList->setAccessibleName(tr("Project devices"));
     m_inventoryList->setColumnCount(1);
@@ -248,13 +402,26 @@ void RobotWindow::setupDeviceInventory()
     };
     connect(m_inventoryList, &QTreeWidget::itemClicked, this, open);
     connect(m_inventoryList, &QTreeWidget::itemActivated, this, open);
-    auto* copy = new QAction(tr("Copy G-Script ID"), m_inventoryList);
-    connect(copy, &QAction::triggered, this, [this] {
-        if (auto* item = m_inventoryList->currentItem())
-            QApplication::clipboard()->setText(item->data(0, Qt::UserRole).toString());
-    });
-    m_inventoryList->addAction(copy);
-    m_inventoryList->setContextMenuPolicy(Qt::ActionsContextMenu);
+    inventory->openMenu = [this](QTreeWidgetItem* item, QPoint position) {
+        const QString id = item->data(0, Qt::UserRole).toString();
+        const QString name = item->text(0);
+        auto* actions = new QMenu(m_inventoryList);
+        actions->setObjectName("deviceRowMenu");
+        actions->setToolTipsVisible(true);
+        actions->addAction(tr("Copy G-Script ID"), this, [id] { QApplication::clipboard()->setText(id); });
+        actions->addSeparator();
+        auto* remove = actions->addAction(tr("Remove device…"), this, [this, id, name] {
+            confirmRemoveInventoryDevice(id, name);
+        });
+        remove->setObjectName("removeProjectDevice");
+        const auto reason = inventoryRemovalBlock(id);
+        remove->setEnabled(reason.isEmpty());
+        remove->setToolTip(reason);
+        connect(actions, &QMenu::aboutToHide, actions, &QObject::deleteLater);
+        actions->popup(position);
+    };
+    m_inventoryList->setAccessibleDescription(tr("Use the Menu key or Shift+F10 for device actions."));
+    applyRemovedSerialDevicesToSelectors();
     for (auto* combo : {ui->cbRobotModel, ui->cbEncoderType, ui->cbConveyorLinkToEncoder, ui->cbConveyorType})
         connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { refreshDeviceInventory(); });
     connect(ui->cbLinkToConveyorX, &QCheckBox::toggled, this, [this] { refreshDeviceInventory(); });
@@ -398,6 +565,7 @@ void RobotWindow::refreshDeviceInventory()
         ++row;
     }
     while (m_inventoryList->topLevelItemCount()>row) delete m_inventoryList->takeTopLevelItem(row);
+    refreshProgramTargets();
     refreshCameraDevices();
     if (m_scene) {
         m_scene->setDevices(sceneDevices+cameras);

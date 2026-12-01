@@ -1,5 +1,6 @@
 #include "ProjectManager.h"
 #include "SoftwareManager.h"
+#include <QPointer>
 
 ProjectManager::ProjectManager(QWidget* parent) : QWidget(parent)
 {
@@ -127,28 +128,24 @@ void ProjectManager::ChangeProjectName(int tabIndex)
 
 void ProjectManager::CloseProject(int tabIndex)
 {
-    QString projectName = twProjectManager->tabText(tabIndex);
-
-    QMessageBox::StandardButton reply;
-    reply = QMessageBox::question(this, projectName, "Do you want to close this project?",
-                                QMessageBox::Yes|QMessageBox::No);
-
-    if (reply == QMessageBox::Yes)
-    {
-        twProjectManager->removeTab(tabIndex);
-
-        VariableManager::instance().removeVar(QString("project") + QString::number(tabIndex));
-        delete SoftwareManager::GetInstance()->SoftwareProjectManager->RobotWindows.at(tabIndex);
-
-        SoftwareManager::GetInstance()->SoftwareProjectManager->RobotWindows.removeAt(tabIndex);
-    }
-    else
-    {
+    QPointer<RobotWindow> project = RobotWindows.value(tabIndex);
+    QPointer<QWidget> page = twProjectManager->widget(tabIndex);
+    if (!project || !page ||
+        !RobotWindow::confirmCloseWithPrograms(twProjectManager, {project.data()},
+                                              twProjectManager->tabText(tabIndex),
+                                              tr("Do you want to close this project?")))
         return;
-    }
+
+    tabIndex = twProjectManager->indexOf(page);
+    if (tabIndex < 0 || !project || RobotWindows.value(tabIndex) != project)
+        return;
+
+    twProjectManager->removeTab(tabIndex);
+    VariableManager::instance().removeVar(QString("project") + QString::number(tabIndex));
+    RobotWindows.removeAt(tabIndex);
+    delete project.data();
 
     if (tabIndex > 0)
-    {
         twProjectManager->setCurrentIndex(tabIndex - 1);
-    }
+    CurrentRobotWindow = RobotWindows.value(twProjectManager->currentIndex());
 }

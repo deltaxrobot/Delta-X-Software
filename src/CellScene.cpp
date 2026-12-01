@@ -24,6 +24,7 @@
 namespace
 {
 const QStringList axes{"X", "Y", "Z", "Roll", "Pitch", "Yaw"};
+const QString removedCamerasKey = QStringLiteral("Devices.RemovedCameras");
 QString poseKey(const QString& id)
 {
     return id + ".Pose.";
@@ -683,22 +684,35 @@ void CellScene::syncEditor()
 }
 void CellScene::save()
 {
-    if (m_locked || !m_nodes.contains(m_selected))
-        return;
-    auto& n = m_nodes[m_selected];
+    if (m_nodes.contains(m_selected))
+        applyDevicePose(m_selected, m_nodes[m_selected].draft, true);
+}
+
+bool CellScene::applyDevicePose(const QString& id, const CellPose& pose, bool replaceDraft)
+{
+    if (m_locked || !m_nodes.contains(id))
+        return false;
+    auto& n = m_nodes[id];
+    if (!replaceDraft && n.saved.axis != n.draft.axis)
+        return false;
     QHash<QString, QVariant> values;
-    for (int i = 0; i < 6; ++i)
-        values.insert(poseKey(m_selected) + axes[i], n.draft.axis[i]);
+    for (int i = 0; i < 6; ++i) {
+        const auto v = pose.axis[i];
+        if (!std::isfinite(v) || std::abs(v) > (i < 3 ? 100000. : 180.))
+            return false;
+        values.insert(poseKey(id) + axes[i], v);
+    }
     VariableManager::instance().updateBatchScoped(m_project, values);
     VariableManager::instance().scheduleSave();
-    n.saved = n.draft;
+    n.saved = n.draft = pose;
     n.placed = true;
     syncEditor();
-    emit poseApplied(m_selected);
+    emit poseApplied(id);
+    return true;
 }
 
 QString CellScene::rememberCamera(const QString& project, const QString& identity,
-                                  const QString& name)
+                                  const QString& name, bool restoreRemoved)
 {
     if (identity.isEmpty())
         return {};
@@ -721,19 +735,53 @@ QString CellScene::rememberCamera(const QString& project, const QString& identit
         registry << canonical;
     }
     const QString id = "camera" + QString::number(n);
-    vm.updateBatchScoped(project,
-                         {{"Devices.CameraSources", registry}, {id + ".DisplayName", name}});
+    auto removed = vm.getVarScoped(project, removedCamerasKey).toStringList();
+    if (removed.contains(id) && !restoreRemoved)
+        return {};
+    QHash<QString, QVariant> changes{{"Devices.CameraSources", registry}, {id + ".DisplayName", name}};
+    if (removed.removeAll(id))
+        changes.insert(removedCamerasKey, removed);
+    vm.updateBatchScoped(project, changes);
     vm.scheduleSave();
     return id;
+}
+
+bool CellScene::removeCamera(const QString& project, const QString& id)
+{
+    if (cameraIdentity(project, id).isEmpty())
+        return false;
+    auto& vm = VariableManager::instance();
+    auto removed = vm.getVarScoped(project, removedCamerasKey).toStringList();
+    removed.append(id);
+    QHash<QString, QVariant> changes{{removedCamerasKey, removed}};
+    // Keep calibration and slot IDs, but do not re-select a restored camera
+    // automatically or fall back to another physical input.
+    const QString prefix = project + '.';
+    for (const QString& key : vm.keys(project, false)) {
+        const QString relative = key.mid(prefix.size());
+        const auto fields = relative.split('.');
+        const bool source = fields.size() == 2 && fields[0].startsWith("detect") &&
+                            fields[1] == "CameraSourceId";
+        const bool legacySource = fields.size() == 5 && fields[0] == "Cell" &&
+                                  fields[1] == "Vision" && fields[4] == "LastCamera";
+        if ((source || legacySource) && vm.getVar(key).toString() == id)
+            changes.insert(relative, QStringLiteral(""));
+    }
+    vm.updateBatchScoped(project, changes);
+    vm.scheduleSave();
+    return true;
 }
 QVector<CellDevice> CellScene::cameras(const QString& project, const QStringList& connected)
 {
     auto& vm = VariableManager::instance();
     QVector<CellDevice> out;
     const int count = vm.getVarScoped(project, "Devices.CameraSources").toStringList().size();
+    const auto removed = vm.getVarScoped(project, removedCamerasKey).toStringList();
     for (int i = 0; i < count; ++i)
     {
         const QString id = "camera" + QString::number(i);
+        if (removed.contains(id))
+            continue;
         const QString name = vm.getVarScoped(project, id + ".DisplayName").toString();
         out.append({id, tr("Camera %1").arg(i + 1) + (name.isEmpty() ? QString() : " · " + name),
                     connected.contains(id) ? tr("Connected") : tr("Offline")});
@@ -747,6 +795,8 @@ QString CellScene::cameraIdentity(const QString& project, const QString& id)
     const int index=id.startsWith("camera")?id.mid(6).toInt(&ok):-1;
     if (!ok || index<0 || id!=QStringLiteral("camera%1").arg(index))
         return {};
-    return VariableManager::instance().getVarScoped(project,"Devices.CameraSources")
-        .toStringList().value(index);
+    const auto& vm = VariableManager::instance();
+    if (vm.getVarScoped(project, removedCamerasKey).toStringList().contains(id))
+        return {};
+    return vm.getVarScoped(project,"Devices.CameraSources").toStringList().value(index);
 }

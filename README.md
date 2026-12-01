@@ -46,6 +46,11 @@ Use `connect-robot` for UI-equivalent auto-connect and `reset-fault --confirm-sa
 after an operator safety check. See the [CLI guide](docs/cli.md)
 for Windows commands, results, Stop and build instructions.
 
+Use [Delta X MCP](docs/mcp.md) to operate the desktop without clicking its UI:
+manage projects and devices, edit and run G-Script, inspect detector frames
+and tracking, or generate drawing programs. Control and desktop auto-launch
+are opt-in; the default connection is read-only.
+
 Use [Web Control and Control API v1](docs/web-control-api.md) to jog from a
 phone or control an open project from another application on a trusted LAN.
 

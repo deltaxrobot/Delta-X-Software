@@ -239,6 +239,7 @@ GScriptAnalysisResult GScriptAnalyzer::analyze(const QString& source)
     QHash<QString, int> functions;
     QHash<QString, int> subprograms;
     QList<Reference> references;
+    QList<QPair<int, GScriptSyntax::MacroCall>> macroCalls;
     QStack<BlockEntry> blocks;
     int previousProgramLine = -1;
 
@@ -270,6 +271,7 @@ GScriptAnalysisResult GScriptAnalyzer::analyze(const QString& source)
 
         validateDelimiters(statement, sourceLine, result);
         const QString command = firstTokenUpper(statement);
+        const auto macro = GScriptSyntax::parseMacroCall(statement);
 
         if (command == "IF") {
             const QRegularExpression conditionPattern(
@@ -436,7 +438,7 @@ GScriptAnalysisResult GScriptAnalyzer::analyze(const QString& source)
             else
                 references.append({"LINE", match.captured(1), sourceLine,
                                    int(match.capturedStart(1) + 1)});
-        } else if (command.startsWith('O') && command.size() > 1) {
+        } else if (QRegularExpression("^O[A-Z0-9_]+$").match(command).hasMatch()) {
             const QString name = command.mid(1).remove('_').toUpper();
             if (subprograms.contains(name))
                 addDiagnostic(result, GScriptDiagnostic::Error, "GS1701", sourceLine, 1,
@@ -486,7 +488,7 @@ GScriptAnalysisResult GScriptAnalyzer::analyze(const QString& source)
         const QRegularExpression explicitDeviceToken(
             "^(ROBOT|CONVEYOR|ENCODER|SLIDER|DEVICE)\\d+$",
             QRegularExpression::CaseInsensitiveOption);
-        if (explicitDevicePrefix.match(executableCommand).hasMatch() &&
+        if (!macro.direct && explicitDevicePrefix.match(executableCommand).hasMatch() &&
             !explicitDeviceToken.match(executableCommand).hasMatch()) {
             addDiagnostic(result, GScriptDiagnostic::Error, "GS1802", sourceLine, 1,
                           QString("Invalid device target '%1'.").arg(executableCommand),
@@ -520,11 +522,10 @@ GScriptAnalysisResult GScriptAnalyzer::analyze(const QString& source)
                 addDiagnostic(result, GScriptDiagnostic::Error, "GS1312", sourceLine, 1,
                               executableCommand + " can only be used inside FOR or WHILE.");
         }
-        const GScriptSyntax::MacroCall macro = GScriptSyntax::parseMacroCall(statement);
         if (macro.valid) {
-            const QString target = macro.target;
-            if (!isBuiltInM98Target(target)) {
-                references.append({"SUBPROGRAM", target.toUpper(), sourceLine,
+            macroCalls.append({sourceLine, macro});
+            if (!macro.direct && !isBuiltInM98Target(macro.target)) {
+                references.append({"SUBPROGRAM", macro.target.toUpper(), sourceLine,
                                    1});
             }
         } else if (executableCommand == "M98") {
@@ -544,37 +545,59 @@ GScriptAnalysisResult GScriptAnalyzer::analyze(const QString& source)
                               "Use M98 PcompleteObject(...) after a confirmed pick.");
         }
 
-        if (macro.valid) {
-            const int count = macro.arguments.size();
-            if (const auto* primitive = GScriptSyntax::findPrimitive(macro.target)) {
-                const bool legacy = !macro.parenthesized && primitive->legacyBare;
-                const bool emptyArgument = std::any_of(macro.arguments.cbegin(), macro.arguments.cend(),
-                                                       [](const QString& value) { return value.isEmpty(); });
-                if (!legacy && (count < primitive->minimumArguments ||
-                                count > primitive->maximumArguments || emptyArgument))
-                    addDiagnostic(result, GScriptDiagnostic::Error, primitive->diagnosticCode,
-                                  sourceLine, 1,
-                                  QString("%1 expects %2 to %3 non-empty arguments; found %4.")
-                                      .arg(primitive->name).arg(primitive->minimumArguments)
-                                      .arg(primitive->maximumArguments).arg(count), primitive->signature);
+    }
+
+    for (const auto& [sourceLine, macro] : macroCalls) {
+        if (macro.direct) {
+            if (!macro.complete) {
+                addDiagnostic(result, GScriptDiagnostic::Error, "GS1921", sourceLine, 1,
+                              QString("Malformed call to %1. Use name(arguments).").arg(macro.name));
+                continue;
             }
-            for (const PluginGScriptPrimitive& primitive :
-                 PluginExtensionRegistry::instance().gscriptPrimitives()) {
-                if (primitive.name != macro.target)
-                    continue;
-                if (count < primitive.minimumArguments ||
-                    count > primitive.maximumArguments) {
-                    addDiagnostic(
-                        result, GScriptDiagnostic::Error, "GS1920", sourceLine, 1,
-                        QString("Plugin primitive %1 expects %2 to %3 arguments; found %4.")
-                            .arg(primitive.name)
-                            .arg(primitive.minimumArguments)
-                            .arg(primitive.maximumArguments)
-                            .arg(count),
-                        primitive.signature);
-                }
-                break;
+            if (functions.contains(macro.name.toUpper()))
+                continue;
+            if (!GScriptSyntax::findPrimitive(macro.target) &&
+                !PluginExtensionRegistry::instance().hasGScriptPrimitive(macro.target)) {
+                if (!subprograms.contains(macro.target.toUpper()))
+                    addDiagnostic(result, GScriptDiagnostic::Error, "GS1922", sourceLine, 1,
+                                  QString("Unknown function or subprogram '%1'.").arg(macro.name));
+                else if (!macro.arguments.isEmpty())
+                    addDiagnostic(result, GScriptDiagnostic::Error, "GS1923", sourceLine, 1,
+                                  QString("Subprogram '%1' does not accept arguments. Use FUNCTION for parameters.")
+                                      .arg(macro.name));
+                continue;
             }
+        }
+
+        const int count = macro.arguments.size();
+        if (const auto* primitive = GScriptSyntax::findPrimitive(macro.target)) {
+            const bool legacy = !macro.parenthesized && primitive->legacyBare;
+            const bool emptyArgument = std::any_of(macro.arguments.cbegin(), macro.arguments.cend(),
+                                                   [](const QString& value) { return value.isEmpty(); });
+            if (!legacy && (count < primitive->minimumArguments ||
+                            count > primitive->maximumArguments || emptyArgument))
+                addDiagnostic(result, GScriptDiagnostic::Error, primitive->diagnosticCode,
+                              sourceLine, 1,
+                              QString("%1 expects %2 to %3 non-empty arguments; found %4.")
+                                  .arg(primitive->name).arg(primitive->minimumArguments)
+                                  .arg(primitive->maximumArguments).arg(count), primitive->signature);
+        }
+        for (const PluginGScriptPrimitive& primitive :
+             PluginExtensionRegistry::instance().gscriptPrimitives()) {
+            if (primitive.name != macro.target)
+                continue;
+            if (count < primitive.minimumArguments ||
+                count > primitive.maximumArguments) {
+                addDiagnostic(
+                    result, GScriptDiagnostic::Error, "GS1920", sourceLine, 1,
+                    QString("Plugin primitive %1 expects %2 to %3 arguments; found %4.")
+                        .arg(primitive.name)
+                        .arg(primitive.minimumArguments)
+                        .arg(primitive.maximumArguments)
+                        .arg(count),
+                    primitive.signature);
+            }
+            break;
         }
     }
 

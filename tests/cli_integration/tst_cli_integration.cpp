@@ -3,11 +3,14 @@
 #include <QLocalSocket>
 #include <QUuid>
 #include <QScopeGuard>
+#include <QProcess>
+#include <memory>
 #include <stdexcept>
 #include "RobotWindow.h"
 #include "ProjectManager.h"
 #include "GScriptCliBridge.h"
 #include "CliProtocol.h"
+#include "McpStdio.h"
 #include "ui_RobotWindow.h"
 #include "PluginExtensionRegistry.h"
 #include "DeltaXGScriptProvider.h"
@@ -34,10 +37,258 @@ public:
     bool calledOnOwnerThread = false;
 };
 
+static void closeTestNetworkListeners(RobotWindow& window)
+{
+    auto* connections = window.ConnectionManager;
+    QMetaObject::invokeMethod(connections, [connections] {
+        if (connections->Server) connections->Server->close();
+        if (connections->WebServer) connections->WebServer->close();
+        if (connections->BlocklyServer) connections->BlocklyServer->close();
+    }, Qt::BlockingQueuedConnection);
+}
+
 class CliIntegrationTest : public QObject
 {
     Q_OBJECT
 private slots:
+    void mcpDiscoversAndExecutesTools()
+    {
+        QTemporaryDir settings;
+        QVERIFY(settings.isValid());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        QCoreApplication::setOrganizationName("DeltaXCliTest");
+        QCoreApplication::setApplicationName("cli-integration");
+        const auto originalDirectory = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(settings.path()));
+        QTextEdit log;
+        teSoftwareLog = &log;
+        const auto restoreGlobals = qScopeGuard([&]() {
+            teSoftwareLog = nullptr;
+            QDir::setCurrent(originalDirectory);
+        });
+        ProjectManager projects;
+        RobotWindow window(nullptr, "mcp_test");
+        closeTestNetworkListeners(window);
+        projects.RobotWindows.append(&window);
+        const auto removeProject = qScopeGuard([&] { projects.RobotWindows.clear(); });
+        auto* worker = window.GcodeScripts.first();
+        QSignalSpy hardware(worker, &GcodeScript::SendGcodeToDevice);
+
+        const auto mcpEndpoint = "deltax-test-mcp-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        QProcess mcp;
+        mcp.start(QCoreApplication::applicationFilePath(), {"--test-mcp", mcpEndpoint});
+        QVERIFY(mcp.waitForStarted());
+        const auto sendMcp = [](QProcess& client, const QString& method, int id, const QJsonObject& params = {}) {
+            QJsonObject message{{"jsonrpc", "2.0"}, {"method", method}, {"params", params}};
+            if (id >= 0)
+                message.insert("id", id);
+            client.write(CliProtocol::encode(message));
+        };
+        const auto receiveMcp = [](QProcess& client, int id, const QString& notification = {}) {
+            QElapsedTimer wait;
+            wait.start();
+            while (wait.elapsed() < 8000) {
+                if (client.canReadLine()) {
+                    const auto message = QJsonDocument::fromJson(client.readLine()).object();
+                    if ((id >= 0 && message.value("id").toInt(-1) == id) ||
+                        (id < 0 && message.value("method").toString() == notification))
+                        return message;
+                } else {
+                    QTest::qWait(5);
+                }
+            }
+            return QJsonObject{};
+        };
+        sendMcp(mcp, "initialize", 1, {{"protocolVersion", "2025-11-25"}});
+        QCOMPARE(receiveMcp(mcp, 1).value("result").toObject().value("protocolVersion").toString(),
+                 QString("2025-11-25"));
+        sendMcp(mcp, "notifications/initialized", -1);
+        sendMcp(mcp, "tools/list", 2);
+        const auto offline = receiveMcp(mcp, 2).value("result").toObject();
+        QVERIFY(offline.value("tools").isArray());
+        QVERIFY(offline.value("tools").toArray().isEmpty());
+
+        auto mcpBridge = std::make_unique<GScriptCliBridge>(&projects, nullptr, mcpEndpoint);
+        QVERIFY(!receiveMcp(mcp, -1, "notifications/tools/list_changed").isEmpty());
+        sendMcp(mcp, "tools/list", 3);
+        const auto readTools = receiveMcp(mcp, 3).value("result").toObject().value("tools").toArray();
+        const auto names = [](const QJsonArray& items) {
+            QStringList out;
+            for (const auto& item : items) out.append(item.toObject().value("name").toString());
+            return out;
+        };
+        QVERIFY(names(readTools).contains("get_devices"));
+        for (const auto& item : readTools)
+            QVERIFY(item.toObject().value("annotations").toObject().value("readOnlyHint").toBool());
+        sendMcp(mcp, "tools/call", 4, {{"name", "get_status"}});
+        const auto status = receiveMcp(mcp, 4).value("result").toObject().value("structuredContent").toObject();
+        QCOMPARE(status.value("projects").toArray().at(0).toObject().value("project").toString(), QString("mcp_test"));
+        sendMcp(mcp, "tools/call", 5, {{"name", "validate_gscript"},
+            {"arguments", QJsonObject{{"source", "WHILE 1\n#CliTest.Mcp = 42"}}}});
+        const auto analysis = receiveMcp(mcp, 5).value("result").toObject().value("structuredContent").toObject();
+        QVERIFY(analysis.value("valid").isBool());
+        QVERIFY(!analysis.value("valid").toBool());
+        QVERIFY(analysis.value("errorCount").toInt() > 0);
+        const QJsonObject program{{"project", "mcp_test"}, {"thread", 0}, {"source", "#CliTest.Mcp = 42"}};
+        sendMcp(mcp, "tools/call", 6, {{"name", "run_gscript"}, {"arguments", program}});
+        QVERIFY(receiveMcp(mcp, 6).value("result").toObject().value("isError").toBool());
+        QVERIFY(!VariableManager::instance().containsFullKeyScoped("mcp_test", "CliTest.Mcp"));
+
+        QProcess control;
+        control.start(QCoreApplication::applicationFilePath(), {"--test-mcp", mcpEndpoint, "--control"});
+        QVERIFY(control.waitForStarted());
+        sendMcp(control, "initialize", 1, {{"protocolVersion", "2025-11-25"}});
+        QVERIFY(receiveMcp(control, 1).contains("result"));
+        sendMcp(control, "notifications/initialized", -1);
+        sendMcp(control, "tools/list", 2);
+        const auto controlNames = names(receiveMcp(control, 2).value("result").toObject().value("tools").toArray());
+        QVERIFY(controlNames.contains("create_project"));
+        QVERIFY(controlNames.contains("manage_device"));
+        QVERIFY(!names(readTools).contains("manage_device"));
+        sendMcp(control,"tools/call",12,{{"name","not_a_tool"}});
+        QCOMPARE(receiveMcp(control,12).value("error").toObject().value("code").toInt(),-32602);
+        int nextId = 30;
+        const auto call = [&](QProcess& client, const QString& name, QJsonObject args) {
+            const int id = nextId++;
+            sendMcp(client,"tools/call",id,{{"name",name},{"arguments",args}});
+            return receiveMcp(client,id).value("result").toObject().value("structuredContent").toObject();
+        };
+        const QJsonObject project{{"project","mcp_test"}};
+        QVERIFY(!call(mcp,"get_reference",{}).value("primitives").toArray().isEmpty());
+        QVERIFY(call(mcp,"get_devices",project).value("devices").isArray());
+        QVERIFY(call(mcp,"get_vision",project).value("tracking").isBool());
+        auto add = project;
+        add.insert("device","slider7");
+        add.insert("action","add");
+        QCOMPARE(call(mcp,"manage_device",add).value("event").toString(),"error");
+        QCOMPARE(call(control,"manage_device",add).value("event").toString(),"device-requested");
+        const auto devices = call(mcp,"get_devices",project).value("devices").toArray();
+        QVERIFY(std::any_of(devices.begin(), devices.end(), [](const QJsonValue& d) {
+            return d.toObject().value("id") == "slider7";
+        }));
+        auto command = project;
+        command.insert("device","slider7");
+        command.insert("gcode","G28");
+        command.insert("commandId","mcp-test-offline");
+        QCOMPARE(call(control,"send_device_command",command).value("event").toString(),"error");
+        add.insert("action","remove");
+        QCOMPARE(call(control,"manage_device",add).value("event").toString(),"device-requested");
+        QCOMPARE(call(control,"manage_device",add).value("event").toString(),"error");
+        auto input = project;
+        input.insert("source","media");
+        QCOMPARE(call(control,"set_vision_source",input).value("source").toString(),"media");
+        const QString media = settings.filePath("input.png");
+        QImage frame(24,24,QImage::Format_RGB32);
+        frame.fill(Qt::white);
+        QVERIFY(frame.save(media));
+        input = project;
+        input.insert("path",media);
+        QVERIFY(call(control,"open_vision_media",input).value("preview").toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(call(mcp,"get_vision_frame",project).value("event").toString(),
+                                  QStringLiteral("vision-frame"),5000);
+        sendMcp(mcp,"tools/call",20,{{"name","get_vision_frame"},{"arguments",project}});
+        const auto frameReply = receiveMcp(mcp,20).value("result").toObject();
+        const auto picture = frameReply.value("content").toArray().last().toObject();
+        QCOMPARE(picture.value("mimeType").toString(),"image/jpeg");
+        QVERIFY(!QImage::fromData(QByteArray::fromBase64(picture.value("data").toString().toLatin1())).isNull());
+        QVERIFY(!frameReply.value("structuredContent").toObject().contains("jpeg"));
+        input = project;
+        input.insert("mode","stopped");
+        QCOMPARE(call(control,"set_vision_mode",input).value("preview"),QJsonValue(false));
+        input.insert("mode","tracking");
+        QCOMPARE(call(control,"set_vision_mode",input).value("event").toString(),"error");
+        auto bypass = program;
+        bypass.insert("allowUnhomed", true);
+        sendMcp(control, "tools/call", 3, {{"name", "run_gscript"}, {"arguments", bypass}});
+        QVERIFY(receiveMcp(control, 3).value("result").toObject().value("isError").toBool());
+        sendMcp(control, "tools/call", 4, {{"name", "run_gscript"}, {"arguments", program}});
+        const auto ran = receiveMcp(control, 4).value("result").toObject().value("structuredContent").toObject();
+        QVERIFY(ran.value("success").toBool());
+        QCOMPARE(VariableManager::instance().getVarScoped("mcp_test", "CliTest.Mcp").toInt(), 42);
+        auto variable = project;
+        variable.insert("key","CliTest.Mcp");
+        QCOMPARE(call(mcp,"get_variable",variable).value("value").toVariant().toInt(),42);
+        auto keys = project;
+        keys.insert("prefix","CliTest");
+        QVERIFY(call(mcp,"list_variables",keys).value("keys").toArray().contains("CliTest.Mcp"));
+        variable.insert("expected",42);
+        variable.insert("value",43);
+        QCOMPARE(call(control,"set_numeric_variable",variable).value("value").toVariant().toInt(),43);
+        QCOMPARE(call(control,"set_numeric_variable",variable).value("event").toString(),"error");
+        variable.insert("key","Cell.ActiveWorkerCount");
+        variable.insert("expected",0);
+        QCOMPARE(call(control,"set_numeric_variable",variable).value("event").toString(),"error");
+        QCOMPARE(call(control,"add_worker",project).value("thread").toInt(-1),1);
+        auto draft = project;
+        draft.insert("thread",1);
+        const auto original = call(mcp,"get_program",draft);
+        draft.insert("revision",original.value("revision"));
+        draft.insert("source","#Mcp.New = 1");
+        const auto edited = call(control,"edit_program",draft);
+        QVERIFY(edited.value("dirty").toBool());
+        QCOMPARE(call(control,"edit_program",draft).value("event").toString(),"error");
+        draft.remove("revision");
+        QCOMPARE(call(control,"run_gscript",draft).value("event").toString(),"error");
+        draft.remove("source");
+        draft.insert("revision",edited.value("revision"));
+        draft.insert("path",settings.filePath("reviewed.gcode"));
+        const auto saved = call(control,"save_program",draft);
+        QCOMPARE(saved.value("dirty"),QJsonValue(false));
+        QFile reviewed(draft.value("path").toString());
+        QVERIFY(reviewed.open(QIODevice::ReadOnly));
+        QCOMPARE(reviewed.readAll(),QByteArray("#Mcp.New = 1"));
+        reviewed.close();
+        draft.insert("revision",saved.value("revision"));
+        QCOMPARE(call(control,"save_program",draft).value("event").toString(),"error");
+        auto tracking = project;
+        tracking.insert("tracking",0);
+        QVERIFY(call(mcp,"get_tracking",tracking).value("objects").isArray());
+        auto pose = project;
+        pose.insert("device","robot0");
+        for (const auto* axis : {"x","y","z","roll","pitch","yaw"}) pose.insert(axis,0.0);
+        QCOMPARE(call(control,"set_scene_pose",pose).value("event").toString(),"pose-applied");
+        pose.insert("pitch",181);
+        QCOMPARE(call(control,"set_scene_pose",pose).value("event").toString(),"error");
+        auto camera = project;
+        camera.insert("action","connect");
+        camera.insert("camera","missing");
+        QCOMPARE(call(control,"manage_usb_camera",camera).value("event").toString(),"error");
+        auto drawing = project;
+        drawing.insert("changes",QJsonObject{{"leADrawingPoint","0,0,-250"},{"leBDrawingPoint","10,0,-250"},
+            {"leCDrawingPoint","0,10,-250"},{"leSafeZHeight","-240"}});
+        QCOMPARE(call(control,"set_drawing_settings",drawing).value("event").toString(),"drawing-settings");
+        QFile svg(settings.filePath("sample.svg"));
+        QVERIFY(svg.open(QIODevice::WriteOnly));
+        svg.write("<svg xmlns='http://www.w3.org/2000/svg' width='10mm' height='10mm' viewBox='0 0 10 10'>"
+                  "<line x1='0' y1='0' x2='10' y2='10'/></svg>");
+        svg.close();
+        drawing.remove("changes");
+        drawing.insert("path",svg.fileName());
+        QCOMPARE(call(control,"import_drawing",drawing).value("event").toString(),"drawing-imported");
+        QVERIFY(call(mcp,"generate_drawing_program",project).value("source").toString().contains("G90"));
+        auto slow = program;
+        slow.insert("source", "M98 Pdelay(10000)\n#CliTest.McpAfterCancel = 1");
+        sendMcp(control, "tools/call", 5, {{"name", "run_gscript"}, {"arguments", slow}});
+        QTRY_COMPARE(worker->State(), GcodeScript::ExecutionState::WaitingForTimer);
+        sendMcp(control, "tools/call", 6, {{"name", "get_status"}});
+        const auto active = receiveMcp(control, 6).value("result").toObject().value("structuredContent").toObject();
+        const auto workers = active.value("projects").toArray().at(0).toObject().value("workers").toArray();
+        QVERIFY(!workers.at(0).toObject().value("runId").toString().isEmpty());
+        sendMcp(control, "notifications/cancelled", -1, {{"requestId", 5}});
+        QTRY_VERIFY(!worker->IsRunning());
+        QVERIFY(!VariableManager::instance().containsFullKeyScoped("mcp_test", "CliTest.McpAfterCancel"));
+        QCOMPARE(hardware.count(), 0);
+        mcpBridge.reset();
+        QVERIFY(!receiveMcp(mcp, -1, "notifications/tools/list_changed").isEmpty());
+        mcp.closeWriteChannel();
+        control.closeWriteChannel();
+        QTRY_COMPARE(mcp.state(), QProcess::NotRunning);
+        QTRY_COMPARE(control.state(), QProcess::NotRunning);
+        QCOMPARE(mcp.exitCode(), 0);
+        QCOMPARE(control.exitCode(), 0);
+    }
+
     void realEditorRuntimeAndCli()
     {
         QTemporaryDir settings;
@@ -57,14 +308,7 @@ private slots:
         });
         ProjectManager projects;
         RobotWindow window(nullptr, "cli_test");
-        // This fixture exercises local IPC, not the unrelated web-control
-        // endpoints. Close them before processing incoming desktop traffic.
-        auto* connections = window.ConnectionManager;
-        QMetaObject::invokeMethod(connections, [connections] {
-            if (connections->Server) connections->Server->close();
-            if (connections->WebServer) connections->WebServer->close();
-            if (connections->BlocklyServer) connections->BlocklyServer->close();
-        }, Qt::BlockingQueuedConnection);
+        closeTestNetworkListeners(window);
         projects.RobotWindows.append(&window);
         const QString endpoint = "deltax-test-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
         GScriptCliBridge bridge(&projects, nullptr, endpoint);
@@ -121,7 +365,9 @@ private slots:
 
         // Camera timer signals originate on the worker, but start/stop and UI
         // reads must run on the window thread. No camera is opened in this test.
-        window.ui->leCaptureInterval->setText("60000");
+        // Select the software media backend, not the default Offline route.
+        QCOMPARE(window.automationOperation("set_vision_source",{{"source","media"}}).value("source").toString(),"media");
+        window.ui->leCaptureInterval->setText("10000");
         QSignalSpy resumed(worker, &GcodeScript::ResumeCamera);
         QLocalSocket resumeCamera;
         request(resumeCamera, runRequest("M98 PresumeCamera()\nM98 Pdelay(50)"));
@@ -426,5 +672,14 @@ private slots:
         QVERIFY(QDir::setCurrent(originalDirectory));
     }
 };
-QTEST_MAIN(CliIntegrationTest)
+int main(int argc, char** argv)
+{
+    if (argc >= 3 && QByteArray(argv[1]) == "--test-mcp") {
+        QCoreApplication app(argc, argv);
+        return runMcpStdio(app, app.arguments().contains("--control"), app.arguments().at(2));
+    }
+    QApplication app(argc, argv);
+    CliIntegrationTest test;
+    return QTest::qExec(&test, argc, argv);
+}
 #include "tst_cli_integration.moc"

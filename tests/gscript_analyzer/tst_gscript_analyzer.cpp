@@ -51,6 +51,7 @@ private slots:
     void quotedCommandsAreData();
     void primitiveCatalogDrivesValidationAndEditor();
     void rejectsInlineInvalidCommandsAndFunctionLoopEscape();
+    void validatesDirectCallsAndOffersSignatureHelp();
     void pluginNameStartingWithPIsNormalizedOnce();
     void subprogramBoundaryIgnoresEarlyReturns();
     void earlyReturnDoesNotEndSubprogramJumpScope();
@@ -443,9 +444,32 @@ void GScriptAnalyzerTest::pluginNameStartingWithPIsNormalizedOnce()
              qPrintable(error));
     const auto cleanup = qScopeGuard([&]() { registry.unregisterPlugin("analyzer-probe"); });
     QVERIFY(!GScriptAnalyzer::analyze("IF 1 THEN M98 Pprobe(1)\n").hasErrors());
+    QVERIFY(!GScriptAnalyzer::analyze("IF 1 THEN probe(1)\n").hasErrors());
     QVERIFY(GScriptAnalyzer::analyze("M98 Pprobe()\n").hasErrors());
     const QString partial = "M98 Pprobe(";
     QVERIFY(GScriptEditorSupport::signatureHelp(partial, partial.size()).startsWith("M98 Pprobe(value)"));
+    const QString direct = "probe(";
+    QVERIFY(GScriptEditorSupport::signatureHelp(direct, direct.size()).startsWith("probe(value)"));
+}
+
+void GScriptAnalyzerTest::validatesDirectCallsAndOffersSignatureHelp()
+{
+    QVERIFY(!GScriptAnalyzer::analyze(
+        "N10 IF [1] THEN logMessage(\"A; B, C) (D\")\n"
+        "N20 CaptureCamera()\nN30 OpenValve(2)\nN40 PickPart()\n"
+        "FUNCTION OpenValve(value)\nRETURN #value\nENDFUNCTION\n"
+        "OPickPart\nM99\n").hasErrors());
+    QVERIFY(GScriptAnalyzer::analyze("IF 1 THEN missingFunction()\n").hasErrors());
+    QVERIFY(GScriptAnalyzer::analyze("delay()\n").hasErrors());
+    QVERIFY(GScriptAnalyzer::analyze("delay(1) \"unexpected\"\n").hasErrors());
+    QVERIFY(GScriptAnalyzer::analyze("delay(1\n").hasErrors());
+    QVERIFY(GScriptAnalyzer::analyze("PickPart(1)\nOPickPart\nM99\n").hasErrors());
+
+    QVERIFY(GScriptEditorSupport::builtInCompletions().contains("logMessage"));
+    const QString partial = "N10 IF [1] THEN waitUntil(#Ready, ";
+    const QString hint = GScriptEditorSupport::signatureHelp(partial, partial.size());
+    QVERIFY(hint.startsWith("waitUntil(condition, timeoutMs"));
+    QVERIFY(hint.endsWith("parameter 2"));
 }
 
 void GScriptAnalyzerTest::subprogramBoundaryIgnoresEarlyReturns()

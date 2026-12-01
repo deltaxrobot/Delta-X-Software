@@ -2010,6 +2010,28 @@ bool GcodeScript::executeCurrentStatement()
     prepareCurrentLine();
     
     if (shouldSkipLine()) return false;
+    const auto direct = GScriptSyntax::parseDirectCall(currentLine);
+    if (direct.valid) {
+        if (!direct.complete) {
+            faultExecution(QString("Malformed call to %1. Use name(arguments).").arg(direct.name));
+            return true;
+        }
+        const QString functionName = direct.name.toUpper();
+        if (functionDefinitions.contains(functionName)) {
+            callFunction(functionName, direct.arguments);
+            return false;
+        }
+        const bool primitive = GScriptSyntax::findPrimitive(direct.target) ||
+            PluginExtensionRegistry::instance().hasGScriptPrimitive(direct.target);
+        if (!primitive && !direct.arguments.isEmpty()) {
+            faultExecution(QString("Undefined function call: %1.").arg(direct.name));
+            return true;
+        }
+        // Use the existing M98 dispatcher for primitives and named O subprograms.
+        // Only the current statement is rewritten; source text and line tracing stay intact.
+        currentLine = QStringLiteral("M98 P") + direct.name +
+            (primitive ? currentLine.mid(direct.openParenthesis) : QString());
+    }
     collapseGcodeLine();
     if (!isRunning)
         return true;
@@ -4661,34 +4683,13 @@ bool GcodeScript::handleENDIF(QList<QString> valuePairs, int i)
 void GcodeScript::skipToNextConditional()
 {
     int nestedLevel = 1;
-    int originalOrder = gcodeOrder;
     
     for (int i = gcodeOrder + 1; i < gcodeList.size(); i++)
     {
-        QString line = gcodeList[i].trimmed();
-        if (line.isEmpty() || line.startsWith(";"))
-            continue;
-            
-        QStringList tokens = line.split(' ', Qt::SkipEmptyParts);
-        if (tokens.isEmpty())
-            continue;
-            
-        QString firstToken = tokens[0].toUpper();
-        
-        // Skip line numbers (N10, N20, etc.)
-        if (firstToken.startsWith("N") && firstToken.length() > 1)
-        {
-            if (tokens.size() > 1)
-            {
-                firstToken = tokens[1].toUpper();
-            }
-            else
-            {
-                continue;
-            }
-        }
-        
-        if (firstToken == "IF")
+        const QString line = GScriptSyntax::withoutLineNumber(
+            GScriptSyntax::stripComment(gcodeList.at(i)));
+        const QString firstToken = GScriptSyntax::command(line);
+        if (firstToken == "IF" && GScriptSyntax::inlineStatement(line).isEmpty())
         {
             nestedLevel++;
         }

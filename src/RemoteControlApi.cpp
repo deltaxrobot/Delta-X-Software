@@ -84,6 +84,7 @@ void RemoteControlApi::setJob(const QString& id, const QString& state, const QSt
         for (auto it = m_jobOrder.begin(); m_jobOrder.size() >= maxJobs && it != m_jobOrder.end(); ++it) {
             if (m_jobs.value(*it).value("state").toString() == "pending") continue;
             m_jobs.remove(*it);
+            m_jobRequests.remove(*it);
             m_jobOrder.erase(it);
             break;
         }
@@ -130,6 +131,12 @@ QJsonObject RemoteControlApi::process(const QJsonObject& request, const QString&
     }
     if (op != "step.set" && op != "jog.prepare" && op != "jog.step" && op != "device.command")
         return fail("unknown_operation", "Operation is not supported by Control API v1.");
+    const QJsonArray fingerprint{op, device, request.value(op == "device.command" ? "command" : "direction")};
+    if ((op == "jog.step" || op == "device.command") && m_jobs.contains(id)) {
+        if (m_jobRequests.value(id) != fingerprint)
+            return fail("id_conflict", "Command ID already belongs to a different operation.");
+        return ok({{"commandId", id}, {"duplicate", true}});
+    }
     if (!isOnline(device)) return fail("offline", "Select a connected device from status.");
     if (m_broker->cellState() != "Ready") return fail("not_ready", "The cell is not Ready.");
     const bool isRobot = device.startsWith("robot");
@@ -150,7 +157,6 @@ QJsonObject RemoteControlApi::process(const QJsonObject& request, const QString&
     static const QRegularExpression requestId(QStringLiteral("^[A-Za-z0-9_-]{12,80}$"));
     if (tracked && !requestId.match(id).hasMatch())
         return fail("invalid_argument", "A unique request ID (12–80 ASCII letters, digits, _ or -) is required.");
-    if (tracked && m_jobs.contains(id)) return ok({{"commandId", id}, {"duplicate", true}});
     if (tracked && m_jobs.size() >= maxJobs) {
         bool hasSpace = false;
         for (const auto& job : std::as_const(m_jobs))
@@ -163,6 +169,7 @@ QJsonObject RemoteControlApi::process(const QJsonObject& request, const QString&
         static const QRegularExpression line(QStringLiteral(R"(\A[GM][0-9]{1,4}(?: [A-Z]?[+-]?[0-9]+(?:\.[0-9]+)?(?::[+-]?[0-9]+(?:\.[0-9]+)?)?)*\z)"));
         if (command.size() > 79 || !line.match(command).hasMatch())
             return fail("invalid_argument", "Supply one uppercase G/M command with space-separated arguments.");
+        m_jobRequests.insert(id, fingerprint);
         setJob(id, "pending");
         if (!m_broker->Submit("remote/api/" + id, device, command,
                               DeviceCommandBroker::Origin::Remote, true, 120000)) {
@@ -203,6 +210,7 @@ QJsonObject RemoteControlApi::process(const QJsonObject& request, const QString&
     m_ports.showStep(device, step);
     m_timer.start();
     if (hold) return ok({{"lease", m_lease}, {"step", step}, {"expiresInMs", holdTimeout}});
+    m_jobRequests.insert(id, fingerprint);
     setJob(id, "pending");
     tick();
     return ok({{"commandId", id}, {"step", step}});

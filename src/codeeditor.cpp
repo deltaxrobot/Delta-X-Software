@@ -61,9 +61,11 @@
 CodeEditor::CodeEditor(QWidget *parent) : QTextEdit(parent)
 {
     lineNumberArea = new LineNumberArea(this);
-
-//    connect(this, SIGNAL(blockCountChanged(int)), this, SLOT(updateLineNumberAreaWidth(int)));
-//    connect(this, SIGNAL(updateRequest(QRect,int)), this, SLOT(updateLineNumberArea(QRect,int)));
+    lineNumberArea->setObjectName("gscriptLineNumbers");
+    lineNumberArea->setAttribute(Qt::WA_TransparentForMouseEvents);
+    connect(document(), &QTextDocument::blockCountChanged, this, &CodeEditor::updateLineNumberAreaWidth);
+    connect(verticalScrollBar(), &QScrollBar::valueChanged, lineNumberArea, qOverload<>(&QWidget::update));
+    connect(this, &QTextEdit::cursorPositionChanged, lineNumberArea, qOverload<>(&QWidget::update));
     connect(this, SIGNAL(cursorPositionChanged()), this, SLOT(highlightCurrentLine()));
 
     updateLineNumberAreaWidth(0);
@@ -111,7 +113,7 @@ int CodeEditor::lineNumberAreaWidth()
         ++digits;
     }
 
-    int space = 3 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * digits;
+    int space = 15 + fontMetrics().horizontalAdvance(QLatin1Char('9')) * qMax(2, digits);
 
     return space;
 }
@@ -154,8 +156,13 @@ void CodeEditor::goToLine(int oneBasedLine)
 
 void CodeEditor::updateLineNumberAreaWidth(int newBlockCount )
 {
-	/*int lineNumber = newBlockCount;
-    setViewportMargins(lineNumberAreaWidth(), 0, 0, 0);*/
+    Q_UNUSED(newBlockCount)
+    const int width = lineNumberAreaWidth();
+    if (viewportMargins().left() != width)
+        setViewportMargins(width, 0, 0, 0);
+    const QRect area = viewport()->geometry();
+    lineNumberArea->setGeometry(area.left() - width, area.top(), width, area.height());
+    lineNumberArea->update();
 }
 
 //![slotUpdateExtraAreaWidth]
@@ -349,9 +356,7 @@ void CodeEditor::deleleIndentText()
 void CodeEditor::resizeEvent(QResizeEvent *e)
 {
     QTextEdit::resizeEvent(e);
-
-    /*QRect cr = contentsRect();
-    lineNumberArea->setGeometry(QRect(cr.left(), cr.top(), lineNumberAreaWidth(), cr.height()));*/
+    updateLineNumberAreaWidth(document()->blockCount());
 }
 
 void CodeEditor::keyPressEvent(QKeyEvent *event)
@@ -460,13 +465,6 @@ void CodeEditor::mousePressEvent(QMouseEvent *event)
     if (event->button() != Qt::LeftButton || event->modifiers() != Qt::NoModifier)
         return;
     variablePressPosition = event->pos();
-    const QPoint offset(horizontalScrollBar()->value(), verticalScrollBar()->value());
-    const int hit = document()->documentLayout()->hitTest(event->pos() + offset, Qt::ExactHit);
-    if (hit < 0)
-        return;
-    const QTextBlock block = document()->findBlock(hit);
-    if (block.isValid())
-        emit lineClicked(block.blockNumber(), block.text());
 }
 
 void CodeEditor::mouseReleaseEvent(QMouseEvent* event)
@@ -578,32 +576,21 @@ void CodeEditor::refreshExtraSelections()
 
 void CodeEditor::lineNumberAreaPaintEvent(QPaintEvent *event)
 {
-	/*    QPainter painter(lineNumberArea);
+    QPainter painter(lineNumberArea);
     painter.fillRect(event->rect(), palette().color(QPalette::AlternateBase));
-
-//![extraAreaPaintEvent_0]
-
-//![extraAreaPaintEvent_1]
-    QTextBlock block = document()->firstBlock();
-    int blockNumber = block.blockNumber();
-    int top = (int) blockBoundingGeometry(block).translated(contentOffset()).top();
-    int bottom = top + (int) blockBoundingRect(block).height();
-//![extraAreaPaintEvent_1]
-
-//![extraAreaPaintEvent_2]
-    while (block.isValid() && top <= event->rect().bottom()) {
-        if (block.isVisible() && bottom >= event->rect().top()) {
-            QString number = QString::number(blockNumber + 1);
-            painter.setPen(palette().color(QPalette::Text));
-            painter.drawText(0, top, lineNumberArea->width(), fontMetrics().height(),
-                             Qt::AlignRight, number);
-        }
-
-        block = block.next();
-        top = bottom;
-        bottom = top + (int) blockBoundingRect(block).height();
-        ++blockNumber;
-    }*/
+    const int selected = textCursor().blockNumber();
+    for (auto block = cursorForPosition({0, qMax(0, event->rect().top())}).block();
+         block.isValid(); block = block.next()) {
+        const QRect line = cursorRect(QTextCursor(block));
+        if (line.top() > event->rect().bottom())
+            break;
+        if (line.bottom() < event->rect().top())
+            continue;
+        const QRect rtl(0, line.top(), lineNumberArea->width() - 7, line.height());
+        const auto number = QString::number(block.blockNumber() + 1);
+        painter.setPen(palette().color(block.blockNumber() == selected ? QPalette::Text : QPalette::WindowText));
+        painter.drawText(rtl, Qt::AlignRight | Qt::AlignVCenter, number);
+    }
 }
 //![extraAreaPaintEvent_2]
 

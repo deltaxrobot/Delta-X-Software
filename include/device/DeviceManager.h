@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <QHash>
+#include <QSet>
 #include <device/robot.h>
 #include <device/slider.h>
 #include <device/conveyor.h>
@@ -47,6 +48,7 @@ signals:
     void Log(QString device, QString msg, int direction);
 
 public slots:
+    void SetDeviceExcluded(const QString& device, bool excluded);
     void EnsureRegistered(int deviceType, int id);
     void SetSelectedDevice(int deviceType, int id);
     void SetRobotModel(int id, QString model);
@@ -63,6 +65,7 @@ public slots:
     void GetCommand(QString cmd);
 
 private:
+    QSet<QString> m_excludedDevices;
     QHash<int, int> m_encoderChannels;
     void wireTransport(Device* device);
     void reportUnavailable(const QString& device, const QString& reason);
