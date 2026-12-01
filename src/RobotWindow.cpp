@@ -10,6 +10,8 @@
 #include "CameraCalibration.h"
 #include "ImageUnity.h"
 #include "GScriptEditorSupport.h"
+#include "GScriptVariableInspector.h"
+#include "DeviceReplies.h"
 #include "PluginManager.h"
 #include "PluginManagerWidget.h"
 #include "PluginExtensionRegistry.h"
@@ -725,7 +727,7 @@ void RobotWindow::InitControlPlane()
                  {QStringLiteral("deviceId"), device},
                  {QStringLiteral("command"), command}});
         }
-        if (m_cellSupervisor) {
+        if (m_cellSupervisor && !DeviceReplies::isRobotInfoQuery(device, command)) {
             QMetaObject::invokeMethod(m_cellSupervisor,
                                       [this, fault]() {
                 if (m_cellSupervisor)
@@ -883,6 +885,7 @@ void RobotWindow::updateCellStateUi(CellSupervisor::State state,
                                     m_cellSupervisor &&
                                     m_cellSupervisor->activeOwners().isEmpty());
     }
+    updateProgramReconnect();
 }
 
 void RobotWindow::InitSocketConnection()
@@ -1800,6 +1803,21 @@ void RobotWindow::InitGScriptWorkspace()
     if (!programLayout)
         return;
 
+    auto* editor = ui->pteGcodeArea;
+    auto* inspector = new GScriptVariableInspector(ProjectName, editor->viewport());
+    connect(editor, &CodeEditor::variableClicked, inspector,
+            [this, inspector](const QString& name, const QRect& anchor, bool mayBeLocal) {
+        if (!ui->cbEditGcodeLock->isChecked())
+            inspector->inspect(name, anchor, mayBeLocal);
+    });
+    connect(editor, &QTextEdit::textChanged, inspector, &QWidget::hide);
+    connect(editor->verticalScrollBar(), &QScrollBar::valueChanged, inspector, &QWidget::hide);
+    connect(editor->horizontalScrollBar(), &QScrollBar::valueChanged, inspector, &QWidget::hide);
+    connect(ui->cbEditGcodeLock, &QCheckBox::toggled, inspector, &QWidget::hide);
+    connect(ui->twModule, &QTabWidget::currentChanged, inspector, &QWidget::hide);
+    connect(ui->twGcodeEditor, &QTabWidget::currentChanged, inspector, &QWidget::hide);
+    connect(ui->cbProgramThreadID, QOverload<int>::of(&QComboBox::currentIndexChanged), inspector, &QWidget::hide);
+
     QFrame* statusBar = new QFrame(programTab);
     statusBar->setObjectName("gscriptStatusBar");
     statusBar->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
@@ -1817,6 +1835,9 @@ void RobotWindow::InitGScriptWorkspace()
     cellResetButton->setVisible(false);
     cellResetButton->setToolTip(
         tr("Acknowledge a software fault after external safety and hardware conditions are verified"));
+    programReconnectButton = new QPushButton(tr("Reconnect robot"), statusBar);
+    programReconnectButton->setObjectName(QStringLiteral("programReconnectButton"));
+    programReconnectButton->hide();
     gscriptSignatureLabel = new QLabel(statusBar);
     gscriptSignatureLabel->setObjectName("gscriptSignatureLabel");
     gscriptSignatureLabel->setMinimumWidth(0);
@@ -1837,6 +1858,7 @@ void RobotWindow::InitGScriptWorkspace()
     auto* healthRow = new QHBoxLayout;
     healthRow->addWidget(cellStateLabel, 1);
     healthRow->addWidget(cellResetButton);
+    healthRow->addWidget(programReconnectButton);
     statusLayout->addLayout(healthRow);
     auto* validationRow = new QHBoxLayout;
     validationRow->addWidget(gscriptStatusLabel, 1);
@@ -1954,6 +1976,16 @@ void RobotWindow::InitGScriptWorkspace()
         if (answer == QMessageBox::Reset)
             m_cellSupervisor->ResetFault();
     });
+    connect(m_deviceCommandBroker, &DeviceCommandBroker::QueryReconnectChanged,
+            this, &RobotWindow::updateProgramReconnect);
+    connect(programReconnectButton, &QPushButton::clicked, this, [this] {
+        const QString device = programReconnectButton->property("robot").toString();
+        if (!m_deviceCommandBroker->needsQueryReconnect(device) || !reconnectingQueryDevice.isEmpty())
+            return;
+        reconnectingQueryDevice = device;
+        updateProgramReconnect();
+        emit ChangeDeviceState(device, true, m_inventoryPorts.value(device), savedSerialBaudrate(device));
+    });
     connect(gscriptTemplateButton, &QPushButton::clicked,
             this, &RobotWindow::ShowGScriptTemplateWizard);
     connect(gscriptProblemsTable, &QTableWidget::cellDoubleClicked,
@@ -2050,6 +2082,21 @@ void RobotWindow::InitGScriptWorkspace()
     RefreshGScriptAssistant();
     RefreshGScriptRuntimePanels();
     ValidateGScriptNow();
+}
+
+void RobotWindow::updateProgramReconnect()
+{
+    if (!programReconnectButton)
+        return;
+    const QString device = m_deviceCommandBroker->queryReconnectDevices().value(0);
+    const QString port = m_inventoryPorts.value(device);
+    programReconnectButton->setProperty("robot", device);
+    programReconnectButton->setVisible(!device.isEmpty() && !port.isEmpty() && port != "NONE" &&
+                                       m_cellSupervisor->automationAllowed());
+    programReconnectButton->setEnabled(reconnectingQueryDevice.isEmpty() &&
+                                       m_cellSupervisor->activeOwners().isEmpty());
+    programReconnectButton->setText(reconnectingQueryDevice.isEmpty() ? tr("Reconnect robot") : tr("Reconnecting…"));
+    programReconnectButton->setToolTip(tr("Reconnect %1 on %2. Run the program again after connecting.").arg(device, port));
 }
 
 void RobotWindow::RefreshGScriptAssistant()
@@ -3234,6 +3281,7 @@ QVariantList RobotWindow::pluginGScriptWorkers(QString* error) const
         case GcodeScript::ExecutionState::Stopping: return QStringLiteral("Stopping");
         case GcodeScript::ExecutionState::Completed: return QStringLiteral("Completed");
         case GcodeScript::ExecutionState::Faulted: return QStringLiteral("Faulted");
+        case GcodeScript::ExecutionState::Failed: return QStringLiteral("Failed");
         }
         return QStringLiteral("Unknown");
     };
@@ -4053,13 +4101,25 @@ void RobotWindow::AddScriptThread()
             GcodeScriptThread->GetResponse(device, response);
     });
     connect(m_deviceCommandBroker, &DeviceCommandBroker::CommandRejected,
-            GcodeScriptThread,
-            [GcodeScriptThread, commandOwner](const QString& owner,
-                                               const QString& device,
-                                               const QString&,
-                                               const QString& reason) {
-        if (owner == commandOwner)
-            GcodeScriptThread->GetResponse(device, QStringLiteral("error: ") + reason);
+            this, [this, GcodeScriptThread, commandOwner](const QString& owner,
+                                                          const QString& device,
+                                                          const QString& command,
+                                                          const QString& reason) {
+        if (owner != commandOwner)
+            return;
+        const bool reconnect = m_deviceCommandBroker->needsQueryReconnect(device);
+        QMetaObject::invokeMethod(GcodeScriptThread, [GcodeScriptThread, device, command, reason, reconnect] {
+            if (reconnect)
+                GcodeScriptThread->FailDeviceRequest(device, command, reason);
+            else
+                GcodeScriptThread->GetResponse(device, QStringLiteral("error: ") + reason);
+        }, Qt::QueuedConnection);
+    });
+    connect(m_deviceCommandBroker, &DeviceCommandBroker::CommandTimedOut,
+            GcodeScriptThread, [GcodeScriptThread, commandOwner](quint64, const QString& owner,
+                                                                const QString& device, const QString& command) {
+        if (owner == commandOwner && DeviceReplies::isRobotInfoQuery(device, command))
+            GcodeScriptThread->FailDeviceRequest(device, command, tr("Robot query timed out."));
     });
     connect(GcodeScriptThread, &GcodeScript::Finished,
             this, [this, GcodeScriptThread, commandOwner]() {
@@ -6054,6 +6114,12 @@ void RobotWindow::GetDeviceInfo(QString json)
     }
 
     if (gcode == QStringLiteral("connect")) {
+        if (reconnectingQueryDevice == transportDevice) {
+            reconnectingQueryDevice.clear();
+            updateProgramReconnect();
+            gscriptStatusLabel->setText(state == QStringLiteral("open")
+                ? tr("Robot reconnected. Press Run to retry.") : tr("Robot reconnect failed."));
+        }
         const int baudrate = jsonObject.value("baudrate").toInt();
         if (state == QStringLiteral("open") && baudrate > 0) {
             VariableManager::instance().updateVarScoped(ProjectName, transportDevice + ".COM.Baudrate", baudrate);
@@ -7368,6 +7434,7 @@ void RobotWindow::UpdateGScriptExecutionState(GcodeScript::ExecutionState state,
     case GcodeScript::ExecutionState::Stopping: stateName = tr("Stopping"); statusRole = QStringLiteral("warning"); break;
     case GcodeScript::ExecutionState::Completed: stateName = tr("Completed"); statusRole = QStringLiteral("success"); break;
     case GcodeScript::ExecutionState::Faulted: stateName = tr("Faulted"); statusRole = QStringLiteral("danger"); break;
+    case GcodeScript::ExecutionState::Failed: stateName = tr("Program stopped"); statusRole = QStringLiteral("warning"); break;
     default: stateName = tr("Ready"); break;
     }
     UiTheme::setStatusRole(gscriptStatusLabel, statusRole);

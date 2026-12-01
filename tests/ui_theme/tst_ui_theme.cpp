@@ -8,6 +8,7 @@
 #include "DeviceInventoryRow.h"
 #include "DrawingExporter.h"
 #include "GcodeHighlighter.h"
+#include "GScriptVariableInspector.h"
 #include "ModernDialog.h"
 #include "PhoneCameraDialog.h"
 #include "PhoneCameraServer.h"
@@ -112,6 +113,98 @@ class UiThemeTest : public QObject
             }
         }
     }
+    void variableInspectorAdjustsBothRingsAndAppliesExplicitly()
+    {
+        const QString project = "ui_theme_variable_dial";
+        const QString key = "#BeltTune.Speed";
+        auto& variables = VariableManager::instance();
+        variables.updateVarScoped(project, key, 20.0);
+        UiTheme::apply(*qApp, "Dark");
+
+        CodeEditor editor;
+        editor.resize(600, 440);
+        const QString source = "G1 X0 F#BeltTune.Speed\n; #BeltTune.Speed\nPrint(\"#BeltTune.Speed\")\n"
+                               "FUNCTION Test()\n#Speed = 12\nENDFUNCTION\n#Undefined";
+        editor.setPlainText(source);
+        editor.show();
+        GScriptVariableInspector panel(project, editor.viewport());
+        connect(&editor, &CodeEditor::variableClicked, &panel, &GScriptVariableInspector::inspect);
+        QApplication::processEvents();
+
+        const auto clickText = [&](int line, int column) {
+            QApplication::processEvents();
+            const QTextBlock block = editor.document()->findBlockByNumber(line);
+            QTextCursor start(block);
+            start.setPosition(block.position() + column);
+            QTextCursor end(start);
+            end.movePosition(QTextCursor::NextCharacter);
+            const QRect rect = editor.cursorRect(start);
+            const QPoint cell((rect.x() + editor.cursorRect(end).x()) / 2, rect.center().y());
+            QTest::mouseClick(editor.viewport(), Qt::LeftButton, Qt::NoModifier, cell);
+        };
+        clickText(1, 5);
+        QVERIFY(panel.isHidden());
+        clickText(2, 9);
+        QVERIFY(panel.isHidden());
+        clickText(0, 15);
+        QVERIFY(panel.isVisible());
+        auto* knob = panel.findChild<QWidget*>("variableRotaryKnob");
+        auto* value = panel.findChild<QLineEdit*>("gscriptVariableValue");
+        auto* apply = panel.findChild<QPushButton*>("gscriptVariableApply");
+        auto* reload = panel.findChild<QPushButton*>("gscriptVariableReload");
+        QVERIFY(knob && value && apply && reload);
+        QCOMPARE(value->text(), QString("20"));
+        QVERIFY(!apply->isEnabled());
+        snapshot(panel, "program-variable-knob-dark");
+
+        const auto drag = [knob](int pressRadius, int moveRadius, double degrees) {
+            const QPoint center(knob->width() / 2, knob->height() / 2);
+            const double angle = degrees * std::acos(-1.0) / 180;
+            const QPoint from = center + QPoint(pressRadius, 0);
+            const QPoint to = center + QPoint(qRound(moveRadius * std::cos(angle)),
+                                              qRound(moveRadius * std::sin(angle)));
+            QTest::mousePress(knob, Qt::LeftButton, Qt::NoModifier, from);
+            QMouseEvent move(QEvent::MouseMove, QPointF(to), QPointF(knob->mapToGlobal(to)),
+                             Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(knob, &move);
+            QTest::mouseRelease(knob, Qt::LeftButton, Qt::NoModifier, to);
+        };
+        drag(74, 52, 20); // Crossing into the inner ring keeps the coarse increment.
+        QCOMPARE(value->text(), QString("21"));
+        drag(52, 74, -20);
+        QCOMPARE(value->text(), QString("20.9"));
+        QCOMPARE(variables.getVarScoped(project, key).toDouble(), 20.0);
+
+        QTest::mouseClick(apply, Qt::LeftButton);
+        QCOMPARE(variables.getVarScoped(project, key).toDouble(), 20.9);
+        QVERIFY(!apply->isEnabled());
+        drag(52, 52, 20);
+        QCOMPARE(value->text(), QString("21"));
+        variables.updateVarScoped(project, key, 30.0);
+        QTest::keyClick(value, Qt::Key_Return); // Even before the next refresh, the newer value wins.
+        QCOMPARE(variables.getVarScoped(project, key).toDouble(), 30.0);
+        QCOMPARE(value->text(), QString("21"));
+        QVERIFY(reload->isVisible());
+        QTest::mouseClick(reload, Qt::LeftButton);
+        QCOMPARE(value->text(), QString("30"));
+        value->setText("31.25");
+        QTest::keyClick(value, Qt::Key_Return);
+        QCOMPARE(variables.getVarScoped(project, key).toDouble(), 31.25);
+        QTest::keyClick(value, Qt::Key_Escape);
+        QTRY_VERIFY(panel.isHidden());
+        QCOMPARE(editor.toPlainText(), source);
+
+        variables.updateVarScoped(project, "Speed", 100.0);
+        clickText(4, 3);
+        QVERIFY(panel.isVisible());
+        QVERIFY(knob->isHidden());
+        clickText(6, 3);
+        QVERIFY(panel.isVisible());
+        QVERIFY(knob->isHidden());
+        QVERIFY(!variables.getVarScoped(project, "Undefined").isValid());
+        variables.removeVarScoped(project);
+    }
+
     void firstProgramEntry()
     {
         QMainWindow window;

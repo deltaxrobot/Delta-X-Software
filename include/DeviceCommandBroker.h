@@ -26,6 +26,8 @@ public:
     QString cellState() const;
     int pendingCommandCount(const QString& deviceId = QString()) const;
     bool hasActiveCommand(const QString& deviceId) const;
+    bool needsQueryReconnect(const QString& deviceId) const;
+    QStringList queryReconnectDevices() const;
     bool acquireManualControl(const QString& owner, const QString& deviceId);
     void releaseManualControl(const QString& owner, const QString& deviceId);
     // Exclusive motion stream: two G01s, or M205 S0 alone after draining.
@@ -59,6 +61,7 @@ signals:
                          QString command);
     void UnsolicitedResponse(QString deviceId, QString response);
     void QueueDepthChanged(QString deviceId, int depth);
+    void QueryReconnectChanged();
 
 private:
     struct PendingCommand {
@@ -82,13 +85,15 @@ private:
     void expireCommands();
     QStringList safeStopCommands(const QString& deviceId) const;
     void faultMotion(const QString& deviceId, const QString& reason);
-    void quarantineDevice(const QString& deviceId, const QString& reason);
+    enum class ProtocolFault { Command, ReadOnlyQuery };
+    void quarantineDevice(const QString& deviceId, const QString& reason,
+                          ProtocolFault fault = ProtocolFault::Command);
 
     QHash<QString, QQueue<PendingCommand>> m_queues;
     QHash<QString, PendingCommand> m_activeCommands;
     QHash<QString, QQueue<PendingCommand>> m_motionCommands;
     QSet<QString> m_motionFaults;
-    QSet<QString> m_protocolFaults;
+    QHash<QString, ProtocolFault> m_protocolFaults;
     QSet<QString> m_knownDevices;
     QHash<QString, QString> m_manualControllers;
     QHash<QString, QString> m_deviceRoutes;

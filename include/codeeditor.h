@@ -39,6 +39,7 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
     void insertFromMimeData(const QMimeData *source) override;
 
 public slots:
@@ -53,6 +54,7 @@ private:
     int executionLine = -1;
     QCompleter* completer = nullptr;
     QStringListModel* completionModel = nullptr;
+    QPoint variablePressPosition;
 
     void commentSelectedLines();
     void indentText();
@@ -64,6 +66,7 @@ private:
 
 signals:
     void lineClicked(int lineNumber, QString lineText);
+    void variableClicked(const QString& name, const QRect& anchor, bool mayBeLocal);
 };
 
 //![codeeditordefinition]

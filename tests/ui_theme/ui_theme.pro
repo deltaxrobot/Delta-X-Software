@@ -39,6 +39,8 @@ HEADERS += $$PWD/../../include/DrawingWidget.h \
     $$PWD/../../include/PhoneCameraDialog.h \
     $$PWD/../../include/PhoneCameraServer.h
 SOURCES += $$PWD/tst_ui_theme.cpp \
+    $$PWD/../../src/codeeditor.cpp \
+    $$PWD/../../src/GScriptVariableInspector.cpp \
     $$PWD/../../src/DeviceInventoryRow.cpp \
     $$PWD/../../src/ProgramStartPage.cpp \
     $$PWD/../../src/UiTheme.cpp \
@@ -49,6 +51,8 @@ SOURCES += $$PWD/tst_ui_theme.cpp \
     $$PWD/../../src/SettingsManager.cpp \
     $$PWD/../../src/ModernDialog.cpp
 HEADERS += $$PWD/../../include/UiTheme.h \
+    $$PWD/../../include/codeeditor.h \
+    $$PWD/../../include/GScriptVariableInspector.h \
     $$PWD/../../include/ProgramStartPage.h \
     $$PWD/../../include/RobotPanelLayout.h \
     $$PWD/../../include/GcodeHighlighter.h \

@@ -64,6 +64,9 @@ private slots:
     void concurrentUseOfOnePhysicalDeviceFaultsSecondThread();
     void deviceErrorFaultsImmediately_data();
     void deviceErrorFaultsImmediately();
+    void robotInfoTimeoutStopsOnlyTheScript();
+    void robotInfoTimeoutAfterDeviceActionStillFaults();
+    void stopBetweenMovesKeepsMotorsEnabled();
     void unknownM98FaultsWithoutSendingToDevice();
     void waitUntilObservesRuntimeVariable();
     void waitUntilFaultsOnTimeout();
@@ -1169,6 +1172,70 @@ void GScriptRuntimeTest::deviceErrorFaultsImmediately()
     QVERIFY(VariableManager::instance()
                 .getVarScoped(scope, QStringLiteral("GScript.error.LastError"))
                 .toString().contains(expected));
+}
+
+void GScriptRuntimeTest::robotInfoTimeoutStopsOnlyTheScript()
+{
+    GcodeScript script;
+    script.ProjectName = scope;
+    script.ID = QStringLiteral("robot_info");
+    QSignalSpy commands(&script, &GcodeScript::SendGcodeToDevice);
+    QSignalSpy finished(&script, &GcodeScript::ExecutionFinished);
+
+    script.ExecuteGcode(QStringLiteral("M98 Psend(robot0, \"ROBOTMODEL\", #Reply, 40)\nrobot0 G01 Y10\n"),
+                        GcodeScript::BEGIN);
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::Failed);
+    QCOMPARE(commands.size(), 1);
+    QCOMPARE(commands.first().at(1).toString(), QStringLiteral("ROBOTMODEL"));
+    QCOMPARE(finished.size(), 1);
+    QVERIFY(!finished.first().at(0).toBool());
+    QVERIFY(finished.first().at(1).toString().contains("timed out"));
+
+    script.ExecuteGcode(QStringLiteral("#After = 1\n"), GcodeScript::BEGIN);
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::Completed);
+    QCOMPARE(VariableManager::instance().getVarScoped(scope, "After").toInt(), 1);
+}
+
+void GScriptRuntimeTest::robotInfoTimeoutAfterDeviceActionStillFaults()
+{
+    GcodeScript script;
+    script.ProjectName = scope;
+    QSignalSpy commands(&script, &GcodeScript::SendGcodeToDevice);
+
+    script.ExecuteGcode(QStringLiteral("conveyor0 M311 100\nM98 Psend(robot0, \"ROBOTMODEL\", #Reply, 40)\n"),
+                        GcodeScript::BEGIN);
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::WaitingForDevice);
+    script.GetResponse(QStringLiteral("conveyor0"), QStringLiteral("Ok"));
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::Faulted);
+    QCOMPARE(commands.size(), 2);
+}
+
+void GScriptRuntimeTest::stopBetweenMovesKeepsMotorsEnabled()
+{
+    GcodeScript script;
+    script.ProjectName = scope;
+    QSignalSpy commands(&script, &GcodeScript::SendGcodeToDevice);
+
+    script.ExecuteGcode(QStringLiteral("robot0 G01 Y10\nM98 Pdelay(1000)\nrobot0 G01 Y0\n"), GcodeScript::BEGIN);
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::WaitingForDevice);
+    script.GetResponse(QStringLiteral("robot0"), QStringLiteral("Ok"));
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::WaitingForTimer);
+    script.Stop();
+    QCOMPARE(script.State(), GcodeScript::ExecutionState::Idle);
+    QCOMPARE(commands.size(), 1);
+
+    script.ExecuteGcode(QStringLiteral("robot0 G01 Y0\n"), GcodeScript::BEGIN);
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::WaitingForDevice);
+    script.Stop();
+    QCOMPARE(commands.size(), 3);
+    QCOMPARE(commands.last().at(1).toString(), QStringLiteral("M84"));
+
+    script.ExecuteGcode(QStringLiteral("conveyor0 M311 100\nM98 Pdelay(1000)\n"), GcodeScript::BEGIN);
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::WaitingForDevice);
+    script.GetResponse(QStringLiteral("conveyor0"), QStringLiteral("Ok"));
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::WaitingForTimer);
+    script.Stop();
+    QCOMPARE(commands.last().at(1).toString(), QStringLiteral("M311 0"));
 }
 
 void GScriptRuntimeTest::unknownM98FaultsWithoutSendingToDevice()

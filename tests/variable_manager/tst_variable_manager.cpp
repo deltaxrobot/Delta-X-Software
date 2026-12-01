@@ -15,6 +15,7 @@ private slots:
     void scopesAreIndependent();
     void removalRespectsKeyBoundaries();
     void runtimeValuesAreExcludedFromPersistenceSnapshot();
+    void compareAndSetRejectsStaleAndRuntimeValues();
     void emitsAfterReleasingWriteLock();
     void objectSnapshotsAreCopiedAndScoped();
     void batchSnapshotsRemainAtomicUnderConcurrentAccess();
@@ -80,6 +81,24 @@ void VariableManagerTest::runtimeValuesAreExcludedFromPersistenceSnapshot()
     QVERIFY(persistent.contains(scopeA + ".Calibration.Scale"));
     QVERIFY(!persistent.contains(scopeA + ".Objects.Count"));
     QCOMPARE(variables.getVarScoped(scopeA, "Objects.Count").toInt(), 3);
+}
+
+void VariableManagerTest::compareAndSetRejectsStaleAndRuntimeValues()
+{
+    auto& variables = VariableManager::instance();
+    const QString key = "BeltTune.Speed";
+    QVERIFY(!variables.compareAndSetPersistentVarScoped(scopeA, key, QVariant(), 40.1));
+    variables.updateVarScoped(scopeA, key, 40.0);
+    variables.updateVarScoped(scopeB, key, 85.0);
+    const QVariant original = variables.getPersistentVarScoped(scopeA, key);
+    QVERIFY(variables.compareAndSetPersistentVarScoped(scopeA, key, original, 40.1));
+    QVERIFY(!variables.compareAndSetPersistentVarScoped(scopeA, key, original, 40.2));
+    QCOMPARE(variables.getVarScoped(scopeA, key).toDouble(), 40.1);
+    QCOMPARE(variables.getVarScoped(scopeB, key).toDouble(), 85.0);
+    variables.updateVarScoped(scopeA, key, 40.1, VariableManager::Persistence::Runtime);
+    QVERIFY(!variables.getPersistentVarScoped(scopeA, key).isValid());
+    QVERIFY(!variables.compareAndSetPersistentVarScoped(scopeA, key, 40.1, 40.2));
+    QCOMPARE(variables.getVarScoped(scopeA, key).toDouble(), 40.1);
 }
 
 void VariableManagerTest::emitsAfterReleasingWriteLock()

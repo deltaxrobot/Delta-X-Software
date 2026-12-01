@@ -518,6 +518,7 @@ private:
     bool hasUnsavedGcodeText() const;
     void markGcodeEditorClean();
     void setupProgramStart();
+    void updateProgramReconnect();
     void updateModuleTabLabels();
     void updateHomeAvailability();
     void setupResponsiveShell();
@@ -743,6 +744,8 @@ private:
     QLabel* gscriptSignatureLabel = nullptr;
     QLabel* cellStateLabel = nullptr;
     QPushButton* cellResetButton = nullptr;
+    QPushButton* programReconnectButton = nullptr;
+    QString reconnectingQueryDevice;
     QTimer* gscriptRuntimeUiTimer = nullptr;
     QTimer* gscriptCompletionRefreshTimer = nullptr;
     QSet<QString> gscriptPinnedWatch;

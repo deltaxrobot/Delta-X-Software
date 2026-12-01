@@ -5,6 +5,16 @@
 #include <QtGlobal>
 
 namespace DeviceReplies {
+inline bool isRobotInfoQuery(const QString& device, const QString& command)
+{
+    static const QRegularExpression robot(QStringLiteral("^robot\\d+$"),
+                                         QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression query(
+        QStringLiteral("^(POSITION|POSITIONOFFSET|ANGLE|G93|M114|ISDELTA|ROBOTMODEL|FIRMWAREVERSION)$"),
+        QRegularExpression::CaseInsensitiveOption);
+    return robot.match(device.trimmed()).hasMatch() && query.match(command.trimmed()).hasMatch();
+}
+
 inline bool number(const QString& text, float* value = nullptr)
 {
     bool ok = false;

@@ -4,6 +4,7 @@
 
 #include "GcodeScript.h"
 #include "GScriptSyntax.h"
+#include "DeviceReplies.h"
 #include <atomic>
 #include <QPointer>
 #include <QMutexLocker>
@@ -295,6 +296,7 @@ void GcodeScript::ExecuteGcode(QString gcodes, int startMode)
     response.clear();
     transmitMsg.clear();
     transmitDeviceId.clear();
+    completedDeviceAction = false;
     waitForHomePosition = false;
     pendingResponseToken++;
     expectedVisionRequestId = 0;
@@ -397,7 +399,7 @@ void GcodeScript::GetResponse(QString deviceId, QString response)
                 saveRuntimeVariable("LastError", message);
                 emit LogMessage(message);
                 expectedVisionRequestId = 0;
-                finishExecution(true, message, true);
+                finishExecution(true, message, ExecutionState::Faulted);
                 return;
             }
         }
@@ -414,7 +416,7 @@ void GcodeScript::GetResponse(QString deviceId, QString response)
                                     .arg(response, deviceId);
         saveRuntimeVariable("LastError", message);
         emit LogMessage(message);
-        finishExecution(true, message, true);
+        finishExecution(true, message, ExecutionState::Faulted);
         return;
     }
 
@@ -426,7 +428,7 @@ void GcodeScript::GetResponse(QString deviceId, QString response)
                                     .arg(response, deviceId);
         saveRuntimeVariable("LastError", message);
         emit LogMessage(message);
-        finishExecution(true, message, true);
+        finishExecution(true, message, ExecutionState::Faulted);
         return;
     }
 
@@ -474,10 +476,30 @@ void GcodeScript::GetResponse(QString deviceId, QString response)
         if (!pendingResponseVariable.isEmpty())
             saveVariable(pendingResponseVariable, response);
         pendingResponseVariable.clear();
+        const bool infoQuery = DeviceReplies::isRobotInfoQuery(deviceId, transmitMsg);
+        if (!infoQuery)
+            completedDeviceAction = true;
+        // Acknowledged point moves are complete. Continuous actuators can
+        // still be moving during a later delay, so keep their stop context.
+        const auto command = transmitMsg.simplified().section(' ', 0, 0).toUpper();
+        const bool pointMove = deviceId.startsWith(QStringLiteral("robot")) &&
+            (command == "G0" || command == "G00" || command == "G1" || command == "G01");
+        if (infoQuery || pointMove) {
+            transmitDeviceId.clear();
+            transmitMsg.clear();
+        }
         releaseDeviceLease(deviceId);
         setExecutionState(ExecutionState::Running, "Device response received");
         TransmitNextGcode();
     }
+}
+
+void GcodeScript::FailDeviceRequest(const QString& device, const QString& command, const QString& reason)
+{
+    if (!isRunning || State() != ExecutionState::WaitingForDevice ||
+        transmitDeviceId != device || transmitMsg != command)
+        return;
+    finishExecution(false, reason, completedDeviceAction ? ExecutionState::Faulted : ExecutionState::Failed);
 }
 
 void GcodeScript::GetTrackingResponse(quint64 requestId, QString deviceId,
@@ -617,7 +639,7 @@ void GcodeScript::Stop()
         return;
     }
     setExecutionState(ExecutionState::Stopping, "Stopping program");
-    finishExecution(true, "GScript execution stopped.");
+    finishExecution(true, "GScript execution stopped.", ExecutionState::Idle);
 }
 
 void GcodeScript::setExecutionState(ExecutionState state, const QString& message)
@@ -630,7 +652,7 @@ void GcodeScript::setExecutionState(ExecutionState state, const QString& message
 }
 
 void GcodeScript::finishExecution(bool abortActiveMotion, const QString& detail,
-                                  bool faulted)
+                                  ExecutionState result)
 {
     if (!isRunning)
         return;
@@ -638,7 +660,7 @@ void GcodeScript::finishExecution(bool abortActiveMotion, const QString& detail,
     const QString activeDeviceId = transmitDeviceId;
     const QString activeMsg = transmitMsg;
     QString reason = detail;
-    if (faulted) {
+    if (result == ExecutionState::Faulted || result == ExecutionState::Failed) {
         const int sourceLine = currentGcodeEditorCursor + 1;
         const QString source = sourceLine > 0 && sourceLine <= gcodeList.size()
             ? gcodeList.at(sourceLine - 1) : currentLine;
@@ -687,7 +709,8 @@ void GcodeScript::finishExecution(bool abortActiveMotion, const QString& detail,
     transmitMsg.clear();
     transmitDeviceId.clear();
 
-    if (abortActiveMotion && !activeDeviceId.isEmpty())
+    if (abortActiveMotion && !activeDeviceId.isEmpty() &&
+        !DeviceReplies::isRobotInfoQuery(activeDeviceId, activeMsg))
         requestActiveDeviceStop(activeDeviceId, activeMsg);
     releaseDeviceLease(activeDeviceId);
 
@@ -717,20 +740,13 @@ void GcodeScript::finishExecution(bool abortActiveMotion, const QString& detail,
     if (!reason.isEmpty())
         emit LogMessage(reason);
 
-    const bool userStopped = reason == QStringLiteral("GScript execution stopped.");
-    const bool success = !faulted && !userStopped;
+    const bool success = result == ExecutionState::Completed;
     publishExecutionVariable("Running", false);
     publishExecutionVariable("Succeeded", success);
     publishExecutionVariable("ActiveCondition", QString());
     publishExecutionVariable("FinishedAt",
                              QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
-    if (faulted)
-        setExecutionState(ExecutionState::Faulted, reason);
-    else if (userStopped)
-        setExecutionState(ExecutionState::Idle, reason);
-    else
-        setExecutionState(ExecutionState::Completed,
-                          reason.isEmpty() ? QStringLiteral("Program completed") : reason);
+    setExecutionState(result, reason.isEmpty() ? QStringLiteral("Program completed") : reason);
 
     emit ExecutionFinished(success, reason);
     emit Finished();
@@ -805,7 +821,11 @@ void GcodeScript::startPendingResponseTimeout(const QString& deviceId, const QSt
         publishExecutionVariable("Response", response);
         publishExecutionVariable("LastError", timeoutMessage);
         emit LogMessage(timeoutMessage);
-        finishExecution(true, "GScript execution stopped after a device response timeout.", true);
+        if (DeviceReplies::isRobotInfoQuery(deviceId, msg)) {
+            FailDeviceRequest(deviceId, msg, tr("Robot query timed out."));
+        } else {
+            finishExecution(true, "GScript execution stopped after a device response timeout.", ExecutionState::Faulted);
+        }
     });
 }
 
@@ -886,7 +906,7 @@ void GcodeScript::faultExecution(const QString& message, bool abortActiveMotion)
 {
     saveRuntimeVariable("LastError", message);
     publishExecutionVariable("LastError", message);
-    finishExecution(abortActiveMotion, message, true);
+    finishExecution(abortActiveMotion, message, ExecutionState::Faulted);
 }
 
 void GcodeScript::pollPendingCondition()
@@ -2560,7 +2580,7 @@ bool GcodeScript::executeCurrentStatement()
                 {
                     if (paramList.size() < 7) {
                         emit LogMessage("claimObject requires: trackingId, resultName, owner, minX, maxX, minY, maxY[, type[, leaseMs]].");
-                        finishExecution(true, "Invalid claimObject parameters.", true);
+                        finishExecution(true, "Invalid claimObject parameters.", ExecutionState::Faulted);
                         return true;
                     }
 
@@ -2602,7 +2622,7 @@ bool GcodeScript::executeCurrentStatement()
                 {
                     if (paramList.size() < 3) {
                         emit LogMessage("releaseObject requires: trackingId, uid, owner.");
-                        finishExecution(true, "Invalid releaseObject parameters.", true);
+                        finishExecution(true, "Invalid releaseObject parameters.", ExecutionState::Faulted);
                         return true;
                     }
 
@@ -2630,7 +2650,7 @@ bool GcodeScript::executeCurrentStatement()
                 {
                     if (paramList.size() < 3) {
                         emit LogMessage("completeObject requires: trackingId, uid, owner.");
-                        finishExecution(true, "Invalid completeObject parameters.", true);
+                        finishExecution(true, "Invalid completeObject parameters.", ExecutionState::Faulted);
                         return true;
                     }
 
@@ -2657,7 +2677,7 @@ bool GcodeScript::executeCurrentStatement()
                 {
                     if (paramList.size() != 1) {
                         emit LogMessage("delay requires exactly one duration in milliseconds.");
-                        finishExecution(true, "Invalid delay parameters.", true);
+                        finishExecution(true, "Invalid delay parameters.", ExecutionState::Faulted);
                         return true;
                     }
 

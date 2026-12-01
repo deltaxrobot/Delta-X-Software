@@ -54,6 +54,7 @@
 #include <QStringListModel>
 
 #include "codeeditor.h"
+#include "GScriptSyntax.h"
 
 //![constructor]
 
@@ -456,17 +457,60 @@ void CodeEditor::mousePressEvent(QMouseEvent *event)
     }
     
     QTextEdit::mousePressEvent(event);
-    QTextCursor cursor = cursorForPosition(event->pos());
-    
-    if (cursor.isNull()) {
-        qDebug() << "Warning: Invalid cursor in mousePressEvent";
+    if (event->button() != Qt::LeftButton || event->modifiers() != Qt::NoModifier)
         return;
-    }
-    
-    int lineNumber = cursor.blockNumber();
-    QString lineText = cursor.block().text();
+    variablePressPosition = event->pos();
+    const QPoint offset(horizontalScrollBar()->value(), verticalScrollBar()->value());
+    const int hit = document()->documentLayout()->hitTest(event->pos() + offset, Qt::ExactHit);
+    if (hit < 0)
+        return;
+    const QTextBlock block = document()->findBlock(hit);
+    if (block.isValid())
+        emit lineClicked(block.blockNumber(), block.text());
+}
 
-    emit lineClicked(lineNumber, lineText);
+void CodeEditor::mouseReleaseEvent(QMouseEvent* event)
+{
+    QTextEdit::mouseReleaseEvent(event);
+    if (event->button() != Qt::LeftButton || event->modifiers() != Qt::NoModifier ||
+        textCursor().hasSelection() ||
+        (event->pos() - variablePressPosition).manhattanLength() >= QApplication::startDragDistance())
+        return;
+
+    const QPoint offset(horizontalScrollBar()->value(), verticalScrollBar()->value());
+    const int hit = document()->documentLayout()->hitTest(event->pos() + offset, Qt::ExactHit);
+    const QTextBlock block = hit >= 0 ? document()->findBlock(hit) : QTextBlock();
+    if (block.isValid()) {
+        static const QRegularExpression variable("#[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*");
+        const QString statement = GScriptSyntax::maskStringsAndComments(block.text());
+        auto matches = variable.globalMatch(statement);
+        while (matches.hasNext()) {
+            const auto match = matches.next();
+            const int column = hit - block.position();
+            if (column < match.capturedStart() || column >= match.capturedEnd())
+                continue;
+
+            const QString name = match.captured();
+            bool mayBeLocal = false;
+            if (!name.contains('.')) {
+                for (QTextBlock line = block; line.isValid(); line = line.previous()) {
+                    const QString command = GScriptSyntax::command(GScriptSyntax::stripComment(line.text()));
+                    if (command == "ENDFUNCTION")
+                        break;
+                    if (command == "FUNCTION") {
+                        mayBeLocal = true;
+                        break;
+                    }
+                }
+            }
+
+            QTextCursor anchor(block);
+            anchor.setPosition(block.position() + match.capturedStart());
+            emit variableClicked(name, cursorRect(anchor), mayBeLocal);
+            return;
+        }
+    }
+    emit variableClicked({}, {}, false);
 }
 
 //![resizeEvent]

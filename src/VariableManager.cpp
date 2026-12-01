@@ -397,6 +397,31 @@ void VariableManager::addVar(const QString& key, const QVariant& value)
     writeOne(key, value, Persistence::Persistent, true, true);
 }
 
+QVariant VariableManager::getPersistentVarScoped(const QString& scope, const QString& key) const
+{
+    const QString absoluteKey = scopedKey(scope, key);
+    QReadLocker locker(&m_dataLock);
+    return m_runtimeKeys.contains(absoluteKey) ? QVariant() : m_data.value(absoluteKey);
+}
+
+bool VariableManager::compareAndSetPersistentVarScoped(const QString& scope, const QString& key,
+                                                       const QVariant& expected, const QVariant& value)
+{
+    const QString absoluteKey = scopedKey(scope, key);
+    const QVariant normalized = normalizeInputValue(value);
+    {
+        QWriteLocker locker(&m_dataLock);
+        auto current = m_data.find(absoluteKey);
+        if (current == m_data.end() || m_runtimeKeys.contains(absoluteKey) ||
+            current->userType() != expected.userType() || *current != expected)
+            return false;
+        *current = normalized;
+    }
+    emit varUpdated(absoluteKey, normalized);
+    scheduleSave();
+    return true;
+}
+
 void VariableManager::addVarSilent(const QString& key, const QVariant& value)
 {
     writeOne(key, value, Persistence::Persistent, false, true);

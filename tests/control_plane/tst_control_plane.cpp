@@ -23,6 +23,7 @@ private slots:
     void ambiguousRepliesCannotCompleteNewWork();
     void cancellingOnlyQueuedWorkPreservesOtherOwner();
     void timeoutCannotBeReenteredBeforeQuarantine();
+    void interruptedRobotQueryRequiresOnlyDeviceReconnect();
     void reconnectRecoversStreamWithoutAcceptingLateAcks();
     void telemetryDoesNotCompleteRobotCommands();
     void linkedEncoderSharesPhysicalQueue();
@@ -311,6 +312,38 @@ void ControlPlaneTest::timeoutCannotBeReenteredBeforeQuarantine()
     QVERIFY(broker.Submit("old", "encoder0", "M317", DeviceCommandBroker::Origin::Tracking, true, 20) > 0);
     QTRY_COMPARE_WITH_TIMEOUT(timedOut.size(), 1, 500);
     QCOMPARE(submittedFromTimeout, quint64(0));
+}
+
+void ControlPlaneTest::interruptedRobotQueryRequiresOnlyDeviceReconnect()
+{
+    for (const bool cancel : {false, true}) {
+        DeviceCommandBroker broker;
+        QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+        QSignalSpy replies(&broker, &DeviceCommandBroker::ResponseForOwner);
+        QVERIFY(broker.Submit("script/probe", "robot0", "ROBOTMODEL",
+                              DeviceCommandBroker::Origin::GScript, true, 20));
+        if (cancel)
+            broker.CancelOwner("script/probe");
+        QTRY_VERIFY(broker.needsQueryReconnect("robot0"));
+        QCOMPARE(broker.queryReconnectDevices(), QStringList{"robot0"});
+        QCOMPARE(writes.size(), 1);
+        QCOMPARE(broker.cellState(), QStringLiteral("Ready"));
+        QVERIFY(!broker.Submit("script/move", "robot0", "G01 Y5", DeviceCommandBroker::Origin::GScript));
+
+        const auto count = replies.size();
+        broker.HandleDeviceResponse("robot0", "MODEL:DELTA_X_3");
+        QCOMPARE(replies.size(), count);
+        broker.HandleDeviceUnavailable("robot0", "Disconnected");
+        QVERIFY(broker.needsQueryReconnect("robot0"));
+        QVERIFY(broker.ResetDeviceCommunication("robot0"));
+        QVERIFY(!broker.needsQueryReconnect("robot0"));
+
+        QVERIFY(broker.Submit("script/move", "robot0", "G01 Y5", DeviceCommandBroker::Origin::GScript));
+        broker.HandleDeviceResponse("robot0", "MODEL:DELTA_X_3");
+        QCOMPARE(replies.size(), count);
+        broker.HandleDeviceResponse("robot0", "Ok");
+        QCOMPARE(replies.size(), count + 1);
+    }
 }
 
 void ControlPlaneTest::reconnectRecoversStreamWithoutAcceptingLateAcks()

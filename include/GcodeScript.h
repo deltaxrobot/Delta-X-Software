@@ -49,7 +49,8 @@ public:
         WaitingForCondition,
         Stopping,
         Completed,
-        Faulted
+        Faulted,
+        Failed
     };
     Q_ENUM(ExecutionState)
 
@@ -75,6 +76,7 @@ public:
 public slots:
     void ExecuteGcode(QString gcodes, int position);
     void GetResponse(QString deviceId, QString response);
+    void FailDeviceRequest(const QString& device, const QString& command, const QString& reason);
     void GetTrackingResponse(quint64 requestId, QString deviceId, QString response, QVariantMap result);
     void SendMsgToDevice(QString deviceId, QString msg);
     void TransmitNextGcode();
@@ -253,6 +255,7 @@ private:
     mutable QReadWriteLock scriptMetadataLock;
     std::atomic_bool isRunning;
     std::atomic<ExecutionState> executionState{ExecutionState::Idle};
+    bool completedDeviceAction = false;
 
     //......... Global values
 
@@ -484,7 +487,7 @@ private:
     void handleSENT_TO_DEVICE(QList<QString> valuePairs, int i);
     void setExecutionState(ExecutionState state, const QString& message = QString());
     void finishExecution(bool abortActiveMotion, const QString& reason = QString(),
-                         bool faulted = false);
+                         ExecutionState result = ExecutionState::Completed);
     void requestActiveDeviceStop(const QString& deviceId, const QString& msg);
     void startPendingResponseTimeout(const QString& deviceId, const QString& msg, int timeoutMs = 120000);
     bool beginDeviceRequest(const QString& deviceId, const QString& msg,

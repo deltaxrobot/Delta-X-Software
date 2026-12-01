@@ -408,6 +408,9 @@ QToolTip { background-color: @raised; color: @text; border: 1px solid @borderStr
 QFrame#gscriptStatusBar { background-color: @surface; border-top: 1px solid @border; }
 QFrame#gscriptStatusBar QLabel { padding: 2px 6px; }
 QFrame#gscriptStatusBar QPushButton { padding: 3px 10px; }
+QFrame#gscriptVariableInspector { background-color: @raised; border: 1px solid @borderStrong; border-radius: 8px; }
+QLabel#gscriptVariableTitle { font-weight: 600; }
+QLineEdit#gscriptVariableValue { padding: 3px; }
 QLabel#gscriptSignatureLabel { color: @statusInfo; }
 
 QWidget[navigationRail="true"] { background-color: @surface; border-right: 1px solid @border; }

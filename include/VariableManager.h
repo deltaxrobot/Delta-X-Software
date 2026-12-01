@@ -58,6 +58,10 @@ public:
                     QVariant defaultValue = QVariant()) const;
     QVariant getVarScoped(const QString& scope, const QString& key,
                           QVariant defaultValue = QVariant()) const;
+    // For operator edits of stored settings. Runtime producers keep ownership of telemetry.
+    QVariant getPersistentVarScoped(const QString& scope, const QString& key) const;
+    bool compareAndSetPersistentVarScoped(const QString& scope, const QString& key,
+                                          const QVariant& expected, const QVariant& value);
 
     void removeVar(const QString& absoluteKey);
     void removeVarScoped(const QString& scope, const QString& key = QString());

@@ -77,7 +77,7 @@ M98 Passert(#SafeZ > #PickZ, "Safe Z must be above Pick Z")
 M98 Psend(device0, #IoCommand, #IoReply, 1500)
 ```
 
-While waiting, the thread is in `WaitingForDevice`. A device error or timeout transitions it to `Faulted`; execution does not continue automatically.
+While waiting, the thread is in `WaitingForDevice`. A motion or device fault stops the program. In a diagnostic script that has only sent read-only robot queries such as `Position` or `ROBOTMODEL`, a query timeout ends that program in `Failed` and leaves the cell available. Use **Reconnect robot** in Program to restore the affected connection, then press **Run** to retry. A program that has already sent device actions still uses the cell fault path.
 
 Each physical device processes only one response-bearing command at a time. `DeviceCommandBroker` queues commands from multiple G-Script threads in FIFO order and routes each response to the owning request. Manual and remote motion commands are blocked in AUTO. Safety stop commands have priority and may cancel queued work. Do not bypass the broker with another G-code path.
 
@@ -154,6 +154,8 @@ Objects.0.State / Confirmed / IsClaimed / ClaimOwner
 ```
 
 G-Script can read every value published by a backend into the active project's `VariableManager`. It cannot access UI widgets or internal Qt objects directly.
+
+In **Program**, click a stored numeric project variable to adjust it. The outer ring steps by 1 and the inner ring by 0.1. **Apply** updates the project value for the next variable read. If another writer changes the value first, use **Reload** to see the latest value.
 
 ## 5. Functions and local variables
 
@@ -285,7 +287,7 @@ normally, or an explicitly reviewed recovery procedure releases it.
 
 ## 8. Runtime state and fault handling
 
-Runtime states are `Idle`, `Validating`, `Running`, `WaitingForDevice`, `WaitingForTimer`, `WaitingForCondition`, `Completed`, `Faulted`, and `Stopping`.
+Runtime states are `Idle`, `Validating`, `Running`, `WaitingForDevice`, `WaitingForTimer`, `WaitingForCondition`, `Completed`, `Failed`, `Faulted`, and `Stopping`.
 
 Stopping or finishing a run clears its function and legacy subprogram return
 stacks. A new run starts independently; `M99` without an active `M98` call faults
@@ -312,7 +314,8 @@ The G-Script status bar reports `CELL: READY`, `AUTO RUNNING`, `PAUSED`, `FAULTE
 
 - Starting the first G-Script places the cell in `AutoRunning`; `Cell.ActiveWorkerCount` tracks all workers.
 - A worker fault or pause triggers controlled stop: stop camera cycling, cancel queues, send stop commands to registered robots/conveyors/sliders, and request all running G-Scripts to stop.
-- A device command timeout cancels that device's queued commands and faults the cell. It never sends the next command because a late response could be misidentified.
+- A motion command timeout faults the cell and cancels queued work. After an interrupted read-only robot query, only the affected connection requires a reconnect. The broker discards late replies until the connection is re-established.
+- **Stop** during a delay after a completed move ends the script and leaves the motors holding. If a move is still awaiting acknowledgement, the in-flight stop path applies.
 - In `Faulted`, only safety commands are accepted. **Reset fault** is enabled only after all workers stop and always requires operator confirmation.
 - Reset clears only the software fault. Before confirmation, inspect E-stop/STO, robot workspaces, held parts, vacuum, and controller state. The old program never resumes automatically.
 

@@ -116,6 +116,20 @@ bool DeviceCommandBroker::hasActiveCommand(const QString& deviceId) const
     return m_activeCommands.contains(device) || !m_motionCommands.value(device).isEmpty();
 }
 
+bool DeviceCommandBroker::needsQueryReconnect(const QString& deviceId) const
+{
+    const QString id = normalizeDevice(deviceId);
+    return m_protocolFaults.value(m_deviceRoutes.value(id, id), ProtocolFault::Command)
+        == ProtocolFault::ReadOnlyQuery;
+}
+
+QStringList DeviceCommandBroker::queryReconnectDevices() const
+{
+    auto devices = m_protocolFaults.keys(ProtocolFault::ReadOnlyQuery);
+    devices.sort();
+    return devices;
+}
+
 QString DeviceCommandBroker::normalizeDevice(const QString& deviceId) const
 {
     return deviceId.trimmed().toLower();
@@ -153,8 +167,9 @@ bool DeviceCommandBroker::canSubmit(const PendingCommand& command,
         return true;
 
     if (m_protocolFaults.contains(transport)) {
-        reason = QStringLiteral("Device response correlation was lost. Stop/reset the controller, "
-                                "then disconnect and reconnect the device before resuming.");
+        reason = needsQueryReconnect(transport)
+            ? tr("Reconnect %1 to clear an interrupted robot query.").arg(transport)
+            : tr("Device response correlation was lost. Stop/reset the controller, then disconnect and reconnect the device.");
         return false;
     }
 
@@ -259,19 +274,28 @@ bool DeviceCommandBroker::ResetDeviceCommunication(const QString& deviceId)
     if (device.isEmpty() || m_activeCommands.contains(device) ||
         !m_queues.value(device).isEmpty() || !m_motionCommands.value(device).isEmpty())
         return false;
+    const bool queryReconnect = needsQueryReconnect(device);
     m_protocolFaults.remove(device);
     m_motionFaults.remove(device);
+    if (queryReconnect)
+        emit QueryReconnectChanged();
     return true;
 }
 
-void DeviceCommandBroker::quarantineDevice(const QString& device, const QString& reason)
+void DeviceCommandBroker::quarantineDevice(const QString& device, const QString& reason, ProtocolFault fault)
 {
     // Mark the transport ambiguous before notifying clients. A direct timeout
     // or rejection handler may attempt to submit new work synchronously.
-    m_protocolFaults.insert(device);
+    const bool hadQueryReconnect = needsQueryReconnect(device);
+    if (!m_protocolFaults.contains(device) || fault == ProtocolFault::Command)
+        m_protocolFaults.insert(device, fault);
+    const bool needsReconnect = needsQueryReconnect(device);
     const auto cancelled = m_queues.take(device);
     for (const auto& command : cancelled)
-        rejectCommand(command, reason);
+        rejectCommand(command, needsReconnect
+            ? tr("Reconnect %1 to clear an interrupted robot query.").arg(device) : reason);
+    if (hadQueryReconnect != needsReconnect)
+        emit QueryReconnectChanged();
 }
 
 quint64 DeviceCommandBroker::Submit(const QString& owner, const QString& deviceId,
@@ -433,7 +457,7 @@ void DeviceCommandBroker::HandleDeviceUnavailable(const QString& deviceId,
     const QString device = normalizeDevice(deviceId);
     const QString rejection = reason.trimmed().isEmpty()
         ? QStringLiteral("Device is not connected") : reason.trimmed();
-    quarantineDevice(device, rejection);
+    quarantineDevice(device, rejection, m_protocolFaults.value(device, ProtocolFault::Command));
     faultMotion(device, rejection);
     const auto active = m_activeCommands.find(device);
     if (active == m_activeCommands.end())
@@ -466,10 +490,12 @@ void DeviceCommandBroker::CancelOwner(const QString& owner, const QString& reaso
 
     const auto activeDevices = m_activeCommands.keys();
     for (const auto& device : activeDevices) {
-        if (m_activeCommands.value(device).owner != normalizedOwner)
+        const auto active = m_activeCommands.constFind(device);
+        if (active == m_activeCommands.cend() || active->owner != normalizedOwner)
             continue;
+        const bool readOnly = DeviceReplies::isRobotInfoQuery(active->deviceId, active->command);
         m_activeCommands.remove(device);
-        quarantineDevice(device, rejection);
+        quarantineDevice(device, rejection, readOnly ? ProtocolFault::ReadOnlyQuery : ProtocolFault::Command);
         affectedDevices.append(device);
     }
 
@@ -552,10 +578,13 @@ void DeviceCommandBroker::RequestControlledStop(const QString& reason)
     const auto activeCommands = m_activeCommands;
     m_activeCommands.clear();
     // Stop commands can also produce replies when no request was active.
+    const bool hadQueryReconnect = !queryReconnectDevices().isEmpty();
     for (const auto& device : m_knownDevices) {
         if (!safeStopCommands(device).isEmpty() || activeCommands.contains(device))
-            m_protocolFaults.insert(device);
+            m_protocolFaults.insert(device, ProtocolFault::Command);
     }
+    if (hadQueryReconnect)
+        emit QueryReconnectChanged();
     for (auto it = activeCommands.cbegin(); it != activeCommands.cend(); ++it) {
         emit ResponseForOwner(it->owner, it->deviceId,
                               QStringLiteral("error: %1").arg(stopReason),
@@ -607,7 +636,9 @@ void DeviceCommandBroker::expireCommands()
             continue;
         const PendingCommand command = active.value();
         m_activeCommands.remove(device);
-        quarantineDevice(device, QStringLiteral("Cancelled after device timeout"));
+        const bool readOnly = DeviceReplies::isRobotInfoQuery(command.deviceId, command.command);
+        quarantineDevice(device, QStringLiteral("Cancelled after device timeout"),
+                         readOnly ? ProtocolFault::ReadOnlyQuery : ProtocolFault::Command);
         emit CommandTimedOut(command.requestId, command.owner, command.deviceId,
                              command.command);
         emit ResponseForOwner(command.owner, command.deviceId,
