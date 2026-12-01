@@ -3,6 +3,8 @@
 #include <QLocalSocket>
 #include <QUuid>
 #include <QScopeGuard>
+#include <QDialogButtonBox>
+#include <QTabBar>
 #include <stdexcept>
 #include "RobotWindow.h"
 #include "ProjectManager.h"
@@ -13,6 +15,7 @@
 #include "DeltaXGScriptProvider.h"
 #include "VariableManager.h"
 #include "DeviceCommandBroker.h"
+#include "CellScene.h"
 
 class FailingCliPrimitive final : public QObject, public DeltaXGScriptProvider
 {
@@ -56,7 +59,104 @@ private slots:
             QDir::setCurrent(originalDirectory);
         });
         ProjectManager projects;
+        const QString missingPort = QStringLiteral("__deltax_missing_startup_port__");
+        auto& variables = VariableManager::instance();
+        const QString cameraId = CellScene::rememberCamera(
+            "cli_test", "webcam:__deltax_saved_usb_test__", "Saved USB camera");
+        variables.updateBatchScoped("cli_test", {
+            {"robot0.COM.Name", missingPort},
+            {"robot0.COM.State", QStringLiteral("open")},
+            {"Camera.DetectorProfile", QStringLiteral("detect1")},
+            {"Camera.LastOpenUsb", QString()},
+            {"detect1.CameraSourceId", cameraId},
+            {"detect1.ResizeWidth", 320},
+            {"detect1.ResizeHeight", 240},
+            {cameraId + ".Capture.Width", 1280},
+            {cameraId + ".Capture.Height", 720},
+            {cameraId + ".Capture.Fps", 20.0}
+        });
         RobotWindow window(nullptr, "cli_test");
+        auto* savedCameraSelector = window.findChild<QComboBox*>("detectorCamera");
+        QVERIFY(savedCameraSelector);
+        QCOMPARE(window.ui->cbSelectedDetecting->currentText(), QStringLiteral("detect1"));
+        QCOMPARE(savedCameraSelector->currentData().toString(), cameraId);
+        QCOMPARE(window.ui->leCaptureInterval->text(), QStringLiteral("50"));
+        QCOMPARE(window.ui->leImageWidth->text(), QStringLiteral("320"));
+        QCOMPARE(window.ui->leImageHeight->text(), QStringLiteral("240"));
+        auto* inventory = window.findChild<QTreeWidget*>("projectDeviceList");
+        QVERIFY(inventory);
+        QTreeWidgetItem* savedCamera = nullptr;
+        for (int row = 0; row < inventory->topLevelItemCount(); ++row) {
+            auto* item = inventory->topLevelItem(row);
+            if (item->data(0, Qt::UserRole).toString() == cameraId)
+                savedCamera = item;
+        }
+        QVERIFY(savedCamera);
+        emit inventory->itemClicked(savedCamera, 0);
+        QCOMPARE(window.findChild<QSpinBox*>("cameraCaptureWidth")->value(), 1280);
+        QCOMPARE(window.findChild<QSpinBox*>("cameraCaptureHeight")->value(), 720);
+        QCOMPARE(window.findChild<QDoubleSpinBox*>("cameraCaptureFps")->value(), 20.0);
+        window.restoreLastUsbCamera(); // An explicit disconnect survives restart.
+        QVERIFY(!window.isCameraOpenPending && !window.CameraTimer.isActive());
+        variables.updateBatchScoped("cli_test", {
+            {"Camera.LastOpenUsb", cameraId}, {cameraId + ".ReopenAtStartup", false}
+        });
+        window.restoreLastUsbCamera();
+        QVERIFY(!window.isCameraOpenPending && !window.CameraTimer.isActive());
+        window.ui->cbSelectedDetecting->setCurrentText(QStringLiteral("detect0"));
+        QVERIFY(log.toPlainText().contains(
+            QStringLiteral("Saved serial port %1 is unavailable").arg(missingPort)));
+        QVERIFY(!log.toPlainText().contains(QStringLiteral("Camera mapping invalidated:")));
+        auto* detectorSettings = window.findChild<QTabWidget*>(QStringLiteral("detectorSettingsTabs"));
+        auto* detectorToggle = window.findChild<QToolButton*>(QStringLiteral("detectorSettingsToggle"));
+        QVERIFY(detectorSettings);
+        QVERIFY(detectorToggle);
+        QVERIFY(detectorSettings->isAncestorOf(window.ui->gbCameraVariable));
+        QVERIFY(detectorSettings->isAncestorOf(window.ui->saObjectDetecting));
+        QVERIFY(!detectorSettings->isAncestorOf(window.ui->gvImageViewer));
+        QVERIFY(!window.ui->saObjectDetecting->isAncestorOf(window.ui->gvImageViewer));
+        detectorToggle->click();
+        QVERIFY(window.ui->fObjectDetectingTool->isHidden());
+        QVERIFY(!window.ui->gbImageViewer->isHidden());
+        detectorToggle->click();
+        auto* objectsScroll = detectorSettings->findChild<QScrollArea*>(QStringLiteral("detectorObjectsScroll"));
+        auto* conveyorMap = window.ui->wConveyorCanvas->findChild<QWidget*>(QStringLiteral("detectorConveyorMap"));
+        QVERIFY(objectsScroll);
+        QVERIFY(conveyorMap);
+        QVERIFY(objectsScroll->isAncestorOf(conveyorMap));
+        auto* trackedTools = window.findChild<QWidget*>("trackedTools");
+        auto* trackedToolsToggle = window.findChild<QToolButton*>("trackedToolsToggle");
+        QVERIFY(trackedTools && trackedToolsToggle && trackedTools->isHidden());
+        QVERIFY(!window.ui->lblObjectCount->isHidden());
+        trackedToolsToggle->click();
+        QVERIFY(!trackedTools->isHidden());
+        trackedToolsToggle->click();
+        for (int column = 0; column < window.ui->tvObjectTable->model()->columnCount(); ++column) {
+            const bool visible = column == ObjectInfoModel::Uid || column == ObjectInfoModel::X ||
+                                 column == ObjectInfoModel::Y || column == ObjectInfoModel::State;
+            QCOMPARE(window.ui->tvObjectTable->isColumnHidden(column), !visible);
+        }
+
+        ObjectInfoModel liveRows;
+        ObjectInfo firstObject(1, 0, {}, 10, 10, 0), selectedObject(2, 0, {}, 10, 10, 0);
+        selectedObject.confirmed = true;
+        liveRows.setObjectInfoList({firstObject, selectedObject});
+        const QPersistentModelIndex selectedRow(liveRows.index(1, ObjectInfoModel::Uid));
+        QCOMPARE(liveRows.index(1, ObjectInfoModel::State).data().toString(), QStringLiteral("Ready"));
+        selectedObject.center.setX(1.23);
+        selectedObject.claimOwner = QStringLiteral("robot0");
+        liveRows.setObjectInfoList({selectedObject, ObjectInfo(3, 0, {}, 10, 10, 0)});
+        QVERIFY(selectedRow.isValid());
+        QCOMPARE(selectedRow.row(), 0);
+        QCOMPARE(selectedRow.data().toInt(), 2);
+        QCOMPARE(liveRows.index(0, ObjectInfoModel::State).data().toString(), QStringLiteral("Claimed"));
+        // Reserve space for the margins and vertical scrollbar in the settings column.
+        QVERIFY(window.ui->wConveyorCanvas->minimumWidth() <= 200);
+        QVERIFY(conveyorMap->minimumWidth() <= 200);
+        QSignalSpy connectionRequests(&window, &RobotWindow::ChangeDeviceState);
+        window.LoadGeneralSettings();
+        QCOMPARE(connectionRequests.count(), 0);
+        QCOMPARE(variables.getVarScoped("cli_test", "robot0.COM.Name").toString(), missingPort);
         // This fixture exercises local IPC, not the unrelated web-control
         // endpoints. Close them before processing incoming desktop traffic.
         auto* connections = window.ConnectionManager;
@@ -120,8 +220,64 @@ private slots:
         QVERIFY(result.value("success").toBool());
 
         // Camera timer signals originate on the worker, but start/stop and UI
-        // reads must run on the window thread. No camera is opened in this test.
-        window.ui->leCaptureInterval->setText("60000");
+        // reads must run on the window thread. Use a synthetic detector frame.
+        auto* detectorSource = window.findChild<QComboBox*>(QStringLiteral("detectorCamera"));
+        QVERIFY(detectorSource);
+        const int testMedia = detectorSource->findData(QStringLiteral("media"));
+        QVERIFY(testMedia >= 0);
+        detectorSource->setCurrentIndex(testMedia);
+        auto* camera = window.CameraInstance;
+        auto* pipeline = window.findChild<ImagePipelineController*>();
+        auto* detected = window.findChild<QTableWidget*>(QStringLiteral("detectedObjectsTable"));
+        auto* modes = window.findChild<QTabBar*>(QStringLiteral("detectorObjectModes"));
+        auto* liveView = window.findChild<QToolButton*>(QStringLiteral("resumeDetectedView"));
+        QVERIFY(pipeline && detected && modes && liveView);
+        pipeline->configureAutoResize(false);
+        pipeline->configureWarpCrop(false, false);
+        // Initialize the viewer's geometry before applying the test detector limits.
+        window.ui->gvImageViewer->SetImage(QPixmap(200, 120));
+        pipeline->configureColorFilter({128}, false, 0);
+        Object filter;
+        filter.Type = QStringLiteral("7");
+        filter.RangeWidth.Min.Image = filter.RangeLength.Min.Image = 5;
+        filter.RangeWidth.Max.Image = filter.RangeLength.Max.Image = 60;
+        pipeline->inputObjectFilter(filter);
+        const auto makeFrame = [](int count) {
+            cv::Mat frame = cv::Mat::zeros(120, 200, CV_8UC3);
+            for (int index = 0; index < count; ++index)
+                cv::rectangle(frame, cv::Rect(20 + 60 * index, 30, 26, 18),
+                              cv::Scalar(255, 255, 255), cv::FILLED);
+            return frame;
+        };
+        const auto firstFrame = makeFrame(3);
+        const auto nextFrame = makeFrame(1);
+        QVERIFY(QMetaObject::invokeMethod(camera, [camera, firstFrame, nextFrame] {
+            camera->SetImages({firstFrame, nextFrame});
+        }, Qt::BlockingQueuedConnection));
+        QVERIFY(QMetaObject::invokeMethod(camera, &Camera::GeneralCapture, Qt::QueuedConnection));
+        QTRY_COMPARE(detected->rowCount(), 3);
+        QCOMPARE(window.ui->tvObjectTable->model()->rowCount(), 0);
+        detected->selectRow(1);
+        QVERIFY(!liveView->isHidden());
+        QSignalSpy views(pipeline, &ImagePipelineController::detectorViewReady);
+        QVERIFY(QMetaObject::invokeMethod(camera, &Camera::GeneralCapture, Qt::QueuedConnection));
+        QTRY_COMPARE(views.size(), 1);
+        QCOMPARE(detected->rowCount(), 3);
+        liveView->click();
+        QCOMPARE(detected->rowCount(), 1);
+
+        modes->setCurrentIndex(1);
+        auto* target = window.TrackingManagerInstance->Trackings.first();
+        QVERIFY(QMetaObject::invokeMethod(target, [target] {
+            target->AddObjectDirectly(ObjectInfo(-1, 9, QVector3D(25, 35, 0), 20, 10, 0));
+        }, Qt::QueuedConnection));
+        QTRY_COMPARE(window.ui->tvObjectTable->model()->rowCount(), 1);
+        QCOMPARE(detected->rowCount(), 1);
+        QVERIFY(QMetaObject::invokeMethod(target, &Tracking::ClearTrackedObjects, Qt::QueuedConnection));
+        QTRY_COMPARE(window.ui->tvObjectTable->model()->rowCount(), 0);
+        pipeline->resetFrameJobs(QStringLiteral("Detector changed"));
+        QCOMPARE(detected->rowCount(), 0);
+        window.ui->leCaptureInterval->setText("5000");
         QSignalSpy resumed(worker, &GcodeScript::ResumeCamera);
         QLocalSocket resumeCamera;
         request(resumeCamera, runRequest("M98 PresumeCamera()\nM98 Pdelay(50)"));
@@ -130,12 +286,120 @@ private slots:
         QVERIFY(result.value("success").toBool());
         QCOMPARE(resumed.size(), 1);
         QTRY_VERIFY(window.CameraTimer.isActive());
+        QCOMPARE(modes->currentIndex(), 0);
         QLocalSocket pauseCamera;
         request(pauseCamera, runRequest("M98 PpauseCamera()"));
         QCOMPARE(readEvent(pauseCamera).value("event").toString(), "accepted");
         do { result = readEvent(pauseCamera); } while (!result.isEmpty() && result.value("event") != "finished");
         QVERIFY(result.value("success").toBool());
         QTRY_VERIFY(!window.CameraTimer.isActive());
+
+        // Read XY uses the displayed image and keeps the readout stable after pinning.
+        auto* viewer = window.ui->gvImageViewer;
+        auto* readXY = window.ui->pbMappingPointTool;
+        auto* coordinates = window.findChild<QLabel*>("detectorReadXYReadout");
+        auto* preview = window.findChild<QWidget*>("detectorPreview");
+        QVERIFY(coordinates && preview && preview->isAncestorOf(coordinates));
+        QVERIFY(coordinates->parentWidget()->testAttribute(Qt::WA_TransparentForMouseEvents));
+        window.resize(1100, 720);
+        window.ui->twModule->setCurrentWidget(window.ui->tObjectDetecting);
+        window.show();
+        QVERIFY(pipeline->setProjectiveMapping(QTransform(.5, 0, 0, .5, -100, 20), false, QSize(200, 120)));
+        QVERIFY(!readXY->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(camera, [camera, nextFrame] {
+            camera->SetImages({nextFrame});
+        }, Qt::BlockingQueuedConnection));
+        QVERIFY(QMetaObject::invokeMethod(camera, &Camera::GeneralCapture, Qt::QueuedConnection));
+        QTRY_VERIFY(readXY->isEnabled());
+        const auto previewSize = preview->size();
+        QVERIFY(coordinates->isHidden());
+        QVERIFY(readXY->geometry().left() >= window.ui->pbCalibrateImageMapping->geometry().right());
+        readXY->click();
+        QVERIFY(coordinates->isVisible());
+        QCoreApplication::processEvents();
+        QCOMPARE(preview->size(), previewSize);
+        viewer->FitImage();
+        const QPoint aim = viewer->mapFromScene(QPointF(60, 40));
+        QVERIFY(viewer->viewport()->rect().contains(aim));
+        QPointF expectedXY;
+        QVERIFY(pipeline->mapImagePoint(viewer->mapToScene(aim), expectedXY));
+        const QString x = QString::number(expectedXY.x(), 'f', 2);
+        const QString y = QString::number(expectedXY.y(), 'f', 2);
+        const QString pinnedText = QStringLiteral("X %1 Y %2 mm").arg(x, y);
+        const QString clipboardBeforeHover = QApplication::clipboard()->text();
+        QTest::mouseMove(viewer->viewport(), aim);
+        QTRY_COMPARE(coordinates->text().simplified(), pinnedText);
+        QCOMPARE(QApplication::clipboard()->text(), clipboardBeforeHover);
+        QTest::mouseClick(viewer->viewport(), Qt::LeftButton, Qt::NoModifier, aim);
+        QTest::mouseMove(viewer->viewport(), viewer->mapFromScene(QPointF(125, 80)));
+        QCOMPARE(coordinates->text().simplified(), pinnedText);
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("%1, %2, 0").arg(x, y));
+        viewer->ZoomOut(2.0);
+        QTest::mouseClick(viewer->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(1, 1));
+        QCOMPARE(coordinates->text().simplified(), pinnedText);
+        QTest::mouseClick(viewer->viewport(), Qt::RightButton, Qt::NoModifier, QPoint(1, 1));
+        QVERIFY(readXY->isChecked());
+        QCOMPARE(coordinates->text().simplified(), QStringLiteral("X — Y — mm"));
+        pipeline->invalidateMapping(QStringLiteral("Test mapping removed"));
+        QVERIFY(!readXY->isEnabled());
+        QVERIFY(coordinates->isHidden());
+        window.hide();
+
+        // Calibrate from measured XYZ and raw encoder readings without opening hardware.
+        auto* calibrateBelt = window.findChild<QPushButton*>(QStringLiteral("detectorCalibrateBelt"));
+        QVERIFY(calibrateBelt && calibrateBelt->isEnabled());
+        QTimer::singleShot(0, &window, [&] {
+            auto* dialog = window.findChild<QDialog*>(QStringLiteral("beltCalibrationDialog"));
+            if (!dialog)
+                return;
+            const auto put = [dialog](const char* name, const char* value) {
+                dialog->findChild<QLineEdit*>(QString::fromLatin1(name))->setText(QString::fromLatin1(value));
+            };
+            dialog->findChild<QCheckBox*>("beltCalibrateEncoderScale")->setChecked(true);
+            auto* save = dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save);
+            put("beltAX", "20");
+            put("beltAY", "30");
+            put("beltBX", "80");
+            put("beltBY", "110");
+            put("beltRawA", "1500");
+            if (save->isEnabled()) {
+                dialog->reject();
+                return;
+            }
+            put("beltRawB", "1000");
+            put("beltCheckX", "110");
+            put("beltCheckY", "150");
+            put("beltRawCheck", "750");
+            if (save->isEnabled() && dialog->findChild<QLabel*>("beltMeasurement")->text().contains("Check error: 0.00 mm"))
+                save->click();
+            else
+                dialog->reject();
+        });
+        calibrateBelt->click();
+        QCOMPARE(variables.getVarScoped("cli_test", "tracking0.CellConveyor").toString(), QStringLiteral("measured"));
+        QCOMPARE(variables.getVarScoped("cli_test", "encoder0.Calibration.Scale").toDouble(), 0.2);
+        QTRY_COMPARE(target->RealtimeSnapshot().value("Belt.DirectionX").toFloat(), 0.6f);
+        QTRY_COMPARE(target->RealtimeSnapshot().value("Belt.DirectionY").toFloat(), 0.8f);
+        auto* manager = window.TrackingManagerInstance;
+        QMetaObject::invokeMethod(manager, "SetEncoderPosition", Qt::QueuedConnection, Q_ARG(int, 0), Q_ARG(float, 1500));
+        QTRY_COMPARE(target->RealtimeSnapshot().value("EncoderSamples").toInt(), 1);
+        QMetaObject::invokeMethod(target, [target] {
+            target->AddObjectDirectly(ObjectInfo(-1, 9, QVector3D(20, 30, 0), 20, 10, 35));
+        }, Qt::QueuedConnection);
+        QTRY_COMPARE(window.ui->tvObjectTable->model()->rowCount(), 1);
+        QMetaObject::invokeMethod(manager, "SetEncoderPosition", Qt::QueuedConnection, Q_ARG(int, 0), Q_ARG(float, 1000));
+        QTRY_COMPARE(variables.getVarScoped("cli_test", "#Objects.0.Y").toFloat(), 110.f);
+        QCOMPARE(target->getTrackedObjectsCopy().first().center, QVector3D(80, 110, 0));
+        QVERIFY(QMetaObject::invokeMethod(target, &Tracking::ClearTrackedObjects, Qt::QueuedConnection));
+        QTRY_COMPARE(window.ui->tvObjectTable->model()->rowCount(), 0);
+        // Restore the legacy direction and encoder scale for the existing CLI fixtures below.
+        variables.updateVarScoped("cli_test", "encoder0.Calibration.IsValid", false);
+        QMetaObject::invokeMethod(manager, "ReloadEncoderCalibration", Qt::QueuedConnection, Q_ARG(int, 0));
+        auto* directionSource = window.findChild<QComboBox*>("trackingSceneConveyor");
+        const int legacyDirection = directionSource->findData(QStringLiteral("manual"));
+        QVERIFY(legacyDirection >= 0);
+        directionSource->setCurrentIndex(legacyDirection);
+        emit directionSource->activated(legacyDirection);
 
         // Two real workers communicate through project-scoped variables. A
         // similarly named variable from another project must remain untouched.

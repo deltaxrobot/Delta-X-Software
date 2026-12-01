@@ -20,9 +20,7 @@ ImageViewer::ImageViewer(QWidget *parent) :
     cRect.SetScene(scene());
     cPoint.SetScene(scene());
     cPoint2.SetScene(scene());
-    cMappingPoint.SetScene(scene());
     cQuadangle.SetScene(scene());
-    cMappingPoint.SetScene(scene());
 
     SelectNoTool();
 
@@ -43,12 +41,18 @@ ImageViewer::ImageViewer(QWidget *parent) :
         ViewerScene->addItem(polygonItem);
         ViewerScene->addItem(textItem);
     }
+    QPen highlightPen(QColor(QStringLiteral("#3fe6ff")), 3);
+    highlightPen.setCosmetic(true);
+    m_highlightedObject = ViewerScene->addPolygon({}, highlightPen, QBrush(QColor(63, 230, 255, 45)));
+    m_highlightedObject->setZValue(4);
+    m_highlightedObject->hide();
 
     LoadSetting(Prefix);
 }
 
 ImageViewer::~ImageViewer()
 {
+    delete m_highlightedObject;
     for(int i = 0; i < rectItems.count(); i++)
     {
         delete rectItems[i];
@@ -151,23 +155,25 @@ void ImageViewer::LoadSetting(QString prefix = "detect0.")
 
 void ImageViewer::ZoomIn(qreal value)
 {
-    CurrentZoom *= value;
-    Zoom(CurrentZoom);
+    m_fitImage = false;
+    Zoom(qMin<qreal>(12, CurrentZoom * value));
 }
 
 void ImageViewer::ZoomOut(qreal value)
 {
-    CurrentZoom /= value;
-    Zoom(CurrentZoom);
+    m_fitImage = false;
+    Zoom(qMax<qreal>(0.01, CurrentZoom / value));
 }
 
 void ImageViewer::Zoom(qreal value)
 {
+    if (qFuzzyCompare(value, CurrentZoom))
+        return;
+    CurrentZoom = value;
     cLine.SetThin(1.0f/value);
     cRect.SetThin(1.0f/value);
     cPoint.SetThin(1.0f/value);
     cPoint2.SetThin(1.0f/value);
-    cMappingPoint.SetThin(1.0f/value);
     cQuadangle.SetThin(1.0f/value);
     cArea.SetThin(1.0f/value);
 
@@ -175,10 +181,35 @@ void ImageViewer::Zoom(qreal value)
     matrix.scale(value, value);
 
     setTransform(matrix);
+    emit zoomChanged();
+}
+
+void ImageViewer::FitImage()
+{
+    m_fitImage = true;
+    if (!ImageItem)
+        return;
+    const QRectF imageBounds = ImageItem->boundingRect();
+    const QSize available = viewport()->size() - QSize(12, 12);
+    if (imageBounds.isEmpty() || available.isEmpty())
+        return;
+
+    Zoom(qMin(available.width() / imageBounds.width(),
+              available.height() / imageBounds.height()));
+    centerOn(imageBounds.center());
+}
+
+void ImageViewer::resizeEvent(QResizeEvent* event)
+{
+    QGraphicsView::resizeEvent(event);
+    if (m_fitImage)
+        FitImage();
 }
 
 void ImageViewer::SetImage(QPixmap pixmap)
 {
+    const QSize previousSize = ImageItem->pixmap().size();
+    const bool hadImage = !ImageItem->pixmap().isNull();
     ImageItem->setPixmap(pixmap);
 
     if (isFirstLoad && !pixmap.isNull())
@@ -195,6 +226,12 @@ void ImageViewer::SetImage(QPixmap pixmap)
         imgHeight = pixmap.height();
     }
 
+    if (pixmap.isNull())
+        m_fitImage = true;
+    else if (m_fitImage && pixmap.size() != previousSize)
+        FitImage();
+    if (hadImage != !pixmap.isNull())
+        emit imageAvailabilityChanged(!pixmap.isNull());
     viewport()->update();
 }
 
@@ -230,19 +267,27 @@ void ImageViewer::DrawObjects(QList<QPolygonF> polygons) {
     QList<QPolygonF> pls;
     QMap<QString, QPointF> texts;
 
-    int count = qMin(polygons.size(), MAX_DRAWING_OBJECT_NUMBER); // Process at most 100 items.
+    int count = qMin(polygons.size(), MAX_DRAWING_OBJECT_NUMBER);
 
     for(int i = 0; i < count; ++i) {
         const QPolygonF& poly = polygons[i];
+        if (poly.isEmpty())
+            continue;
         pls.append(poly);
 
         // Find the polygon centre.
         QPointF center = PointTool::GetCenterOfPolygon(poly);
-        texts.insert(QString::number(i), QPointF(center.x(), center.y()));
+        texts.insert(QString::number(i + 1), QPointF(center.x(), center.y()));
     }
 
     DrawPolygons(pls);
     DrawTexts(texts);
+}
+
+void ImageViewer::HighlightObject(const QPolygonF& outline)
+{
+    m_highlightedObject->setPolygon(outline);
+    m_highlightedObject->setVisible(!outline.isEmpty());
 }
 
 void ImageViewer::DrawRecangles(QList<QRect> rects)
@@ -299,7 +344,6 @@ void ImageViewer::TurnOnTool(bool value)
     cRect.SetVisible(value);
     cPoint.SetVisible(value);
     cPoint2.SetVisible(value);
-    cMappingPoint.SetVisible(value);
     cQuadangle.SetVisible(value);
     cArea.SetVisible(value);
     viewport()->update();
@@ -323,9 +367,10 @@ void ImageViewer::SetPointTitles(QString p1Text, QString p2Text)
     cPoint2.SetText(p2Text);
 }
 
-void ImageViewer::SetMappingPointTitle(QString text)
+void ImageViewer::setMappingMarker(std::optional<QPointF> pixel)
 {
-    cMappingPoint.SetText(text);
+    m_mappingMarker = pixel;
+    viewport()->update();
 }
 
 QPointF ImageViewer::GetPoint1()
@@ -428,16 +473,19 @@ void ImageViewer::SelectMappingTool()
         return;
 
     selectedTool = MAPPING_TOOL;
-
     TurnOnTool(false);
-
     setMoveHand(false);
-
-    cMappingPoint.SetVisible(true);
+    viewport()->setCursor(Qt::CrossCursor);
+    viewport()->setMouseTracking(true);
 }
 
 void ImageViewer::SelectNoTool()
 {
+    if (selectedTool == MAPPING_TOOL) {
+        viewport()->unsetCursor();
+        viewport()->setMouseTracking(false);
+        setMappingMarker({});
+    }
     selectedTool = NO_TOOL;
 
 //    setCursor(Qt::OpenHandCursor);
@@ -453,6 +501,24 @@ void ImageViewer::drawForeground(QPainter* painter, const QRectF& exposed)
     QGraphicsView::drawForeground(painter, exposed);
     if (cArea.IsVisible() && !ImageItem->pixmap().isNull())
         CropOverlay::paint(*painter, ImageItem->sceneBoundingRect(), cArea.GetValue());
+    if (selectedTool != MAPPING_TOOL || !m_mappingMarker || ImageItem->pixmap().isNull())
+        return;
+
+    const QPointF center = viewportTransform().map(ImageItem->mapToScene(*m_mappingMarker));
+    painter->save();
+    painter->resetTransform();
+    painter->setRenderHint(QPainter::Antialiasing);
+    for (const auto& pen : {QPen(QColor(QStringLiteral("#10202b")), 4),
+                            QPen(QColor(QStringLiteral("#6ce8ff")), 1.5)}) {
+        painter->setPen(pen);
+        painter->setBrush(Qt::NoBrush);
+        painter->drawEllipse(center, 5, 5);
+        painter->drawLine(center + QPointF(-10, 0), center + QPointF(-5, 0));
+        painter->drawLine(center + QPointF(5, 0), center + QPointF(10, 0));
+        painter->drawLine(center + QPointF(0, -10), center + QPointF(0, -5));
+        painter->drawLine(center + QPointF(0, 5), center + QPointF(0, 10));
+    }
+    painter->restore();
 }
 
 void ImageViewer::wheelEvent(QWheelEvent *e)
@@ -461,9 +527,9 @@ void ImageViewer::wheelEvent(QWheelEvent *e)
 
     if (e->modifiers() & Qt::ControlModifier) {
         if (e->angleDelta().y() > 0)
-            ZoomIn(2);
+            ZoomIn(1.25);
         else
-            ZoomOut(2);
+            ZoomOut(1.25);
         e->accept();
     } else {
         QGraphicsView::wheelEvent(e);
@@ -472,6 +538,12 @@ void ImageViewer::wheelEvent(QWheelEvent *e)
 
 void ImageViewer::mousePressEvent(QMouseEvent *event)
 {
+    if (selectedTool == MAPPING_TOOL && event->button() == Qt::LeftButton) {
+        if (const auto pixel = mappingPixel(event->pos()))
+            emit changedMappingPoint(*pixel);
+        event->accept();
+        return;
+    }
     QGraphicsView::mousePressEvent(event);
 
     if (event->buttons() == Qt::RightButton)
@@ -497,11 +569,16 @@ void ImageViewer::mousePressEvent(QMouseEvent *event)
 
     processPointPressEvent(mousePosOnImage);
 
-    processMappingPressEvent(mousePosOnImage);
 }
 
 void ImageViewer::mouseMoveEvent(QMouseEvent *event)
 {
+    if (selectedTool == MAPPING_TOOL) {
+        const auto pixel = mappingPixel(event->pos());
+        emit mappingPointerMoved(pixel.value_or(QPointF()), pixel.has_value());
+        event->accept();
+        return;
+    }
 //    if (event->buttons() == Qt::MiddleButton)
 //    {
 //        setDragMode(QGraphicsView::RubberBandDrag);
@@ -573,6 +650,10 @@ void ImageViewer::mouseMoveEvent(QMouseEvent *event)
 
 void ImageViewer::mouseReleaseEvent(QMouseEvent *event)
 {
+    if (selectedTool == MAPPING_TOOL && event->button() == Qt::LeftButton) {
+        event->accept();
+        return;
+    }
     QGraphicsView::mouseReleaseEvent(event);
 
     mousePressed = false;
@@ -651,7 +732,10 @@ void ImageViewer::setMoveHand(bool value)
 
 void ImageViewer::processRightPressEvent()
 {
-    if (selectedTool == POINT_TOOL)
+    if (selectedTool == MAPPING_TOOL && m_mappingMarker) {
+        emit mappingPointUnpinned();
+    }
+    else if (selectedTool == POINT_TOOL)
     {
         if (selectedPoint == 0)
             selectedPoint = 1;
@@ -747,14 +831,31 @@ void ImageViewer::processLinePressEvent(QPointF mousePos)
     }
 }
 
-void ImageViewer::processMappingPressEvent(QPoint mousePos)
+std::optional<QPointF> ImageViewer::mappingPixel(QPoint viewportPosition) const
 {
-    if (selectedTool == MAPPING_TOOL)
-    {
-        cMappingPoint.SetValue(mousePos);
+    if (ImageItem->pixmap().isNull())
+        return std::nullopt;
+    const auto pixel = ImageItem->mapFromScene(mapToScene(viewportPosition));
+    const auto bounds = ImageItem->boundingRect();
+    return bounds.contains(pixel) && pixel.x() < bounds.right() && pixel.y() < bounds.bottom()
+        ? std::optional<QPointF>(pixel) : std::nullopt;
+}
 
-        emit changedMappingPoint(cMappingPoint.GetValue());
+void ImageViewer::keyPressEvent(QKeyEvent* event)
+{
+    if (selectedTool == MAPPING_TOOL && event->key() == Qt::Key_Escape) {
+        SelectNoTool();
+        event->accept();
+        return;
     }
+    QGraphicsView::keyPressEvent(event);
+}
+
+bool ImageViewer::viewportEvent(QEvent* event)
+{
+    if (event->type() == QEvent::Leave && selectedTool == MAPPING_TOOL)
+        emit mappingPointerMoved({}, false);
+    return QGraphicsView::viewportEvent(event);
 }
 
 void ImageViewer::drawStrokeLine(QLineF line)

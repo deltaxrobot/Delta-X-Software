@@ -167,6 +167,13 @@ void MainWindow::InitVariables()
     }    
 
     InitProjectUX();
+    QTimer::singleShot(0, this, [this] {
+        auto* project = qobject_cast<QStackedWidget*>(ui->twProjectManager->currentWidget());
+        if (project) {
+            if (auto* window = qobject_cast<RobotWindow*>(project->currentWidget()))
+                window->restoreLastUsbCamera();
+        }
+    });
 
     //------------- Init Widgets -----------
     // Expand only top level items for better performance
@@ -218,6 +225,9 @@ void MainWindow::closeEvent(QCloseEvent *event)
         if (m_settingsPanel) {
             m_settingsPanel->autoSaveSettings();
         }
+        for (auto* window : std::as_const(SoftwareProjectManager->RobotWindows))
+            window->flushPendingUpdates();
+        VariableManager::instance().saveToQSettings();
         
         qDebug() << "MainWindow::closeEvent accepting and calling qApp->exit()";
         qApp->exit();

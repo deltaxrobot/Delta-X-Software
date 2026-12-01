@@ -1,6 +1,22 @@
 #include "device.h"
 #include <QRegularExpression>
 
+namespace {
+QString tcpAddressPart(const QString& address)
+{
+    QString endpoint = address.trimmed();
+    if (endpoint.startsWith(QStringLiteral("tcp://"), Qt::CaseInsensitive))
+        endpoint.remove(0, 6);
+    return endpoint;
+}
+
+int tcpPortSeparator(const QString& endpoint)
+{
+    return endpoint.startsWith(QStringLiteral("COM"), Qt::CaseInsensitive)
+        ? -1 : endpoint.indexOf(QLatin1Char(':'));
+}
+}
+
 QElapsedTimer Device::DebugTimer;
 
 Device::Device(QString COM, int baudrate, QString confirm_cmd, QString rev_msg, bool is_open, QObject *parent) : QObject(parent),
@@ -28,14 +44,11 @@ void Device::SetSerialPortName(QString name)
     QWriteLocker locker(&stateLock);
     serialPortName = name;
     // Detect and parse optional socket endpoint formatted as "host:port" or "tcp://host:port"
-    QString n = name.trimmed();
-    if (n.startsWith("tcp://", Qt::CaseInsensitive)) {
-        n = n.mid(6);
-    }
-    int idx = n.indexOf(':');
+    const QString n = tcpAddressPart(name);
+    const int idx = tcpPortSeparator(n);
     hostName.clear();
     tcpPort = 0;
-    if (idx > 0 && !n.startsWith("COM", Qt::CaseInsensitive)) {
+    if (idx > 0) {
         hostName = n.left(idx);
         bool ok = false;
         int p = n.mid(idx + 1).toInt(&ok);
@@ -45,15 +58,18 @@ void Device::SetSerialPortName(QString name)
     }
 }
 
+bool Device::IsTcpAddress(const QString& address)
+{
+    return tcpPortSeparator(tcpAddressPart(address)) > 0;
+}
+
 void Device::Connect()
 {
     // Determine if this should be a socket connection based on provided name
-    bool looksLikeSocket = false;
-    QString n = serialPortName.trimmed();
-    if (n.startsWith("tcp://", Qt::CaseInsensitive)) n = n.mid(6);
-    int idx = n.indexOf(':');
-    if (idx > 0 && !n.startsWith("COM", Qt::CaseInsensitive)) {
-        looksLikeSocket = true;
+    const QString n = tcpAddressPart(serialPortName);
+    const int idx = tcpPortSeparator(n);
+    const bool looksLikeSocket = idx > 0;
+    if (looksLikeSocket) {
         if (hostName.isEmpty()) hostName = n.left(idx);
         if (tcpPort == 0) tcpPort = n.mid(idx + 1).toInt();
     }
@@ -192,7 +208,7 @@ void Device::closeTransport(const QString& reason, bool publishIfClosed)
 void Device::publishConnection(const QString& operation, const QString& error)
 {
     const QString address = GetSerialPortName();
-    const bool tcp = address.contains(':') && !address.startsWith("COM", Qt::CaseInsensitive);
+    const bool tcp = IsTcpAddress(address);
     jsonObject["id"] = ID();
     jsonObject["state"] = IsOpen() ? "open" : "close";
     jsonObject["com_name"] = IsOpen() && !tcp && serialPort ? serialPort->portName() : address;

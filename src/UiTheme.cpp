@@ -239,6 +239,10 @@ QLabel:disabled { color: @disabled; }
 QLabel[robotHint="true"] { color: @muted; }
 QLabel[robotSectionTitle="true"] { font-weight: 600; font-size: 13px; }
 QLabel#deviceOverviewHeading { font-weight: 600; font-size: 18px; }
+QWidget#detectorToolbar { background-color: @surface; border: 1px solid @border; border-radius: 6px; }
+QGroupBox#gbImageViewer { margin-top: 0; }
+QLabel#detectorEmptyPreview { color: #b1bac8; }
+QLabel#detectorReadXYReadout { background-color: @input; border: 1px solid @borderStrong; border-radius: 4px; padding: 4px 8px; }
 QLabel[settingsLabel="true"] { color: @muted; }
 QLabel[previewField="true"] { color: @muted; background-color: @input; border: 1px solid @border; border-radius: 4px; padding: 5px; }
 QLabel#loadingPopup { background-color: @surface; border: 1px solid @borderStrong; border-radius: 6px; }
@@ -376,6 +380,7 @@ QHeaderView::section {
     min-height: 25px; padding: 3px 6px; font-weight: 600;
 }
 QTableCornerButton::section { background-color: @raised; border: 1px solid @border; }
+QTableView#tvObjectTable QHeaderView::section { border-right: none; }
 
 QMenuBar, QMenu { background-color: @surface; color: @text; }
 QMenuBar::item, QMenu::item { padding: 5px 10px; }

@@ -6,6 +6,7 @@
 #include "QtMatrixCompat.h"
 #include <QRectF>
 #include <QPolygonF>
+#include <QPixmap>
 #include <opencv2/core.hpp>
 #include <QQueue>
 #include <QTimer>
@@ -30,6 +31,14 @@ struct FrameSnapshot
     int width = 0;
     int height = 0;
 };
+
+struct DetectorViewFrame
+{
+    QPixmap image;
+    VisionDetections detections;
+    QList<QPolygonF> outlines;
+};
+Q_DECLARE_METATYPE(DetectorViewFrame)
 
 class ImageProcessing;
 class TaskNode;
@@ -58,11 +67,6 @@ public:
 
     // Switch algorithm wiring between blobs / circles / external script
     void configureAlgorithm(const QString& algorithmName, SocketConnectionManager* connectionManager);
-
-    // Register output delivery for UI display
-    void setDisplayTarget(QObject* displayReceiver);
-    // Register overlay drawing target (polygons) for object/circle detection
-    void setOverlayTarget(QObject* overlayReceiver);
 
 public slots:
     void inputResize(cv::Size size);
@@ -109,6 +113,9 @@ signals:
     void calibrationImageFailed(quint64 requestId, QString reason);
     void perspectiveFrameReady();
     void detectorOverlayReady(QList<QPolygonF> overlay);
+    void detectorViewReady(const DetectorViewFrame& view);
+    void detectorViewInvalidated();
+    void legacyDetectorOverlayReady(const QList<QPolygonF>& overlay);
     void frameFinished(VisionFrame frame);
     void previewFailed(QString reason);
     void frameSizeUpdated(int width, int height);
@@ -130,7 +137,7 @@ private:
     void rejectFrame(const VisionFrame& frame, const QString& reason);
     void acceptProcessedImage(VisionFrame frame);
     void acceptLocalObjects(VisionFrame frame, QVector<Object> objects, QList<QPolygonF> overlay);
-    void completeDetections(VisionDetections detections);
+    void completeDetections(VisionDetections detections, QList<QPolygonF> outlines);
 
 private:
 
@@ -162,6 +169,7 @@ private:
     QString m_algorithmName = QStringLiteral("Find Blobs");
     QQueue<VisionFrame> m_pendingFrames;
     VisionFrame m_activeFrame;
+    QPixmap m_processedDetectorImage;
     bool m_frameInFlight = false;
     quint64 m_inputEpoch = 0;
     quint64 m_revision = 1;

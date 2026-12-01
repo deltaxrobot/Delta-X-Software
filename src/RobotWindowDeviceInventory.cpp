@@ -388,13 +388,18 @@ void RobotWindow::refreshDeviceInventory()
             item = new QTreeWidgetItem;
             m_inventoryList->insertTopLevelItem(row,item);
         }
+        const QString status = isCameraOpenPending && camera.id == m_pendingCameraDevice
+            ? tr("Connecting…") : camera.status;
+        const QString reason = m_cameraConnectionErrors.value(camera.id);
         item->setData(0,Qt::UserRole,camera.id);
         item->setText(0,camera.name);
-        item->setData(0,DeviceInventoryRow::Status,camera.status);
+        item->setData(0,DeviceInventoryRow::Status,status);
         item->setData(0,DeviceInventoryRow::Reachable,camera.status==tr("Connected"));
         item->setData(0,DeviceInventoryRow::Action,camera.status==tr("Connected")?tr("Open controls"):tr("Set up"));
-        item->setData(0,Qt::AccessibleTextRole,camera.name + ", " + camera.status);
-        item->setToolTip(0,camera.name+" · "+camera.status+"\n"+camera.id);
+        item->setData(0,Qt::AccessibleTextRole,camera.name + ", " + status +
+                                               (reason.isEmpty() ? QString() : ", " + reason));
+        item->setToolTip(0,camera.name+" · "+status+"\n"+camera.id +
+                            (reason.isEmpty() ? QString() : "\n" + reason));
         ++row;
     }
     while (m_inventoryList->topLevelItemCount()>row) delete m_inventoryList->takeTopLevelItem(row);

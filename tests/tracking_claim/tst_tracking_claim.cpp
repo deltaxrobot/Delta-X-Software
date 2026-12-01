@@ -2,6 +2,7 @@
 #include <future>
 
 #include "TrackingManager.h"
+#include "CellCalibration.h"
 
 class TrackingClaimTest : public QObject
 {
@@ -9,6 +10,9 @@ class TrackingClaimTest : public QObject
 
 private slots:
     void sceneDirectionChangesOnlyFutureMotion();
+    void measuredBeltCombinesDirectionAndEncoderPolarity();
+    void cameraMotionUsesCommonTranslationAcrossObjects();
+    void cameraMotionRejectsJitterInTwoObjectPasses();
     void claimsDownstreamObjectMatchingType();
     void concurrentWorkersCannotClaimSameObject();
     void detectionRefreshPreservesClaimAndPickedState();
@@ -35,6 +39,122 @@ private slots:
     void syntheticEncoderStressKeepsPublicationBounded();
     void virtualEncoderFollowsTrackingThread();
 };
+
+void TrackingClaimTest::cameraMotionUsesCommonTranslationAcrossObjects()
+{
+    CameraMotionEstimator motion;
+    const auto objects = [](QVector3D travel) {
+        return QVector<ObjectInfo>{
+            {-1, 1, travel + QVector3D(10, 15, 0), 10, 14, 90},
+            {-1, 1, travel + QVector3D(35, 10, 0), 14, 10, 0},
+            {-1, 1, travel + QVector3D(41, 33, 0), 10, 14, 45},
+            {-1, 2, QVector3D(8, 44, 0), 8, 8, 0}
+        };
+    };
+    QVERIFY(!motion.update(100000000, objects({})).ready);
+    QVERIFY(!motion.update(200000000, objects({-9, 12, 0})).ready);
+    auto reordered = objects({-18, 24, 0});
+    std::reverse(reordered.begin(), reordered.end());
+    const auto moved = motion.update(300000000, reordered);
+    QVERIFY(moved.ready);
+    QCOMPARE(moved.matches, 3);
+    QCOMPARE(moved.travel, QPointF(-9, 12));
+    QVERIFY(!moved.speedValid);
+    const auto measured = motion.update(400000000, objects({-27, 36, 0}));
+    QVERIFY(measured.speedValid);
+    QCOMPARE(measured.velocity, QPointF(-90, 120));
+
+    motion.reset();
+    QVERIFY(!motion.update(100000000, objects({})).ready);
+    QVERIFY(!motion.update(200000000, objects({})).ready);
+    QVERIFY(motion.update(300000000, objects({})).ready);
+    const auto stopped = motion.update(400000000, objects({}));
+    QVERIFY(stopped.ready);
+    QVERIFY(stopped.speedValid);
+    QCOMPARE(stopped.velocity, QPointF());
+    QVERIFY(!motion.update(1800000000, objects({})).ready);
+}
+
+void TrackingClaimTest::cameraMotionRejectsJitterInTwoObjectPasses()
+{
+    CameraMotionEstimator motion;
+    const QPointF target(-164., 3.);
+    qint64 elapsedMs = 0;
+    CameraMotionEstimator::Sample last;
+    int measured = 0;
+    for (int frame = 0; frame < 50; ++frame) {
+        elapsedMs += frame % 6 == 0 ? 66 : frame % 2 ? 28 : 38;
+        const QPointF actual = target * (elapsedMs / 1000.);
+        const QPointF jitter(frame == 24 ? 5. : frame % 2 ? .7 : -.7,
+                             frame % 3 == 0 ? .6 : -.3);
+        QVector<ObjectInfo> objects{
+            {-1, 1, QVector3D(actual + jitter + QPointF(60, 12)), 20, 20, 15},
+            {-1, 1, QVector3D(actual + jitter + QPointF(18, 43)), 20, 20, 42}
+        };
+        if (frame == 12 || frame == 35)
+            objects.clear();
+        const auto sample = motion.update(elapsedMs * 1000000, objects);
+        if (elapsedMs < 420 || !sample.speedValid)
+            continue;
+        ++measured;
+        QVERIFY(QLineF(sample.velocity, target).length() < 4.);
+        last = sample;
+    }
+    QVERIFY(measured >= 30);
+    QVERIFY(last.moving);
+    QVERIFY(QLineF(last.passVelocity, target).length() < 2.);
+}
+
+void TrackingClaimTest::measuredBeltCombinesDirectionAndEncoderPolarity()
+{
+    const QVector3D a(20, 30, -280), b(80, 110, -280);
+    const auto measured = CellCalibration::measureBelt(a, b, 1500, 1000);
+    QCOMPARE(measured.travelMm, 100.0);
+    QCOMPARE(measured.mmPerRawUnit, -0.2);
+    QVERIFY((measured.travel(-750) - QVector3D(90, 120, 0)).length() < 1e-4);
+    QCOMPARE(CellCalibration::measureBelt(a, a, 0, 50).travelMm, 0.0);
+    QCOMPARE(CellCalibration::measureBelt(a, b, 50, 50).mmPerRawUnit, 0.0);
+
+    const QString project = QStringLiteral("tracking_belt_test");
+    VariableManager::instance().updateBatchScoped(project, {
+        {"encoder1.Calibration.IsValid", true},
+        {"encoder1.Calibration.Scale", 0.2},
+        {"encoder1.Calibration.RawReference", 1500}
+    });
+    Tracking tracking;
+    tracking.ProjectName = project;
+    tracking.SetEncoderName(QStringLiteral("encoder1"));
+    tracking.SetMeasuredBelt(true, measured.direction, true);
+    tracking.StartRealtimeMonitor();
+    TrackingManager manager;
+    manager.ProjectName = project;
+    manager.Trackings.append(&tracking);
+    // A non-zero first reading sets the baseline instead of shifting stored positions.
+    tracking.AddObjectDirectly(ObjectInfo(-1, 2, a, 10, 10, 35));
+    manager.SetEncoderPosition(1, 1250);
+    QTRY_COMPARE(tracking.RealtimeSnapshot().value("EncoderSamples").toInt(), 1);
+    const auto first = tracking.getTrackedObjectsCopy().first();
+    QCOMPARE(first.center, a);
+    manager.SetEncoderPosition(0, 999);
+    manager.SetEncoderPosition(1, 750);
+    QTRY_COMPARE(tracking.RealtimeSnapshot().value("EncoderSamples").toInt(), 2);
+    const auto moved = tracking.getTrackedObjectsCopy().first();
+    QCOMPARE(moved.center, b);
+    QCOMPARE(moved.uid, first.uid);
+    QCOMPARE(moved.angle, first.angle);
+    QTRY_COMPARE(VariableManager::instance().getVarScoped(project, "#Objects.0.Y").toFloat(), b.y());
+    manager.SetEncoderPosition(1, 1000);
+    QTRY_COMPARE(tracking.getTrackedObjectsCopy().first().center, QVector3D(50, 70, -280));
+
+    VariableManager::instance().updateVarScoped(project, "encoder1.Calibration.Scale", 0.4);
+    manager.ReloadEncoderCalibration(1);
+    QTRY_VERIFY(tracking.getTrackedObjectsCopy().isEmpty());
+    tracking.SetMeasuredBelt(true, {}, false);
+    QCOMPARE(tracking.HealthStatus(), QStringLiteral("BELT_CALIBRATION_REQUIRED"));
+    QSignalSpy rejected(&tracking, &Tracking::DetectionFrameRejected);
+    tracking.SaveCapturePosition(77, 100);
+    QCOMPARE(rejected.size(), 1);
+}
 
 void TrackingClaimTest::sceneDirectionChangesOnlyFutureMotion()
 {

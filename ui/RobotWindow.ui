@@ -1794,15 +1794,15 @@ li.checked::marker { content: &quot;\2612&quot;; }
                   <property name="geometry">
                    <rect>
                     <x>0</x>
-                    <y>-239</y>
+                    <y>0</y>
                     <width>835</width>
-                    <height>4000</height>
+                    <height>640</height>
                    </rect>
                   </property>
                   <property name="minimumSize">
                    <size>
                     <width>100</width>
-                    <height>4000</height>
+                    <height>0</height>
                    </size>
                   </property>
                   <property name="styleSheet">
@@ -4716,25 +4716,13 @@ QFrame
                             <property name="minimumSize">
                              <size>
                               <width>0</width>
-                              <height>400</height>
+                              <height>122</height>
                              </size>
                             </property>
                            </widget>
                           </item>
                           <item>
                            <widget class="QFrame" name="fConveyorVisualization">
-                            <property name="minimumSize">
-                             <size>
-                              <width>0</width>
-                              <height>400</height>
-                             </size>
-                            </property>
-                            <property name="maximumSize">
-                             <size>
-                              <width>16777215</width>
-                              <height>600</height>
-                             </size>
-                            </property>
                             <property name="frameShape">
                              <enum>QFrame::Shape::StyledPanel</enum>
                             </property>
@@ -4769,12 +4757,6 @@ QFrame
                                  <verstretch>0</verstretch>
                                 </sizepolicy>
                                </property>
-                               <property name="minimumSize">
-                                <size>
-                                 <width>600</width>
-                                 <height>350</height>
-                                </size>
-                               </property>
                                <property name="styleSheet">
                                 <string notr="true">background-color: #2A2A2C; border: 1px solid #404040;</string>
                                </property>
@@ -4785,18 +4767,6 @@ QFrame
                           </item>
                           <item>
                            <widget class="QFrame" name="fAddObjectPanel">
-                            <property name="minimumSize">
-                             <size>
-                              <width>0</width>
-                              <height>120</height>
-                             </size>
-                            </property>
-                            <property name="maximumSize">
-                             <size>
-                              <width>16777215</width>
-                              <height>200</height>
-                             </size>
-                            </property>
                             <property name="styleSheet">
                              <string notr="true">QFrame { background-color: #3A3A3C; border: 1px solid #505050; }</string>
                             </property>

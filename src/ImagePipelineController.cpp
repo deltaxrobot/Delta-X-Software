@@ -203,17 +203,6 @@ void ImagePipelineController::configureAlgorithm(const QString& name, SocketConn
     }
 }
 
-void ImagePipelineController::setDisplayTarget(QObject* receiver)
-{
-    connect(this, SIGNAL(detectorImageReady(QPixmap)), receiver, SLOT(SetImage(QPixmap)), Qt::UniqueConnection);
-}
-
-void ImagePipelineController::setOverlayTarget(QObject* receiver)
-{
-    connect(this, SIGNAL(detectorOverlayReady(QList<QPolygonF>)), receiver,
-            SLOT(DrawObjects(QList<QPolygonF>)), Qt::UniqueConnection);
-}
-
 void ImagePipelineController::inputResize(cv::Size size)
 {
     if (m_resizeTargetSet && size == m_resizeTarget)
@@ -316,6 +305,7 @@ void ImagePipelineController::invalidateMapping(QString reason)
 void ImagePipelineController::resetFrameJobs(QString reason)
 {
     ++m_revision;
+    m_processedDetectorImage = {};
     while (!m_pendingFrames.isEmpty()) {
         auto frame = m_pendingFrames.dequeue();
         rejectFrame(frame, reason);
@@ -326,12 +316,15 @@ void ImagePipelineController::resetFrameJobs(QString reason)
         finishActiveFrame();
     }
     emit detectorOverlayReady({});
+    emit detectorViewInvalidated();
 }
 
 void ImagePipelineController::cancelPreview()
 {
-    if (m_frameInFlight && !m_activeFrame.feedsTracking() && m_activeFrame.periodicGeneration)
+    if (m_frameInFlight && !m_activeFrame.feedsTracking() && m_activeFrame.periodicGeneration) {
+        m_processedDetectorImage = {};
         finishActiveFrame();
+    }
 }
 
 void ImagePipelineController::updateFrameSize(cv::Mat mat)
@@ -357,7 +350,9 @@ void ImagePipelineController::inputImage(cv::Mat mat)
     // Legacy image display never feeds live tracking.
     if (!mat.empty()) {
         updateFrameSize(mat);
-        emit detectorImageReady(ImageTool::cvMatToQPixmap(mat));
+        const QPixmap image = ImageTool::cvMatToQPixmap(mat);
+        emit detectorImageReady(image);
+        emit detectorViewReady({image, {}, {}});
     }
 }
 
@@ -465,6 +460,7 @@ void ImagePipelineController::inputVisibleObjects(QVector<Object> objects)
         for (auto& object : objects)
             overlay.append(object.ToPolygon());
         emit detectorOverlayReady(overlay);
+        emit legacyDetectorOverlayReady(overlay);
     }
 }
 
@@ -541,9 +537,12 @@ void ImagePipelineController::rejectFrame(const VisionFrame& frame, const QStrin
 void ImagePipelineController::finishActiveFrame()
 {
     auto frame = std::exchange(m_activeFrame, VisionFrame{});
+    auto display = std::exchange(m_processedDetectorImage, QPixmap{});
     m_frameTimeout.stop();
     m_frameInFlight = false;
     m_awaitingExternal = false;
+    if (!display.isNull())
+        emit detectorViewReady({std::move(display), {}, {}});
     emit frameFinished(frame);
     QTimer::singleShot(0, this, &ImagePipelineController::startNextFrame);
 }
@@ -571,6 +570,7 @@ void ImagePipelineController::acceptProcessedImage(VisionFrame frame)
     // Display listeners may invalidate calibration when the processed size changes.
     if (!isActive(frame))
         return;
+    m_processedDetectorImage = image;
     if (m_algorithmName == "External Script") {
         m_awaitingExternal = true;
         emit externalFrameReady(frame);
@@ -595,7 +595,7 @@ void ImagePipelineController::acceptLocalObjects(VisionFrame frame, QVector<Obje
         result.objects.append(ObjectInfo(-1, typeId(object.Type),
             QVector3D(object.X.Image, object.Y.Image, 0),
             object.Width.Image, object.Length.Image, object.Angle.Image));
-    completeDetections(std::move(result));
+    completeDetections(std::move(result), std::move(overlay));
 }
 
 void ImagePipelineController::inputExternalDetections(VisionDetections detections)
@@ -608,8 +608,8 @@ void ImagePipelineController::inputExternalDetections(VisionDetections detection
                                      tr("External detector response does not match the active frame"));
         return;
     }
+    QList<QPolygonF> overlay;
     if (detections.coordinateSpace.trimmed().toLower() == "image") {
-        QList<QPolygonF> overlay;
         for (const auto& object : detections.objects) {
             cv::Point2f corners[4];
             cv::RotatedRect(cv::Point2f(object.center.x(), object.center.y()),
@@ -622,11 +622,18 @@ void ImagePipelineController::inputExternalDetections(VisionDetections detection
         }
         emit detectorOverlayReady(overlay);
     }
-    completeDetections(std::move(detections));
+    completeDetections(std::move(detections), std::move(overlay));
 }
 
-void ImagePipelineController::completeDetections(VisionDetections detections)
+void ImagePipelineController::completeDetections(VisionDetections detections, QList<QPolygonF> outlines)
 {
+    const auto frame = m_activeFrame;
+    // The operator sees a frame and its image-space observations together.
+    // The tracking route below owns the conversion to conveyor coordinates.
+    emit detectorViewReady({std::exchange(m_processedDetectorImage, QPixmap{}),
+                            detections, std::move(outlines)});
+    if (!isActive(frame))
+        return;
     if (m_activeFrame.feedsTracking()) {
         const auto space = detections.coordinateSpace.trimmed().toLower();
         if (space == "image") {
@@ -642,6 +649,9 @@ void ImagePipelineController::completeDetections(VisionDetections detections)
                     return;
                 }
             }
+            detections.capturedAtMonotonicNs = frame.capturedAtMonotonicNs;
+            detections.inputEpoch = frame.inputEpoch;
+            detections.detectorRevision = frame.detectorRevision;
         } else if (space != "conveyor" && space != "world") {
             rejectFrame(m_activeFrame, tr("Unsupported detector coordinate space"));
             finishActiveFrame();

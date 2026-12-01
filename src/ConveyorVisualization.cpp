@@ -1,31 +1,35 @@
 #include "ConveyorVisualization.h"
 #include <QPaintEvent>
+#include <QLineF>
 #include <QDebug>
 #include <QtMath>
 #include <QSizePolicy>
 
+namespace {
+void drawArrow(QPainter& painter, QPointF start, QPointF direction, double length)
+{
+    const QPointF tip = start + direction * length;
+    const QPointF wing(-direction.y(), direction.x());
+    painter.drawLine(start, tip);
+    painter.drawLine(tip, tip - direction * 5 + wing * 4);
+    painter.drawLine(tip, tip - direction * 5 - wing * 4);
+}
+}
+
 ConveyorVisualization::ConveyorVisualization(QWidget *parent)
     : QWidget(parent)
-    , m_updateTimer(new QTimer(this))
 {
-    // Optimal size that fits well in UI container
-    setMinimumSize(600, 350);
+    setMinimumSize(140, 136);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     setAttribute(Qt::WA_OpaquePaintEvent);
+    setAccessibleName(tr("Conveyor map"));
+    setToolTip(tr("The dashed line is the tracking area. Green objects are waiting to be picked. "
+                  "Red objects have been picked. The arrow shows the calibrated belt direction."));
     
     // Enable mouse tracking for future interactivity
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
     
-    // Setup update timer for animation
-    connect(m_updateTimer, &QTimer::timeout, this, [this]() {
-        // Animate conveyor belt pattern (moving horizontally = Y-axis direction)
-        m_conveyorOffset += m_animationSpeed;
-        if (m_conveyorOffset > 20) m_conveyorOffset = 0; // Reset for pattern
-        update();
-    });
-    
-    setUpdateInterval(100); // 10 FPS - reduced for better performance
 }
 
 ConveyorVisualization::~ConveyorVisualization()
@@ -34,29 +38,13 @@ ConveyorVisualization::~ConveyorVisualization()
 
 void ConveyorVisualization::setConveyorBounds(float xMin, float xMax, float yMin, float yMax)
 {
+    if (m_xMin == xMin && m_xMax == xMax && m_yMin == yMin && m_yMax == yMax)
+        return;
     m_xMin = xMin;
     m_xMax = xMax;
     m_yMin = yMin;
     m_yMax = yMax;
     update();
-}
-
-void ConveyorVisualization::setUpdateInterval(int msec)
-{
-    m_updateTimer->setInterval(msec);
-    // Don't auto-start timer - let parent decide when to start
-}
-
-void ConveyorVisualization::startAnimation()
-{
-    if (!m_updateTimer->isActive()) {
-        m_updateTimer->start();
-    }
-}
-
-void ConveyorVisualization::stopAnimation()
-{
-    m_updateTimer->stop();
 }
 
 void ConveyorVisualization::updateObjects(const QVector<ObjectInfo>& objects)
@@ -73,7 +61,10 @@ void ConveyorVisualization::clearObjects()
 
 void ConveyorVisualization::setConveyorDirection(const QVector3D& direction)
 {
-    m_conveyorDirection = direction.normalized();
+    const auto unit = direction.normalized();
+    if (m_conveyorDirection == unit)
+        return;
+    m_conveyorDirection = unit;
     update();
 }
 
@@ -97,35 +88,25 @@ void ConveyorVisualization::paintEvent(QPaintEvent *event)
         drawObjects(painter);
     }
     
-    drawLegend(painter);
-    drawStatusInfo(painter);
+    if (width() >= 440 && height() >= 220) {
+        drawLegend(painter);
+        drawStatusInfo(painter);
+    } else {
+        const QRect summary = rect().adjusted(6, 0, -6, -3);
+        painter.setPen(m_textColor);
+        painter.drawText(summary, Qt::AlignLeft | Qt::AlignBottom,
+                         tr("Objects: %1").arg(m_objects.size()));
+    }
 }
 
 void ConveyorVisualization::drawConveyorBelt(QPainter &painter)
 {
-    // Draw conveyor belt background
     painter.fillRect(rect(), m_conveyorColor);
-    
-    // Draw animated conveyor pattern (horizontal lines moving along Y-axis)
-    painter.setPen(QPen(QColor(100, 100, 100), 1));
-    
-    int spacing = 20;
-    // Horizontal lines across the width, animated horizontally (Y-axis movement)
-    for (int i = -width(); i < width() * 2; i += spacing) {
-        int x = i + int(m_conveyorOffset);
-        painter.drawLine(x, 0, x, height());
-    }
-    
-    // Draw conveyor direction arrows pointing in Y+ direction (rightward)
-    painter.setPen(QPen(QColor(150, 150, 150), 2));
-    int arrowSpacing = 80;
-    for (int y = 60; y < height() - 60; y += arrowSpacing) {
-        int x = width() / 2 + (int(m_conveyorOffset) % 40) - 20;
-        // Arrow pointing in positive Y direction (rightward)
-        painter.drawLine(x, y, x + 15, y);
-        painter.drawLine(x + 15, y, x + 10, y - 5);
-        painter.drawLine(x + 15, y, x + 10, y + 5);
-    }
+    const QPointF direction = screenBeltDirection();
+    if (direction.isNull())
+        return;
+    painter.setPen(QPen(QColor(190, 210, 224), 2));
+    drawArrow(painter, QPointF(28, 27) - direction * 13, direction, 26);
 }
 
 void ConveyorVisualization::drawGrid(QPainter &painter)
@@ -204,19 +185,21 @@ void ConveyorVisualization::drawBoundaries(QPainter &painter)
     painter.setPen(QPen(m_boundaryColor, 2, Qt::DashLine));
     painter.setBrush(Qt::NoBrush);
     
-    QPointF topLeft = realToScreen(m_xMin, m_yMax);
-    QPointF bottomRight = realToScreen(m_xMax, m_yMin);
-    QRectF boundaryRect(topLeft, bottomRight);
+    const QPointF topLeft = realToScreen(m_xMax, m_yMin);
+    const QPointF bottomRight = realToScreen(m_xMin, m_yMax);
+    const QRectF boundaryRect(topLeft, bottomRight);
     
     painter.drawRect(boundaryRect);
     
-    // Label
-    painter.setPen(m_boundaryColor);
-    painter.drawText(topLeft + QPointF(5, 15), "Tracking Area");
+    if (width() >= 440) {
+        painter.setPen(m_boundaryColor);
+        painter.drawText(topLeft + QPointF(5, 15), tr("Tracking area"));
+    }
 }
 
 void ConveyorVisualization::drawObjects(QPainter &painter)
 {
+    const QPointF direction = screenBeltDirection();
     for (const auto& obj : m_objects) {
         // Choose color based on picked status
         QColor objectColor = obj.isPicked ? m_pickedObjectColor : m_unpickedObjectColor;
@@ -271,15 +254,10 @@ void ConveyorVisualization::drawObjects(QPainter &painter)
             
             painter.drawLine(checkStart, checkMid);
             painter.drawLine(checkMid, checkEnd);
-        } else {
-            // Draw movement arrow for unpicked objects
+        } else if (!direction.isNull()) {
             painter.setPen(QPen(QColor(255, 215, 0), 2));
-            QPointF arrowStart = center + QPointF(size.width()/2 + 5, 0);
-            QPointF arrowEnd = arrowStart + QPointF(15, 0); // Y+ direction (rightward)
-            
-            painter.drawLine(arrowStart, arrowEnd);
-            painter.drawLine(arrowEnd, arrowEnd + QPointF(-5, -3));
-            painter.drawLine(arrowEnd, arrowEnd + QPointF(-5, 3));
+            const double radius = qMax(size.width(), size.height()) / 2 + 5;
+            drawArrow(painter, center + direction * radius, direction, 15);
         }
     }
 }
@@ -331,6 +309,13 @@ void ConveyorVisualization::drawStatusInfo(QPainter &painter)
     painter.drawText(statusX, statusY + 45, QString("Objects: %1 active").arg(m_objects.size()));
 }
 
+QPointF ConveyorVisualization::screenBeltDirection() const
+{
+    const QPointF direction(m_conveyorDirection.y(), -m_conveyorDirection.x());
+    const auto length = QLineF({}, direction).length();
+    return length > 1e-6 ? direction / length : QPointF();
+}
+
 QPointF ConveyorVisualization::realToScreen(float x, float y) const
 {
     // Convert real world coordinates (mm) to screen coordinates (pixels)
@@ -350,8 +335,8 @@ QPointF ConveyorVisualization::realToScreen(float x, float y) const
     // COORDINATE MAPPING:
     // Real X (vertical) → Screen Y (up/down)
     // Real Y (horizontal) → Screen X (left/right)
-    float screenX = centerX + y * scale;  // Y maps to horizontal screen position
-    float screenY = centerY - x * scale;  // X maps to vertical screen position (flipped)
+    float screenX = centerX + (y - (m_yMin + m_yMax) / 2) * scale;
+    float screenY = centerY - (x - (m_xMin + m_xMax) / 2) * scale;
     
     return QPointF(screenX, screenY);
 }
