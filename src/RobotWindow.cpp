@@ -75,6 +75,7 @@
 #include <QStandardPaths>
 #include <QThread>
 #include <QSignalBlocker>
+#include <QScopedValueRollback>
 #include <QScopeGuard>
 #include <QString>
 #include <opencv2/calib3d.hpp>
@@ -124,6 +125,26 @@ protected:
         QLineEdit::keyPressEvent(event);
     }
 };
+
+bool savedSerialPortExists(const QString& address)
+{
+    QSerialPort serial;
+    serial.setPortName(address);
+    const QString portName = serial.portName();
+#ifdef Q_OS_WIN
+    constexpr auto caseSensitivity = Qt::CaseInsensitive;
+#else
+    constexpr auto caseSensitivity = Qt::CaseSensitive;
+    const QString path = address.startsWith(QLatin1Char('/'))
+        ? address : QStringLiteral("/dev/") + address;
+    if (QFileInfo::exists(path))
+        return true;
+#endif
+    const auto ports = QSerialPortInfo::availablePorts();
+    return std::any_of(ports.cbegin(), ports.cend(), [&](const QSerialPortInfo& port) {
+        return port.portName().compare(portName, caseSensitivity) == 0;
+    });
+}
 
 int manualCommandTimeoutMs(const QString& deviceId, const QString& command)
 {
@@ -186,6 +207,14 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     InitOtherThreadObjects();
     InitEvents();
 
+    {
+        const QSignalBlocker block(ui->cbSelectedDetecting);
+        const auto profile = VariableManager::instance().getVarScoped(
+            ProjectName, QStringLiteral("Camera.DetectorProfile")).toString();
+        const int index = ui->cbSelectedDetecting->findText(profile);
+        if (profile.startsWith(QStringLiteral("detect")) && index >= 0)
+            ui->cbSelectedDetecting->setCurrentIndex(index);
+    }
     LoadSettings();
     InitDefaultValue();
 
@@ -431,7 +460,6 @@ void RobotWindow::InitVariables()
 
 //    TrackingObjectTable = new ObjectVariableTable(this);
 
-    connect(ui->pbUpdateObjectToView, &QPushButton::clicked, this, &RobotWindow::UpdateObjectsToView);
 
 //    ui->gbCameraCalibration->setChecked(false);
 //    ui->gbCameraObject->setChecked(false);
@@ -644,6 +672,16 @@ void RobotWindow::InitOtherThreadObjects()
     InitTrackingThread();
     connect(ui->cbSelectedTracking, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeSelectedTracking(int)));
     connect(ui->cbTrackingEncoderSource, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeSelectedTrackingEncoder(int)));
+    connect(ui->cbReverseEncoderValue, &QCheckBox::clicked, this, [this](bool reverse) {
+        const int id = ui->cbSelectedTracking->currentIndex();
+        if (auto* tracking = TrackingManagerInstance->Trackings.value(id)) {
+            VariableManager::instance().updateVarScoped(ProjectName,
+                QStringLiteral("tracking%1.ReverseEncoder").arg(id), reverse);
+            QMetaObject::invokeMethod(tracking, [tracking, reverse] {
+                tracking->SetEncoderReverse(reverse);
+            }, Qt::QueuedConnection);
+        }
+    });
     
     // Setup visualizations AFTER TrackingManager is initialized
     setupConveyorVisualization();
@@ -1309,7 +1347,11 @@ void RobotWindow::InitObjectDetectingModule()
     {
         if (checked == true)
         {
-            ui->pbMappingPointTool->setChecked(false);
+            if (ui->pbMappingPointTool->isChecked()) {
+                const QSignalBlocker block(ui->pbGetSizeTool);
+                ui->gvImageViewer->SelectNoTool();
+                ui->pbGetSizeTool->setChecked(true);
+            }
 
             ui->gvImageViewer->SelectRectTool();
 
@@ -1319,20 +1361,6 @@ void RobotWindow::InitObjectDetectingModule()
         {
             ui->gvImageViewer->SelectNoTool();
         }
-    });
-    connect(ui->pbMappingPointTool, &QPushButton::clicked, [=](bool checked)
-    {
-        if (checked == true)
-        {
-            ui->pbGetSizeTool->setChecked(false);
-
-            ui->gvImageViewer->SelectMappingTool();
-        }
-        else
-        {
-            ui->gvImageViewer->SelectNoTool();
-        }
-
     });
     connect(ui->pbCalibrateImageMapping, &QPushButton::clicked, this, &RobotWindow::openTwoPointCalibration);
     connect(ui->pbCropTool, &QPushButton::clicked, [=](bool checked)
@@ -1354,7 +1382,6 @@ void RobotWindow::InitObjectDetectingModule()
     connect(ui->gvImageViewer, &ImageViewer::selectedNoTool, this, &RobotWindow::UnselectToolButtons);
 
     connect(ui->gvImageViewer, &ImageViewer::changedRect, this, &RobotWindow::GetObjectSizeFromImage);
-    connect(ui->gvImageViewer, &ImageViewer::changedMappingPoint, this, &RobotWindow::GetMappingPointFromImage);
 
     auto applyThresholdsToCurrentTracking = [=]()
     {
@@ -1373,21 +1400,13 @@ void RobotWindow::InitObjectDetectingModule()
     connect(ui->leIoUThreshold, &QLineEdit::returnPressed, this, [=](){ applyThresholdsToCurrentTracking(); });
     connect(ui->leDistanceThreshold, &QLineEdit::returnPressed, this, [=](){ applyThresholdsToCurrentTracking(); });
 
-    connect(ui->pbZoomInCameraView, &QPushButton::clicked, [=](bool checked)
-    {
-        ui->gvImageViewer->ZoomIn(2);
-        updateCameraInfoDisplay(); // Update ratio display
-//        ui->graphicsView->ZoomIn(2);
-    });
-    connect(ui->pbZoomOutCameraView, &QPushButton::clicked, [=](bool checked)
-    {
-        ui->gvImageViewer->ZoomOut(2);
-        updateCameraInfoDisplay(); // Update ratio display
-//        ui->graphicsView->ZoomOut(2);
-    });
+    connect(ui->pbZoomInCameraView, &QPushButton::clicked, this,
+            [this] { ui->gvImageViewer->ZoomIn(1.25); });
+    connect(ui->pbZoomOutCameraView, &QPushButton::clicked, this,
+            [this] { ui->gvImageViewer->ZoomOut(1.25); });
 
     const auto applyTrackingBounds = [this]() {
-        const int index = ui->cbSelectedTracking->currentIndex();
+        const int index = detectorTrackingTarget();
         if (!TrackingManagerInstance || index < 0 || index >= TrackingManagerInstance->Trackings.size())
             return;
         QMetaObject::invokeMethod(
@@ -1428,6 +1447,11 @@ void RobotWindow::InitObjectDetectingModule()
             CameraTimer.setInterval(interval);
 
         const double requestedFps = 1000.0 / interval;
+        if (detectorInput().startsWith(QStringLiteral("camera"))) {
+            auto& vars = VariableManager::instance();
+            vars.updateVarScoped(ProjectName, detectorInput() + ".Capture.Fps", requestedFps);
+            vars.scheduleSave();
+        }
         const QString state = CameraTimer.isActive()
                                   ? tr("applied now")
                                   : tr("saved for the next acquisition");
@@ -1532,11 +1556,17 @@ void RobotWindow::InitObjectDetectingModule()
             }
         }
     });
-    m_imagePipelineController->configureAutoResize(ui->tbAutoResizeImage->isChecked());
         
-    // Image display handled by pipeline controller
     if (m_imagePipelineController) {
-        m_imagePipelineController->setDisplayTarget(ui->gvImageViewer);
+        connect(m_imagePipelineController, &ImagePipelineController::detectorViewReady,
+                this, &RobotWindow::showDetectorView);
+        connect(m_imagePipelineController, &ImagePipelineController::detectorViewInvalidated,
+                this, &RobotWindow::clearDetectorView);
+        connect(m_imagePipelineController, &ImagePipelineController::legacyDetectorOverlayReady,
+                this, [this](const QList<QPolygonF>& overlay) {
+            if (!m_holdingDetectorView && !m_latestDetectorView.detections.frameId)
+                ui->gvImageViewer->DrawObjects(overlay);
+        });
     } else {
         connect(ImageProcessingInstance->GetNode("DisplayImageNode"), SIGNAL(HadOutput(QPixmap)), ui->gvImageViewer, SLOT(SetImage(QPixmap)));
     }
@@ -1548,7 +1578,6 @@ void RobotWindow::InitObjectDetectingModule()
     connect(this, &RobotWindow::GotMappingMatrix,
             m_imagePipelineController, &ImagePipelineController::inputMappingMatrix);
     connect(this, SIGNAL(GotOjectFilterInfo(Object)), m_imagePipelineController, SLOT(inputObjectFilter(Object)));
-    m_imagePipelineController->setOverlayTarget(ui->gvImageViewer);
     // VisibleObjects forwarding handled by controller via pipeline
 
     connect(ui->leDetectingObjectListName, &QLineEdit::returnPressed, this, [=]()
@@ -1585,9 +1614,6 @@ void RobotWindow::InitObjectDetectingModule()
 //    qDebug() << "Main Thread id: " << QThread::currentThreadId();
 
     ParameterPanel->RequestValue();
-
-    // ----------- init para ----------
-    emit GotResizePara(cv::Size(ui->leImageWidth->text().toInt(), ui->leImageHeight->text().toInt()));
 
     // --------- init gcode script -----
 }
@@ -3578,6 +3604,10 @@ void RobotWindow::closeEvent(QCloseEvent * event)
         event->ignore();
         return;
     }
+    for (auto* project : projects)
+        if (project)
+            project->flushPendingUpdates();
+    VariableManager::instance().saveToQSettings();
     qApp->exit();
     event->accept();
 }
@@ -4645,6 +4675,7 @@ void RobotWindow::InitTrackingThread()
 
     // Frame creation must complete before the camera publishes the image. This
     // prevents a fast detector from arriving before its encoder capture slot.
+    CameraTimer.setTimerType(Qt::PreciseTimer);
     connect(CameraInstance, &Camera::StartedCapture,
             TrackingManagerInstance, &TrackingManager::SaveCapturePosition,
             Qt::BlockingQueuedConnection);
@@ -4678,6 +4709,8 @@ void RobotWindow::AddTrackingThread()
         tracking->ListName = QString("#Objects%1").arg(tracking->ID + 1);
     tracking->EncoderName = VariableManager::instance().getVarScoped(ProjectName,
         QString("tracking%1.EncoderSource").arg(tracking->ID), "encoder0").toString();
+    tracking->IsReverse = VariableManager::instance().getVarScoped(ProjectName,
+        QStringLiteral("tracking%1.ReverseEncoder").arg(tracking->ID), false).toBool();
 
     const QString realtimePrefix = QString("tracking%1.Realtime.").arg(tracking->ID);
     tracking->publishIntervalMs = qBound(0, VariableManager::instance()
@@ -4702,7 +4735,6 @@ void RobotWindow::AddTrackingThread()
 
     connect(ui->pbSaveTrackingManager, &QPushButton::clicked, this, &RobotWindow::SaveTrackingManager,
             Qt::UniqueConnection);
-    connect(ui->cbReverseEncoderValue, SIGNAL(clicked(bool)), tracking, SLOT(SetEncoderReverse(bool)));
 
     const QString trackingOwner = QString("tracking/%1").arg(tracking->ID);
     connect(tracking, &Tracking::SendGcodeRequest, m_deviceCommandBroker,
@@ -4720,6 +4752,8 @@ void RobotWindow::AddTrackingThread()
             TrackingManagerInstance, &TrackingManager::OnDetectionFrameRejected);
     connect(tracking, &Tracking::SnapshotPublished, this,
             [this](int id, const QVector<ObjectInfo>& objects) {
+        if (id == detectorTrackingTarget())
+            updateTrackedObjectsView(objects);
         if (m_detectorTracking && m_runningDetectorTrackingId == id) {
             auto* active = TrackingManagerInstance->Trackings.value(id);
             const QString health = active ? active->HealthStatus() : QString();
@@ -4727,14 +4761,12 @@ void RobotWindow::AddTrackingThread()
                 m_detectorTrackingHealth = health;
                 refreshDetectorControls();
             }
+            refreshCameraMotionReadout();
         }
         if (!ui || ui->cbSelectedTracking->currentIndex() != id)
             return;
         if (m_scene)
             m_scene->setTrackingObjects(objects, QStringLiteral("robot0"));
-
-        if (ui->cbAutoUpdateObjectsDisplay->currentIndex() == 1)
-            ObjectModel->setObjectInfoList(objects);
 
         const QString prefix = QString("Tracking.%1.").arg(id);
         const VariableManager& variables = VariableManager::instance();
@@ -4753,7 +4785,9 @@ void RobotWindow::AddTrackingThread()
                 .arg(lastFault.isEmpty() ? QString() : tr(" | last fault: %1").arg(lastFault)));
     }, Qt::QueuedConnection);
     connect(tracking, &Tracking::VirtualEncoderPositionUpdated,
-            this, &RobotWindow::OnEncoderPositionReceived, Qt::QueuedConnection);
+            this, [this, tracking](int, float position) {
+        OnEncoderPositionReceived(getIDfromName(tracking->GetEncoderName()), position);
+    }, Qt::QueuedConnection);
 
     connect(tracking, SIGNAL(TestPointUpdated(QVector3D)), this, SLOT(UpdateTestPoint(QVector3D)));
 
@@ -4762,6 +4796,13 @@ void RobotWindow::AddTrackingThread()
     tracking->DistanceThreshold = ui->leDistanceThreshold->text().toFloat();
     TrackingManagerInstance->Trackings.append(tracking);
     trackingThread->start();
+    const QString encoderType = trackingEncoderType(tracking->EncoderName);
+    const float encoderSpeed = VariableManager::instance().getVarScoped(
+        ProjectName, tracking->EncoderName + QStringLiteral(".Velocity")).toFloat();
+    QMetaObject::invokeMethod(tracking, [tracking, encoderType, encoderSpeed] {
+        tracking->SetVirtualEncoderVelocity(encoderSpeed);
+        tracking->SetEncoderSourceType(encoderType);
+    }, Qt::QueuedConnection);
     refreshDetectorTrackingTargets();
     if (m_scene)
         refreshSceneTracking();
@@ -4786,7 +4827,15 @@ void RobotWindow::LoadTrackingThread()
         return;
     Tracking* tracking = TrackingManagerInstance->Trackings.at(id);
     ui->leSelectedTrackingObjectList->setText(tracking->GetListName());
-    ui->cbTrackingEncoderSource->setCurrentText(tracking->GetEncoderName());
+    const QSignalBlocker encoderSignals(ui->cbTrackingEncoderSource);
+    const QString encoder = tracking->GetEncoderName();
+    const int sourceIndex = ui->cbTrackingEncoderSource->findData(encoder);
+    if (sourceIndex >= 0)
+        ui->cbTrackingEncoderSource->setCurrentIndex(sourceIndex);
+    else
+        ui->cbTrackingEncoderSource->setCurrentText(encoder);
+    ui->cbReverseEncoderValue->setChecked(VariableManager::instance().getVarScoped(
+        ProjectName, QStringLiteral("tracking%1.ReverseEncoder").arg(id), false).toBool());
     ui->leVectorName->setText(tracking->GetVectorName());
     if (m_scene) {
         refreshSceneTrackingSelector();
@@ -4847,13 +4896,24 @@ void RobotWindow::LoadGeneralSettings()
             {
                 if (device == "encoder")
                     applyEncoderRoute(name);
-                QString comName = VariableManager::instance().getVar(prefix + ".COM.Name", "NONE").toString();
-                QString state = VariableManager::instance().getVar(prefix + ".COM.State", false).toString();
+                const QString comName = VariableManager::instance()
+                    .getVar(prefix + ".COM.Name", "NONE").toString().trimmed();
+                if (comName.isEmpty() || comName == "NONE")
+                    continue;
+                m_inventoryPorts.insert(name, comName);
 
-                if (state == "open" && comName != "NONE")
-                {
-                    emit ChangeDeviceState(name, true, comName, savedSerialBaudrate(name));
+                const QString state = VariableManager::instance().getVar(prefix + ".COM.State", false).toString();
+                if (state != "open")
+                    continue;
+
+                if (comName.compare(QStringLiteral("auto"), Qt::CaseInsensitive) != 0
+                    && !Device::IsTcpAddress(comName) && !savedSerialPortExists(comName)) {
+                    SoftwareLog(tr("%1 is offline. Saved serial port %2 is unavailable. "
+                                   "Reconnect the device or select a port in Device.")
+                                    .arg(name, comName));
+                    continue;
                 }
+                emit ChangeDeviceState(name, true, comName, savedSerialBaudrate(name));
             }
         }
     }
@@ -4961,7 +5021,17 @@ void RobotWindow::applyEncoderRoute(const QString& encoder)
 {
     if (encoder.isEmpty())
         return;
-    const auto& variables = VariableManager::instance();
+    auto& variables = VariableManager::instance();
+    const QString calibration = encoder + QStringLiteral(".Calibration.");
+    const QString savedRoute = variables.getVarScoped(ProjectName, calibration + "Route").toString();
+    if (!savedRoute.isEmpty() && savedRoute != beltEncoderRoute(encoder) &&
+        variables.getVarScoped(ProjectName, calibration + "IsValid", false).toBool()) {
+        variables.updateVarScoped(ProjectName, calibration + "IsValid", false);
+        variables.scheduleSave();
+        if (TrackingManagerInstance)
+            QMetaObject::invokeMethod(TrackingManagerInstance, "ReloadEncoderCalibration",
+                                      Qt::QueuedConnection, Q_ARG(int, getIDfromName(encoder)));
+    }
     const int type = variables.getVarScoped(ProjectName, encoder + ".EncoderType", 0).toInt();
     const bool linked = variables.getVarScoped(ProjectName, encoder + ".ConveyorLinkToEncoder", 0).toInt() == Qt::Checked;
     QString source = (type == ui->cbEncoderType->findText("Sub Encoder") ||
@@ -4995,6 +5065,7 @@ void RobotWindow::LoadGcodeEditorSettings(QSettings *setting)
 
 void RobotWindow::LoadObjectDetectorSetting()
 {
+    const QScopedValueRollback<bool> restoring(m_restoringCameraMapping, true);
     QString prefix = ProjectName + "." + ui->cbSelectedDetecting->currentText() + ".";
     if (ParameterPanel)
         ParameterPanel->SetProfile(ui->cbSelectedDetecting->currentText());
@@ -5040,29 +5111,15 @@ void RobotWindow::LoadObjectDetectorSetting()
 
     ui->leImageWidth->setText(VariableManager::instance().getVar(prefix + "ResizeWidth", ui->leImageWidth->text()).toString());
     ui->leImageHeight->setText(VariableManager::instance().getVar(prefix + "ResizeHeight", ui->leImageHeight->text()).toString());
-    ui->tbAutoResizeImage->setChecked(VariableManager::instance().getVar(prefix + "ResizeEnabled", true).toBool());
+    const bool resizeEnabled =
+        VariableManager::instance().getVar(prefix + "ResizeEnabled", true).toBool();
+    {
+        const QSignalBlocker blocker(ui->tbAutoResizeImage);
+        ui->tbAutoResizeImage->setChecked(resizeEnabled);
+    }
+    m_imagePipelineController->configureAutoResize(resizeEnabled);
 
     emit GotResizePara(cv::Size(ui->leImageWidth->text().toInt(), ui->leImageHeight->text().toInt()));
-
-    bool IsCameraOpen = VariableManager::instance().getVar(prefix + "IsOpen", false).toBool();
-    int cameraID = VariableManager::instance().getVar(prefix + "CameraID", 0).toInt();
-
-//    if (IsCameraOpen == true)
-//    {
-//        if (imageSource == "Industrial Camera")
-//        {
-//            DeltaXPlugin* camera = industrialCameraPlugin;
-//            QTimer::singleShot(2000, [camera, cameraID]() {
-//                emit camera->RequestConnect(cameraID);
-//            });
-//        }
-//        else if (imageSource == "Webcam")
-//        {
-//            QMetaObject::invokeMethod(CameraInstance, "OpenCamera", Qt::QueuedConnection, Q_ARG(int, cameraID));
-//        }
-//    }
-
-
 
 //    Object& obj = ImageProcessingInstance->GetNode("GetObjectsNode")->GetInputObject();
 
@@ -5097,7 +5154,17 @@ void RobotWindow::LoadObjectDetectorSetting()
 //    ui->leObjectOverlay->setText(setting->value("TrackingError", ui->leObjectOverlay->text()).toString());
 
 
-    ui->cbDetectingAlgorithm->setCurrentText(VariableManager::instance().getVar(prefix + "DetectAlgorithm", ui->cbDetectingAlgorithm->currentText()).toString());
+    auto& variables = VariableManager::instance();
+    ui->leEdgeThreshold->setText(variables.getVar(prefix + "EdgeThreshold", 100).toString());
+    ui->leCenterThreshold->setText(variables.getVar(prefix + "CenterThreshold", 20).toString());
+    ui->leMinRadius->setText(variables.getVar(prefix + "MinRadius", 5).toString());
+    ui->leMaxRadius->setText(variables.getVar(prefix + "MaxRadius", 80).toString());
+    const QString algorithm = variables.getVar(prefix + "DetectAlgorithm",
+        ui->cbDetectingAlgorithm->currentText()).toString();
+    if (algorithm == QStringLiteral("Find Circles") && algorithm == ui->cbDetectingAlgorithm->currentText())
+        UpdateCircleParameters();
+    else
+        ui->cbDetectingAlgorithm->setCurrentText(algorithm);
 
     ui->lePythonUrl->setText(
         VariableManager::instance()
@@ -5325,6 +5392,10 @@ void RobotWindow::resizeEvent(QResizeEvent *event)
 
 bool RobotWindow::eventFilter(QObject* watched, QEvent* event)
 {
+    if (ui && watched == ui->tObjectDetecting && event->type() == QEvent::Resize)
+        updateDetectorWorkspaceLayout();
+    if (ui && watched == ui->fImageViewer && event->type() == QEvent::Resize)
+        updateDetectorImageTools();
     if (ui && watched == ui->splitter_2->handle(1)
         && event->type() == QEvent::MouseButtonDblClick) {
         m_preferredDeviceShare = -1.0;
@@ -6084,11 +6155,6 @@ void RobotWindow::setupPointToolWorkspace()
 
 void RobotWindow::setupProgressiveDisclosure()
 {
-    // Vision keeps acquisition and the image viewport primary. Detector,
-    // tracking and test data remain available without dominating the page.
-    makeCollapsibleGroup(ui->gbCameraObject, false);
-    makeCollapsibleGroup(ui->gbTracking, false);
-    makeCollapsibleGroup(ui->gbCameraVariable, false);
     makeCollapsibleGroup(ui->gbObjectManagement, false);
 
     setupPointToolWorkspace();
@@ -6683,23 +6749,29 @@ void RobotWindow::UpdateVarToView(QString fullKey, QVariant value)
 
 void RobotWindow::UpdateObjectsToView()
 {
-    for (int i = 0; i < TrackingManagerInstance->Trackings.count();i++)
-    {
-        if (ui->leDetectingObjectListName->text() ==
-            TrackingManagerInstance->Trackings.at(i)->GetListName())
-        {
-            QVector<ObjectInfo> snapshot;
-            Tracking* tracking = TrackingManagerInstance->Trackings.at(i);
-            if (tracking->thread() == QThread::currentThread()) {
-                snapshot = tracking->getTrackedObjectsCopy();
-            } else {
-                QMetaObject::invokeMethod(tracking, "getTrackedObjectsCopy",
-                                          Qt::BlockingQueuedConnection,
-                                          Q_RETURN_ARG(QVector<ObjectInfo>, snapshot));
-            }
-            ObjectModel->setObjectInfoList(snapshot);
-        }
+    const int target = detectorTrackingTarget();
+    if (target == m_objectsTrackingTarget)
+        return;
+    m_objectsTrackingTarget = target;
+    ObjectModel->setObjectInfoList({});
+    updateTrackedObjectsView(target >= 0
+        ? TrackingManagerInstance->Trackings.at(target)->getTrackedObjectsCopy()
+        : QVector<ObjectInfo>{});
+}
+
+void RobotWindow::updateTrackedObjectsView(const QVector<ObjectInfo>& objects)
+{
+    ObjectModel->setObjectInfoList(objects);
+    if (conveyorViz) {
+        auto* tracking = TrackingManagerInstance->Trackings.value(detectorTrackingTarget());
+        const auto bounds = tracking ? tracking->TrackingBounds() : QRectF();
+        conveyorViz->setConveyorDirection(tracking ? tracking->BeltDirection() : QVector3D{});
+        if (bounds.isValid())
+            conveyorViz->setConveyorBounds(bounds.left(), bounds.right(), bounds.top(), bounds.bottom());
+        conveyorViz->updateObjects(objects);
     }
+    ui->lblObjectCount->setText(tr("%n tracked", nullptr, objects.size()));
+    ui->pbClearDetectObjects->setEnabled(!objects.isEmpty() && !m_detectorTracking && cameraEditsAllowed());
 }
 
 void RobotWindow::Load3DComponents()
@@ -6727,25 +6799,32 @@ void RobotWindow::Load3DComponents()
     });
     connect(m_cellSupervisor, &CellSupervisor::ActiveOwnersChanged, this,
             [this](const QStringList& owners) {
-        m_trackingConveyor->setEnabled(owners.isEmpty());
+        refreshSceneTrackingSelector();
         if (owners.isEmpty())
             refreshSceneTracking();
     });
     m_trackingConveyor = new QComboBox(ui->fTrackingManager);
     m_trackingConveyor->setObjectName("trackingSceneConveyor");
-    m_trackingConveyor->setToolTip(tr("Use the applied Cell 3D conveyor +X direction for this tracking list."));
+    m_trackingConveyor->setToolTip(tr("Choose a measured direction, a Cell 3D conveyor, or a direction-vector variable."));
     auto* label = new QLabel(tr("Conveyor direction"), ui->fTrackingManager);
     label->setBuddy(m_trackingConveyor);
     const int row = ui->gridLayout_16->rowCount();
     ui->gridLayout_16->addWidget(label, row, 0);
     ui->gridLayout_16->addWidget(m_trackingConveyor, row, 1, 1, 2);
     connect(m_trackingConveyor, qOverload<int>(&QComboBox::activated), this, [this](int n) {
+        if (!cameraEditsAllowed() || m_detectorTracking)
+            return;
         auto& vars=VariableManager::instance();
         vars.updateVarScoped(ProjectName, QString("tracking%1.CellConveyor")
             .arg(ui->cbSelectedTracking->currentIndex()), m_trackingConveyor->itemData(n));
         vars.scheduleSave();
         refreshSceneTracking();
     });
+    auto* calibrate = new QPushButton(tr("Calibrate belt…"), ui->fTrackingManager);
+    calibrate->setObjectName(QStringLiteral("trackingCalibrateBelt"));
+    ui->gridLayout_16->addWidget(calibrate, row + 1, 1, 1, 2);
+    connect(calibrate, &QPushButton::clicked, this,
+            [this] { openBeltCalibration(ui->cbSelectedTracking->currentIndex()); });
     connect(m_imagePipelineController,&ImagePipelineController::detectorImageReady,
             m_scene,[this](const QPixmap& image) {
         if (!m_detectorFault.isEmpty()) {
@@ -6805,6 +6884,9 @@ void RobotWindow::refreshSceneTrackingSelector()
         QString("tracking%1.CellConveyor").arg(ui->cbSelectedTracking->currentIndex())).toString();
     m_trackingConveyor->clear();
     m_trackingConveyor->addItem(tr("Automatic"), QString());
+    const auto measuredKey = QStringLiteral("tracking%1.Belt.Direction").arg(ui->cbSelectedTracking->currentIndex());
+    if (VariableManager::instance().getVarScoped(ProjectName, measuredKey).isValid())
+        m_trackingConveyor->addItem(tr("Measured belt"), QStringLiteral("measured"));
     m_trackingConveyor->addItem(tr("Direction-vector variable"), QStringLiteral("manual"));
     for (const QString& id : std::as_const(m_inventoryIds)) {
         if (id.startsWith("conveyor"))
@@ -6813,12 +6895,17 @@ void RobotWindow::refreshSceneTrackingSelector()
     if (!selected.isEmpty() && m_trackingConveyor->findData(selected) < 0)
         m_trackingConveyor->addItem(tr("%1 (unavailable)").arg(selected), selected);
     m_trackingConveyor->setCurrentIndex(selected.isEmpty() ? 0 : m_trackingConveyor->findData(selected));
+    m_trackingConveyor->setEnabled(cameraEditsAllowed() && !m_detectorTracking);
+    ui->cbReverseEncoderValue->setEnabled(cameraEditsAllowed() && !m_detectorTracking &&
+                                         !usesCameraMotion(ui->cbSelectedTracking->currentIndex()) &&
+                                         selected != QStringLiteral("measured"));
 }
 
 void RobotWindow::refreshSceneTracking()
 {
-    if (!m_scene || !TrackingManagerInstance || !m_cellSupervisor->activeOwners().isEmpty())
+    if (!m_scene || !TrackingManagerInstance)
         return;
+    const bool editable = cameraEditsAllowed();
     auto& vars=VariableManager::instance();
     QStringList conveyors;
     for (const auto& id : std::as_const(m_inventoryIds))
@@ -6827,18 +6914,29 @@ void RobotWindow::refreshSceneTracking()
     for (Tracking* tracking : std::as_const(TrackingManagerInstance->Trackings)) {
         const QString prefix=QString("tracking%1.").arg(tracking->ID);
         const QString encoder=vars.getVarScoped(ProjectName,prefix+"EncoderSource","encoder0").toString();
+        if (encoder == Tracking::cameraMotionSource())
+            continue;
         const int type=vars.getVarScoped(ProjectName,encoder+".EncoderType",0).toInt();
         const bool linked=vars.getVarScoped(ProjectName,encoder+".ConveyorLinkToEncoder",0).toInt()==Qt::Checked;
         const QString route=(type==ui->cbEncoderType->findText("Sub Encoder") ||
                             (type==ui->cbEncoderType->findText("X Encoder") && linked))
             ? vars.getVarScoped(ProjectName,encoder+".ConveyorSource","conveyor0").toString() : QString();
-        const QString conveyor=CellCalibration::trackingConveyor(conveyors,
-            vars.getVarScoped(ProjectName,prefix+"CellConveyor").toString(),route);
+        const QString choice = vars.getVarScoped(ProjectName, prefix + "CellConveyor").toString();
+        const bool measured = choice == QStringLiteral("measured");
+        const QString conveyor = measured ? QString() : CellCalibration::trackingConveyor(conveyors, choice, route);
         QVector3D direction;
         if (m_scene->hasAppliedPose(conveyor))
             direction=CellCalibration::trackingDirection(m_scene->appliedTransform(conveyor),robot);
-        QMetaObject::invokeMethod(tracking,"SetSceneDirection",Qt::QueuedConnection,Q_ARG(QVector3D,direction));
+        bool reverse = false;
+        const QVector3D measuredDirection = measured ? measuredBeltDirection(tracking->ID, &reverse) : QVector3D{};
+        if (!editable && (!measured || !measuredDirection.isNull()))
+            continue;
+        QMetaObject::invokeMethod(tracking, [tracking, direction, measured, measuredDirection, reverse] {
+            tracking->SetSceneDirection(direction);
+            tracking->SetMeasuredBelt(measured, measuredDirection, reverse);
+        }, Qt::QueuedConnection);
     }
+    refreshDetectorControls();
 }
 
 QString RobotWindow::sceneVisionKey() const
@@ -8557,7 +8655,6 @@ void RobotWindow::ConnectEncoder()
 
 void RobotWindow::ReadEncoder()
 {
-    const int id = getIDfromName(ui->cbSelectedEncoder->currentText());
     if (ui->cbEncoderType->currentText() == "Sub Encoder" ||
         (ui->cbEncoderType->currentText() == "X Encoder" && ui->cbLinkToConveyorX->isChecked()))
     {
@@ -8570,8 +8667,13 @@ void RobotWindow::ReadEncoder()
     }
     if (ui->cbEncoderType->currentText() == "Virtual Encoder")
     {
-        if (auto* tracking = TrackingManagerInstance->Trackings.value(id))
-            QMetaObject::invokeMethod(tracking, "GetVirtualEncoderPosition", Qt::QueuedConnection);
+        const QString source = ui->cbSelectedEncoder->currentText();
+        for (auto* tracking : std::as_const(TrackingManagerInstance->Trackings)) {
+            if (tracking->GetEncoderName() == source) {
+                QMetaObject::invokeMethod(tracking, "GetVirtualEncoderPosition", Qt::QueuedConnection);
+                break;
+            }
+        }
     }
 }
 
@@ -8618,9 +8720,17 @@ void RobotWindow::SetEncoderAutoRead()
 
 void RobotWindow::ResetEncoderPosition()
 {
-    QString interval = ui->leEncoderInterval->text();
-    int selectedEncoderID = ui->cbSelectedEncoder->currentIndex();
-
+    if (!cameraEditsAllowed() || m_detectorTracking) {
+        statusBar()->showMessage(tr("Stop tracking and the active program before resetting the encoder."), 6000);
+        return;
+    }
+    const QString encoder = ui->cbSelectedEncoder->currentText();
+    m_encoderLastSampleEpochMs.remove(getIDfromName(encoder));
+    for (auto* tracking : std::as_const(TrackingManagerInstance->Trackings)) {
+        if (tracking->GetEncoderName() == encoder)
+            QMetaObject::invokeMethod(tracking, [tracking] { tracking->ResetEncoderReference(); },
+                                      Qt::QueuedConnection);
+    }
     if (ui->cbEncoderType->currentText() == "Sub Encoder" ||
         (ui->cbEncoderType->currentText() == "X Encoder" && ui->cbLinkToConveyorX->isChecked()))
     {
@@ -8634,11 +8744,9 @@ void RobotWindow::ResetEncoderPosition()
     }
     if (ui->cbEncoderType->currentText() == "Virtual Encoder")
     {
-        if (TrackingManagerInstance && selectedEncoderID >= 0 &&
-            selectedEncoderID < TrackingManagerInstance->Trackings.size()) {
-            QMetaObject::invokeMethod(
-                TrackingManagerInstance->Trackings.at(selectedEncoderID),
-                "ResetVirtualEncoder", Qt::QueuedConnection);
+        for (auto* tracking : std::as_const(TrackingManagerInstance->Trackings)) {
+            if (tracking->GetEncoderName() == encoder)
+                QMetaObject::invokeMethod(tracking, "ResetVirtualEncoder", Qt::QueuedConnection);
         }
     }
 }
@@ -8647,19 +8755,21 @@ void RobotWindow::SetEncoderVelocity()
 {
     QString prefix = ProjectName + "." + ui->cbSelectedEncoder->currentText() + ".";
     UpdateVariable(prefix + "Velocity", ui->leEncoderVelocity->text());
-    int selectedEncoderID = ui->cbSelectedEncoder->currentIndex();
-
-    if (TrackingManagerInstance && selectedEncoderID >= 0 &&
-        selectedEncoderID < TrackingManagerInstance->Trackings.size()) {
-        QMetaObject::invokeMethod(
-            TrackingManagerInstance->Trackings.at(selectedEncoderID),
-            "SetVirtualEncoderVelocity", Qt::QueuedConnection,
-            Q_ARG(float, ui->leEncoderVelocity->text().toFloat()));
+    const QString encoder = ui->cbSelectedEncoder->currentText();
+    for (auto* tracking : std::as_const(TrackingManagerInstance->Trackings)) {
+        if (tracking->GetEncoderName() == encoder) {
+            QMetaObject::invokeMethod(tracking, "SetVirtualEncoderVelocity", Qt::QueuedConnection,
+                                      Q_ARG(float, ui->leEncoderVelocity->text().toFloat()));
+        }
     }
 }
 
 void RobotWindow::CalibrateEncoder()
 {
+    if (!cameraEditsAllowed() || m_detectorTracking) {
+        statusBar()->showMessage(tr("Stop tracking and the active program before calibrating the encoder."), 6000);
+        return;
+    }
     if (ui->cbSelectedEncoder->currentText() == QStringLiteral("+")) {
         QMessageBox::warning(this, tr("Encoder calibration"), tr("Select an encoder first."));
         return;
@@ -8765,7 +8875,7 @@ void RobotWindow::CalibrateEncoder()
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     root->addWidget(buttons);
-    if (dialog.exec() != QDialog::Accepted)
+    if (dialog.exec() != QDialog::Accepted || !cameraEditsAllowed() || m_detectorTracking)
         return;
 
     const double rawDelta = rawEnd->value() - rawStart->value();
@@ -8789,11 +8899,14 @@ void RobotWindow::CalibrateEncoder()
     values.insert(prefix + QStringLiteral("RawDelta"), rawDelta);
     values.insert(prefix + QStringLiteral("MeasuredDistanceMm"), signedDistance);
     values.insert(prefix + QStringLiteral("EncoderType"), ui->cbEncoderType->currentText());
+    values.insert(prefix + QStringLiteral("Route"), beltEncoderRoute(ui->cbSelectedEncoder->currentText()));
     values.insert(prefix + QStringLiteral("UpdatedAt"),
                   QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
     VariableManager::instance().updateBatchScoped(ProjectName, values);
     QMetaObject::invokeMethod(TrackingManagerInstance, "ReloadEncoderCalibration",
                               Qt::QueuedConnection, Q_ARG(int, id));
+    VariableManager::instance().scheduleSave();
+    refreshSceneTracking();
     statusBar()->showMessage(
         tr("%1 calibrated: %2 mm/raw-unit").arg(ui->cbSelectedEncoder->currentText())
             .arg(scale, 0, 'g', 10), 7000);
@@ -8927,6 +9040,8 @@ void RobotWindow::StartContinuousCapture(bool isCheck)
             ui->leCaptureInterval->setText(QString::number(interval));
         }
         CameraTimer.start(interval);
+        showTrackedObjectList(false);
+        resumeDetectorView();
         SoftwareLog(QStringLiteral("Preview started (%1 ms)").arg(interval));
     } else {
         CameraTimer.stop();
@@ -9257,28 +9372,6 @@ void RobotWindow::GetObjectSizeFromImage(QRectF rect)
     emit GotOjectFilterInfo(obj);
 }
 
-void RobotWindow::GetMappingPointFromImage(QPointF point)
-{
-    QPointF realPoint;
-    if (!m_imagePipelineController || !m_imagePipelineController->mapImagePoint(point, realPoint)) {
-        SoftwareLog("Mapping matrix is not available for this detecting. Please calculate calibration matrix first.");
-        return;
-    }
-
-    //L�m tr�n realPoint d?n 2 ch? s? th?p ph�n
-    realPoint.setX(((float)((int)(realPoint.x() * 100))) / 100);
-    realPoint.setY(((float)((int)(realPoint.y() * 100))) / 100);    
-
-    UpdateVariable("#Test_Point.X", realPoint.x());
-    UpdateVariable("#Test_Point.Y", realPoint.y());
-
-    ui->gvImageViewer->SetMappingPointTitle(QString("X=%1,Y=%2").arg(realPoint.x()).arg(realPoint.y()));
-
-    QString text = QString("%1, %2, %3").arg(QString::number(realPoint.x())).arg(QString::number(realPoint.y())).arg(QString::number(0));
-    QClipboard *clipboard = QApplication::clipboard();
-    clipboard->setText(text);
-}
-
 void RobotWindow::GetNewImageSize()
 {
     QLineEdit *leSender = qobject_cast<QLineEdit*>(sender());
@@ -9311,8 +9404,10 @@ void RobotWindow::GetNewImageSize()
 
 void RobotWindow::UnselectToolButtons()
 {
+    const QSignalBlocker blockSize(ui->pbGetSizeTool);
     ui->pbGetSizeTool->setChecked(false);
     ui->pbMappingPointTool->setChecked(false);
+    clearReadXYPoint();
 }
 
 //void RobotWindow::UpdateObjectsToImageViewer(QList<Object> objects)
@@ -9400,7 +9495,8 @@ void RobotWindow::EditImage(bool isWarp, bool isCropTool)
 {
     QString prefix = ProjectName + "." + ui->cbSelectedDetecting->currentText() + ".";
 
-    VariableManager::instance().updateVar(prefix + "CropEnable", isCropTool);
+    if (!m_restoringCameraMapping)
+        VariableManager::instance().updateVar(prefix + "CropEnable", isCropTool);
 
     TaskNode* cropImageNode = ImageProcessingInstance->GetNode("CropImageNode");
     TaskNode* warpImageNode = ImageProcessingInstance->GetNode("WarpImageNode");
@@ -9459,7 +9555,8 @@ void RobotWindow::EditImage(bool isWarp, bool isCropTool)
         ui->gvImageViewer->TurnOnObjects(false);
     }
 
-    ui->pbCapture->clicked();
+    if (!m_restoringCameraMapping)
+        ui->pbCapture->click();
 }
 
 void RobotWindow::SendImageToExternalScript(cv::Mat input)
@@ -9935,19 +10032,9 @@ void RobotWindow::ChangeSelectedTracking(int id)
 
 void RobotWindow::ChangeSelectedTrackingEncoder(int id)
 {
-    Q_UNUSED(id)
-    const int trackingId = ui->cbSelectedTracking->currentIndex();
-    if (!TrackingManagerInstance || trackingId < 0 ||
-        trackingId >= TrackingManagerInstance->Trackings.count())
-        return;
-    Tracking* tracking = TrackingManagerInstance->Trackings.at(trackingId);
-    const QString encoderName = ui->cbTrackingEncoderSource->currentText();
-    QMetaObject::invokeMethod(tracking, "SetEncoderName", Qt::QueuedConnection,
-                              Q_ARG(QString, encoderName));
-    auto& vars=VariableManager::instance();
-    vars.updateVarScoped(ProjectName,QString("tracking%1.EncoderSource").arg(trackingId),encoderName);
-    vars.scheduleSave();
-    refreshSceneTracking();
+    const auto source = ui->cbTrackingEncoderSource->itemData(id);
+    setTrackingEncoder(ui->cbSelectedTracking->currentIndex(),
+                       source.isValid() ? source.toString() : ui->cbTrackingEncoderSource->itemText(id));
 }
 
 void RobotWindow::SaveTrackingManager()
@@ -9962,7 +10049,6 @@ void RobotWindow::SaveTrackingManager()
         .getVarScoped(ProjectName, ui->leVelocityVector->text()).value<QVector3D>();
     const QString vectorName = ui->leVectorName->text();
     const QString listName = ui->leSelectedTrackingObjectList->text().trimmed();
-    const QString encoderName = ui->cbTrackingEncoderSource->currentText();
     const int publishMs = ui->sbTrackingPublishInterval->value();
     const int visionStaleMs = ui->sbTrackingVisionStale->value();
     const int encoderStaleMs = ui->sbTrackingEncoderStale->value();
@@ -9971,14 +10057,13 @@ void RobotWindow::SaveTrackingManager()
     const int maxEncoderReads = ui->sbTrackingMaxEncoderReads->value();
 
     QMetaObject::invokeMethod(tracking,
-        [tracking, velocityVector, vectorName, listName, encoderName,
+        [tracking, velocityVector, vectorName, listName,
          publishMs, visionStaleMs, encoderStaleMs, frameTimeoutMs,
          maxFrames, maxEncoderReads]() {
-            tracking->VelocityVector = velocityVector;
+            tracking->SetLegacyDirection(velocityVector);
             tracking->SetVectorName(vectorName);
             if (!listName.isEmpty())
                 tracking->SetListName(listName);
-            tracking->SetEncoderName(encoderName);
             tracking->ConfigureRealtime(publishMs, visionStaleMs, encoderStaleMs,
                                         frameTimeoutMs, maxFrames, maxEncoderReads);
         }, Qt::QueuedConnection);
@@ -10716,43 +10801,6 @@ void RobotWindow::UpdateTermite(QString mess)
     ui->teDebug->moveCursor (QTextCursor::End);
     ui->teDebug->insertPlainText(mess);
     ui->teDebug->moveCursor(QTextCursor::End);
-}
-
-void RobotWindow::UpdateCameraConnectedState(bool isOpen, int requestId)
-{
-    if (!isCameraOpenPending || requestId != cameraOpenRequestId)
-        return;
-    isCameraOpenPending = false;
-    CameraOpenTimeoutTimer.stop();
-    isCameraLoaded = isOpen;
-    auto& vars=VariableManager::instance();
-    const auto id=std::exchange(m_pendingCameraDevice,QString());
-    if (isOpen && !id.isEmpty()) {
-        m_liveVisionCamera=id;
-        vars.updateVarScoped(ProjectName,id+".Connected",true,VariableManager::Persistence::Runtime);
-    } else if (!isOpen) {
-        statusBar()->showMessage(tr("Camera connection failed."),7000);
-    }
-    refreshDeviceInventory();
-    refreshDetectorCameraRouting();
-    if (isOpen && detectorInput()==id && !CameraTimer.isActive()) {
-        ui->pbStartAcquisition->setChecked(true);
-        StartContinuousCapture(true);
-    }
-    CloseLoadingPopup();
-}
-
-void RobotWindow::HandleCameraOpenTimeout()
-{
-    if (!isCameraOpenPending)
-        return;
-    isCameraOpenPending=false;
-    m_pendingCameraDevice.clear();
-    ++cameraOpenRequestId;
-    QMetaObject::invokeMethod(CameraInstance,"ReleaseLocalDevices",Qt::QueuedConnection);
-    refreshDeviceInventory();
-    statusBar()->showMessage(tr("Camera connection timed out."),7000);
-    CloseLoadingPopup();
 }
 
 void RobotWindow::interpolateCircle()
@@ -11530,10 +11578,6 @@ void RobotWindow::ProcessUIEvent()
         ui->vlImageViewer->addWidget(ui->fImageViewer);
     }
 
-    if (ui->cbAutoUpdateObjectsDisplay->currentIndex() == 1)
-    {
-        UpdateObjectsToView();
-    }
 }
 
 bool RobotWindow::isRobotParametersValid() const
@@ -11554,9 +11598,9 @@ void RobotWindow::updateCameraInfoDisplay()
     const int width = m_calibrationFrame.cols;
     const int height = m_calibrationFrame.rows;
     
-    float ratio = ui->gvImageViewer->GetRatio() * 100;
-    ui->lbMatSize->setText(QString("Original: %1x%2").arg(width).arg(height));
-    ui->lbDisplayRatio->setText(QString("Ratio: %1%").arg(ratio));
+    ui->lbMatSize->setText(width > 0 && height > 0
+        ? QStringLiteral("%1 × %2").arg(width).arg(height) : QString());
+    ui->lbDisplayRatio->setText(QStringLiteral("%1%").arg(qRound(ui->gvImageViewer->GetRatio() * 100)));
 }
 
 
@@ -11836,6 +11880,12 @@ void RobotWindow::initObjectTableContextMenu()
     // Connect context menu signal
     connect(ui->tvObjectTable, &QTableView::customContextMenuRequested, 
             this, &RobotWindow::showObjectTableContextMenu);
+    connect(ui->tvObjectTable->selectionModel(), &QItemSelectionModel::currentChanged,
+            this, [this](const QModelIndex& current) { contextMenuIndex = current; });
+    connect(ui->tvObjectTable, &QTableView::doubleClicked, this, [this](const QModelIndex& index) {
+        contextMenuIndex = index;
+        showObjectDetails();
+    });
     
     // Create context menu actions
     actionCopyCellValue = new QAction("Copy Cell Value", this);
@@ -11867,13 +11917,11 @@ void RobotWindow::initObjectTableContextMenu()
     connect(actionExportObjectData, &QAction::triggered, this, &RobotWindow::exportObjectData);
     
     // Add actions to table view for keyboard shortcuts
-    ui->tvObjectTable->addAction(actionCopyCellValue);
-    ui->tvObjectTable->addAction(actionCopyRowData);
-    ui->tvObjectTable->addAction(actionGoToObject);
-    ui->tvObjectTable->addAction(actionTogglePickedStatus);
-    ui->tvObjectTable->addAction(actionDeleteObject);
-    ui->tvObjectTable->addAction(actionShowObjectDetails);
-    ui->tvObjectTable->addAction(actionExportObjectData);
+    for (auto* action : {actionCopyCellValue, actionCopyRowData, actionGoToObject, actionTogglePickedStatus,
+                         actionDeleteObject, actionShowObjectDetails, actionExportObjectData}) {
+        action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+        ui->tvObjectTable->addAction(action);
+    }
 }
 
 void RobotWindow::showObjectTableContextMenu(const QPoint& pos)
@@ -11937,7 +11985,7 @@ void RobotWindow::copyRowData()
     QStringList rowData;
     
     // Get data from all columns in the row
-    for (int col = 0; col < ObjectModel->columnCount(); ++col)
+    for (int col = 0; col < ObjectInfoModel::LegacyColumnCount; ++col)
     {
         QModelIndex index = ObjectModel->index(row, col);
         QVariant data = ObjectModel->data(index);
@@ -12087,9 +12135,9 @@ void RobotWindow::exportObjectData()
     
     // Write headers
     QStringList headers;
-    for (int col = 0; col < ObjectModel->columnCount(); ++col)
+    for (int col = 0; col < ObjectInfoModel::LegacyColumnCount; ++col)
     {
-        headers << ObjectModel->headerData(col, Qt::Horizontal).toString();
+        headers << ObjectModel->headerData(col, Qt::Horizontal, ObjectInfoModel::ExportHeaderRole).toString();
     }
     stream << headers.join(",") << "\n";
     
@@ -12097,7 +12145,7 @@ void RobotWindow::exportObjectData()
     for (int row = 0; row < ObjectModel->rowCount(); ++row)
     {
         QStringList rowData;
-        for (int col = 0; col < ObjectModel->columnCount(); ++col)
+        for (int col = 0; col < ObjectInfoModel::LegacyColumnCount; ++col)
         {
             QModelIndex index = ObjectModel->index(row, col);
             QVariant data = ObjectModel->data(index);
@@ -12129,112 +12177,18 @@ void RobotWindow::Jogging(QChar axis, float increment)
 
 void RobotWindow::setupConveyorVisualization()
 {
-    // Create conveyor visualization widget
-    conveyorViz = new ConveyorVisualization(this);
-    
-    // Replace the placeholder widget in UI
-    QWidget* placeholder = ui->wConveyorCanvas;
-    if (placeholder && placeholder->parentWidget()) {
-        QLayout* layout = placeholder->parentWidget()->layout();
-        if (layout) {
-            // Remove placeholder and add our visualization
-            layout->removeWidget(placeholder);
-            layout->addWidget(conveyorViz);
-            placeholder->deleteLater();
-        }
-    }
+    auto* canvasLayout = new QVBoxLayout(ui->wConveyorCanvas);
+    canvasLayout->setContentsMargins(0, 0, 0, 0);
+    conveyorViz = new ConveyorVisualization(ui->wConveyorCanvas);
+    conveyorViz->setObjectName(QStringLiteral("detectorConveyorMap"));
+    canvasLayout->addWidget(conveyorViz);
     
     // Configure visualization bounds with (0,0) at center
     // X-axis: ±400mm (vertical in real world), Y-axis: ±800mm (horizontal conveyor)
     conveyorViz->setConveyorBounds(-400, 400, -800, 800);
     
-    // Set conveyor direction along Y-axis (horizontal movement)
-    conveyorViz->setConveyorDirection(QVector3D(0, 1, 0));  // Positive Y direction
-    
-    // Setup update timer to refresh visualization periodically
-    // Reduced frequency to minimize performance impact
-    QTimer* vizTimer = new QTimer(this);
-    connect(vizTimer, &QTimer::timeout, this, &RobotWindow::updateConveyorVisualization);
-    vizTimer->start(200); // Update every 200ms (5 FPS) - reduced from 100ms for better performance
-    
-    // Start conveyor animation AFTER everything is set up
-    conveyorViz->startAnimation();
     
     SoftwareLog("Conveyor visualization setup completed");
-}
-
-void RobotWindow::updateConveyorVisualization()
-{
-    // Enhanced null checks to prevent crashes
-    if (!conveyorViz) {
-        return;
-    }
-    
-    if (!TrackingManagerInstance) {
-        // Clear visualization if no tracking manager
-        conveyorViz->updateObjects(QVector<ObjectInfo>());
-        return;
-    }
-    
-    // Additional safety check for Trackings container
-    if (TrackingManagerInstance->Trackings.isEmpty()) {
-        // Clear visualization if no tracking instances
-        conveyorViz->updateObjects(QVector<ObjectInfo>());
-        return;
-    }
-    
-    // Get objects from all tracking instances with minimal copying
-    QVector<ObjectInfo> allObjects;
-    allObjects.reserve(100); // Pre-allocate to avoid reallocations
-    
-    // Safe iteration with bounds checking
-    int trackingCount = TrackingManagerInstance->Trackings.count();
-    for (int i = 0; i < trackingCount; i++) {
-        // Additional bounds check
-        if (i >= TrackingManagerInstance->Trackings.size()) {
-            break; // Safety exit if container changed during iteration
-        }
-        
-        Tracking* tracking = TrackingManagerInstance->Trackings.at(i);
-        if (tracking) {
-            try {
-                // Thread-safe copy of objects using public method
-                QVector<ObjectInfo> trackingObjects = tracking->getTrackedObjectsCopy();
-                
-                // Only process if there are objects to avoid unnecessary operations
-                if (!trackingObjects.isEmpty()) {
-                    allObjects.append(trackingObjects);
-                }
-            } catch (...) {
-                // Handle any exceptions during object copying
-                qDebug() << "Warning: Exception occurred while copying tracking objects from instance" << i;
-                continue;
-            }
-        }
-    }
-    
-    // Only update visualization if objects changed or every few cycles
-    static int updateCounter = 0;
-    static int lastObjectCount = -1;
-    
-    bool forceUpdate = (++updateCounter % 5 == 0); // Force update every 5 cycles (1 second)
-    bool objectsChanged = (allObjects.size() != lastObjectCount);
-    
-    if (forceUpdate || objectsChanged) {
-        try {
-            // Update visualization with all objects
-            if (conveyorViz) { // Double-check conveyorViz is still valid
-                conveyorViz->updateObjects(allObjects);
-            }
-            
-            // Update object count display
-            updateObjectCount();
-            
-            lastObjectCount = allObjects.size();
-        } catch (...) {
-            qDebug() << "Warning: Exception occurred during conveyor visualization update";
-        }
-    }
 }
 
 // ========== OBJECT MANAGEMENT IMPLEMENTATIONS ==========
@@ -12266,12 +12220,10 @@ void RobotWindow::AddObjectAtPosition()
     
     SoftwareLog(QString("Input values: x=%1, y=%2, w=%3, h=%4").arg(x).arg(y).arg(width).arg(height));
     
-    // Get current tracking instance - use first available if cbSelectedTracking is empty
-    int selectedEncoderID = ui->cbSelectedTracking->currentIndex();
-    
-    if (selectedEncoderID < 0 || selectedEncoderID >= TrackingManagerInstance->Trackings.count()) {
-        SoftwareLog(QString("Warning: Selected tracking ID %1 invalid, using first tracking instance (0)").arg(selectedEncoderID));
-        selectedEncoderID = 0;
+    const int selectedEncoderID = detectorTrackingTarget();
+    if (selectedEncoderID < 0) {
+        statusBar()->showMessage(tr("Select a tracking target in Track."), 4000);
+        return;
     }
     
     // Create object at specified position
@@ -12333,12 +12285,10 @@ void RobotWindow::AddRandomObject()
     ui->leAddObjectWidth->setText(QString::number(width, 'f', 1));
     ui->leAddObjectHeight->setText(QString::number(height, 'f', 1));
     
-    // Get current tracking instance - use first available if cbSelectedTracking is empty
-    int selectedEncoderID = ui->cbSelectedTracking->currentIndex();
-    
-    if (selectedEncoderID < 0 || selectedEncoderID >= TrackingManagerInstance->Trackings.count()) {
-        SoftwareLog(QString("Warning: Selected tracking ID %1 invalid, using first tracking instance (0)").arg(selectedEncoderID));
-        selectedEncoderID = 0;
+    const int selectedEncoderID = detectorTrackingTarget();
+    if (selectedEncoderID < 0) {
+        statusBar()->showMessage(tr("Select a tracking target in Track."), 4000);
+        return;
     }
     
     // Create and add object
@@ -12367,50 +12317,4 @@ void RobotWindow::ClearAllTrackedObjects()
     ui->leAddObjectY->clear();
     
     SoftwareLog("All tracked objects cleared");
-}
-
-void RobotWindow::updateObjectCount()
-{
-    if (!TrackingManagerInstance || TrackingManagerInstance->Trackings.isEmpty()) {
-        ui->lblObjectCount->setText("Objects: 0");
-        return;
-    }
-    
-    // Performance optimization: Cache object count to avoid frequent expensive operations
-    static int cachedObjectCount = -1;
-    static QElapsedTimer lastUpdateTime;
-    
-    // Only recalculate if enough time has passed (500ms minimum)
-    if (!lastUpdateTime.isValid() || lastUpdateTime.elapsed() > 500) {
-        int totalObjects = 0;
-        
-        // Count total objects across all tracking instances with safety checks
-        int trackingCount = TrackingManagerInstance->Trackings.count();
-        for (int i = 0; i < trackingCount; i++) {
-            // Additional bounds check
-            if (i >= TrackingManagerInstance->Trackings.size()) {
-                break; // Safety exit if container changed during iteration
-            }
-            
-            Tracking* tracking = TrackingManagerInstance->Trackings.at(i);
-            if (tracking) {
-                try {
-                    // Use more efficient method if available, or cache the result
-                    QVector<ObjectInfo> objects = tracking->getTrackedObjectsCopy();
-                    totalObjects += objects.size();
-                } catch (...) {
-                    qDebug() << "Warning: Exception occurred while counting objects from tracking instance" << i;
-                    continue;
-                }
-            }
-        }
-        
-        // Only update UI if count actually changed
-        if (totalObjects != cachedObjectCount) {
-            ui->lblObjectCount->setText(QString("Objects: %1").arg(totalObjects));
-            cachedObjectCount = totalObjects;
-        }
-        
-        lastUpdateTime.restart();
-    }
 }

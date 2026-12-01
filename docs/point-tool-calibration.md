@@ -48,8 +48,10 @@ pixel position. **Verify point** reads the draft robot coordinates at a third
 mark that was not used to solve the transform. Two points cannot resolve
 handedness; toggle **Flip image Y** if the third point lands on the mirrored
 side. Compare against the measured robot position before clicking **Apply**.
-Apply saves the mapping for the selected detector and source. **Read XY** in
-Object Detector checks points against the applied mapping.
+Apply saves the mapping for the selected detector and source. With a frame
+displayed in **Object Detector**, turn on **Read XY** next to **Calibrate XY**.
+Hover over the image to read robot X and Y in the top-right corner. Click to
+pin the coordinates and copy them as `X, Y, 0`. Right-click to unpin.
 
 For **4-Point Planar Homography**, use the image in that section. **Capture
 image** takes and freezes a preview frame from the current detector input; it
@@ -94,6 +96,43 @@ Define an acceptance limit for the cell before commissioning. The limit must
 include object-detection uncertainty, camera calibration error, robot repeatability,
 tool-center error, conveyor tracking latency, and the mechanical pick tolerance.
 Do not activate automatic picking when validation exceeds that limit.
+
+### 5. Measure the conveyor direction and encoder scale
+
+Open **Object Detector → Settings → Track**. Choose the tracking list under
+**Send to**, select its **Encoder**, and open **Calibrate belt**.
+
+1. Put a mark on the belt or secure a reference part so it cannot slide or
+   rotate. Stop the belt at A. Enter the mark’s XYZ coordinates in millimetres
+   in the Robot 1 tracking frame. On a level belt, **Camera** captures a fresh
+   image so you can click the mark and fill X and Y using the active camera
+   mapping. Use a planar homography for a camera mounted at an angle. Enter XYZ
+   directly if the belt’s travel has a Z component.
+2. Move downstream, stop at B, and measure the same mark again. Measure over
+   at least 100 mm where practical. A → B defines positive belt travel.
+3. Enable **Calibrate encoder scale** if the device reports raw units or its
+   scale is unknown. Click **Read** at each stop, or enter the recorded raw
+   values. The software divides the measured distance by the absolute change
+   in the encoder reading and infers the polarity. To keep the current scale,
+   leave this option clear and select **Raw reading decreases downstream** if
+   needed. Without a scale profile, readings are treated as millimetres.
+4. For an independent check, stop at a third position and enter its coordinates
+   and encoder reading in **Check**. Compare the reported error with the
+   cell’s tolerance. Take another reading if the belt slips against the encoder
+   roller or the reference moves on the belt.
+5. Click **Save & apply**, then **Start tracking**. **Objects → Tracked**
+   and G-Script use the same positions. The conveyor map shows the belt
+   direction and the current tracking bounds.
+
+Tracking adds `unit(B − A) × signed encoder travel in mm` to the robot
+coordinates. It uses each detection’s encoder reference to account for belt
+motion during image processing, then applies subsequent encoder changes to
+the existing object ID. Reversing the belt reverses the position update.
+The encoder scale is shared by all lists using that encoder. The measured
+direction is saved per tracking list. Applying a different direction, changing
+the encoder calibration, or resetting the encoder reacquires the affected
+objects. Changing the selected encoder or its routed channel requires checking
+the measured belt calibration again.
 
 ## Supporting tools
 

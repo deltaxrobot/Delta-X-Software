@@ -31,6 +31,7 @@ public:
     ~Device();
 
     void SetSerialPortName(QString name);
+    static bool IsTcpAddress(const QString& address);
     QString GetSerialPortName();
     int GetSerialPortBaudrate();
     bool IsOpen();

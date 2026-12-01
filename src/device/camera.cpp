@@ -3,6 +3,16 @@
 #include <VariableManager.h>
 #include "UsbCameraDiscovery.h"
 #include <algorithm>
+#include <limits>
+#include <utility>
+#if defined(Q_OS_MACOS) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+#include <QCamera>
+#include <QMediaCaptureSession>
+#include <QMediaDevices>
+#include <QVideoFrame>
+#include <QVideoSink>
+#include <optional>
+#endif
 
 namespace {
 bool tryOpenBackend(cv::VideoCapture* capture, int id, int backend,
@@ -31,11 +41,8 @@ bool tryOpenCameraIndex(cv::VideoCapture *capture, int id)
     capture->release();
 
 #ifdef Q_OS_MACOS
-    if (tryOpenBackend(capture, id, cv::CAP_AVFOUNDATION, "AVFoundation"))
-        return true;
-#endif
-
-#ifdef Q_OS_WIN
+    return tryOpenBackend(capture, id, cv::CAP_AVFOUNDATION, "AVFoundation");
+#elif defined(Q_OS_WIN)
     // UVC cameras use the same path whether connected through USB 2 or USB 3.
     // MSMF is preferred for modern high-resolution devices; DirectShow is a
     // valuable fallback for older drivers and cameras exposing MJPEG modes.
@@ -47,40 +54,9 @@ bool tryOpenCameraIndex(cv::VideoCapture *capture, int id)
     capture->release();
 #endif
 
+#ifndef Q_OS_MACOS
     return tryOpenBackend(capture, id, cv::CAP_ANY, "OpenCV auto");
-}
-
-bool openPreferredCameraBackend(cv::VideoCapture *capture, int requestedId, int *openedId)
-{
-    if (!capture)
-        return false;
-
-    std::vector<int> candidateIds;
-    candidateIds.push_back(requestedId);
-
-#ifdef Q_OS_MACOS
-    for (int fallbackId = 0; fallbackId < 8; ++fallbackId) {
-        if (fallbackId != requestedId)
-            candidateIds.push_back(fallbackId);
-    }
 #endif
-
-    for (const int candidateId : candidateIds) {
-        qDebug() << "Trying camera id" << candidateId;
-        if (tryOpenCameraIndex(capture, candidateId)) {
-            if (openedId)
-                *openedId = candidateId;
-
-            if (candidateId != requestedId) {
-                qDebug() << "Requested camera id" << requestedId
-                         << "failed, fallback camera id" << candidateId
-                         << "opened successfully";
-            }
-            return true;
-        }
-    }
-
-    return false;
 }
 
 bool applyResolution(cv::VideoCapture *capture, int width, int height)
@@ -119,6 +95,175 @@ bool applyResolution(cv::VideoCapture *capture, int width, int height)
 }
 }
 
+#if defined(Q_OS_MACOS) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+struct Camera::MacUsbCamera : QObject
+{
+    struct CaptureRequest {
+        quint64 id;
+        int trackingId;
+        quint64 generation;
+    };
+
+    MacUsbCamera(const QCameraDevice& device, int requestId, Camera* parent)
+        : QObject(parent), identity(device.id()), camera(device), opening(requestId)
+    {
+        deadline.setSingleShot(true);
+        session.setCamera(&camera);
+        session.setVideoSink(&sink);
+    }
+
+    void setResolution(int width, int height)
+    {
+        const auto formats = camera.cameraDevice().videoFormats();
+        if (width <= 0 || height <= 0 || formats.isEmpty()) {
+            camera.setCameraFormat(QCameraFormat{});
+            return;
+        }
+        const auto distance = [width, height](const QCameraFormat& format) {
+            return qAbs(format.resolution().width() - width)
+                 + qAbs(format.resolution().height() - height);
+        };
+        const auto preferred = std::min_element(
+            formats.cbegin(), formats.cend(), [&](const QCameraFormat& a, const QCameraFormat& b) {
+                return distance(a) < distance(b);
+            });
+        camera.setCameraFormat(*preferred);
+    }
+
+    qint64 captureTime(qint64 frameTimeUs, qint64 receivedNs)
+    {
+        // Preserve camera frame spacing independently of conversion and
+        // delivery jitter. Backends without usable timestamps use arrival time.
+        if (clockOriginUs >= 0 && frameTimeUs > lastFrameTimeUs) {
+            const qint64 offsetUs = frameTimeUs - clockOriginUs;
+            if (offsetUs <= std::numeric_limits<qint64>::max() / 2000) {
+                const qint64 projected = clockOriginNs + offsetUs * 1000;
+                if (projected > lastCaptureNs && qAbs(projected - receivedNs) <= 250000000) {
+                    lastFrameTimeUs = frameTimeUs;
+                    lastCaptureNs = projected;
+                    return projected;
+                }
+            }
+        }
+        clockOriginUs = lastFrameTimeUs = frameTimeUs;
+        clockOriginNs = lastCaptureNs = qMax(receivedNs, lastCaptureNs + 1);
+        return lastCaptureNs;
+    }
+
+    const QByteArray identity;
+    QMediaDevices devices;
+    QCamera camera;
+    QVideoSink sink;
+    QMediaCaptureSession session;
+    QTimer deadline;
+    std::optional<int> opening;
+    std::optional<CaptureRequest> pending;
+    qint64 clockOriginUs = -1;
+    qint64 clockOriginNs = 0;
+    qint64 lastFrameTimeUs = -1;
+    qint64 lastCaptureNs = 0;
+};
+
+void Camera::openMacUsbCamera(const QString& nativeId, int width, int height, int requestId)
+{
+    closeMacUsbCamera();
+    const auto cameras = QMediaDevices::videoInputs();
+    const auto identity = nativeId.toUtf8();
+    const auto device = std::find_if(cameras.cbegin(), cameras.cend(),
+                                    [&identity](const QCameraDevice& item) {
+        return !identity.isEmpty() && item.id() == identity;
+    });
+    if (device == cameras.cend()) {
+        qWarning() << "Selected macOS webcam not found:" << nativeId;
+        emit connectedResult(false, requestId);
+        return;
+    }
+
+    auto* capture = new MacUsbCamera(*device, requestId, this);
+    m_macUsb = capture;
+    connect(&capture->sink, &QVideoSink::videoFrameChanged, capture,
+            [this, capture](const QVideoFrame& frame) {
+        if (m_macUsb != capture || !frame.isValid() || (!capture->opening && !capture->pending))
+            return;
+        if (capture->camera.cameraDevice().id() != capture->identity) {
+            failMacUsbCamera(tr("The selected camera is unavailable."));
+            return;
+        }
+        const auto captureNs = capture->captureTime(frame.startTime(), monotonicClock.nsecsElapsed());
+        const QImage image = frame.toImage().convertToFormat(QImage::Format_BGR888);
+        if (image.isNull())
+            return;
+        capture->deadline.stop();
+        Width = image.width();
+        Height = image.height();
+        if (const auto openRequest = std::exchange(capture->opening, std::nullopt)) {
+            if (!inputEpoch)
+                Source = QStringLiteral("Webcam");
+            qInfo() << "Opened macOS webcam" << capture->camera.cameraDevice().description()
+                    << capture->identity << QSize(Width, Height);
+            emit connectedResult(true, *openRequest);
+            return;
+        }
+        const auto request = std::exchange(capture->pending, std::nullopt);
+        const cv::Mat bgr(Height, Width, CV_8UC3, const_cast<uchar*>(image.constBits()),
+                          image.bytesPerLine());
+        publishFrame(bgr, request->id, request->trackingId, request->generation, captureNs);
+    });
+    connect(&capture->camera, &QCamera::errorOccurred, capture,
+            [this, capture](QCamera::Error, const QString& reason) {
+        if (m_macUsb == capture)
+            failMacUsbCamera(reason);
+    });
+    connect(&capture->devices, &QMediaDevices::videoInputsChanged, capture, [this, capture] {
+        if (m_macUsb != capture)
+            return;
+        const auto inputs = QMediaDevices::videoInputs();
+        if (std::none_of(inputs.cbegin(), inputs.cend(), [capture](const QCameraDevice& item) {
+            return item.id() == capture->identity;
+        }))
+            failMacUsbCamera(tr("The selected camera was disconnected."));
+    });
+    connect(&capture->deadline, &QTimer::timeout, capture, [this, capture] {
+        if (m_macUsb != capture)
+            return;
+        if (capture->opening) {
+            failMacUsbCamera(tr("The selected camera did not send a frame."));
+        } else if (const auto request = std::exchange(capture->pending, std::nullopt)) {
+            failCapture(request->id, request->trackingId, tr("Timed out waiting for a webcam frame."));
+        }
+    });
+    capture->setResolution(width, height);
+    if (m_macUsb != capture)
+        return;
+    capture->deadline.start(5000);
+    capture->camera.start();
+}
+
+void Camera::closeMacUsbCamera()
+{
+    if (auto* capture = std::exchange(m_macUsb, nullptr)) {
+        capture->deadline.stop();
+        capture->camera.stop();
+        capture->deleteLater();
+    }
+}
+
+void Camera::failMacUsbCamera(const QString& reason)
+{
+    const auto opening = m_macUsb->opening;
+    const auto pending = m_macUsb->pending;
+    closeMacUsbCamera();
+    if (opening) {
+        qWarning() << "Unable to open the selected macOS webcam:" << reason;
+        emit connectedResult(false, *opening);
+    } else {
+        if (pending)
+            failCapture(pending->id, pending->trackingId, reason);
+        emit StopCameraRequest();
+    }
+}
+#endif
+
 Camera::Camera(QObject *parent) : QObject(parent)
 {
     phoneServer = new PhoneCameraServer(this);
@@ -152,6 +297,9 @@ Camera::Camera(QObject *parent) : QObject(parent)
 
 Camera::~Camera()
 {
+#if defined(Q_OS_MACOS) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    closeMacUsbCamera();
+#endif
     if (WebcamInstance) {
         WebcamInstance->release();
         delete WebcamInstance;
@@ -161,16 +309,14 @@ Camera::~Camera()
 
 void Camera::OpenCamera(int id, int requestId)
 {
-    int openedId = id;
-    if (inputEpoch ? tryOpenCameraIndex(WebcamInstance,id) :
-                     openPreferredCameraBackend(WebcamInstance,id,&openedId))
+    if (tryOpenCameraIndex(WebcamInstance, id))
     {
-        RunningCamera = openedId;
+        RunningCamera = id;
 
         configureOpenedCameraResolution();
 
         qDebug() << "Camera opened with resolution:" << Width << "x" << Height;
-        qDebug() << "Using camera id:" << openedId;
+        qDebug() << "Using camera id:" << id;
         try {
             qDebug() << "OpenCV backend:"
                      << QString::fromStdString(WebcamInstance->getBackendName());
@@ -190,17 +336,15 @@ void Camera::OpenCamera(int id, int requestId)
 
 void Camera::OpenCameraWithResolution(int id, int width, int height, int requestId)
 {
-    int openedId = id;
-    if (inputEpoch ? tryOpenCameraIndex(WebcamInstance,id) :
-                     openPreferredCameraBackend(WebcamInstance,id,&openedId))
+    if (tryOpenCameraIndex(WebcamInstance, id))
     {
-        RunningCamera = openedId;
+        RunningCamera = id;
         Width = width;
         Height = height;
         configureOpenedCameraResolution();
 
         qDebug() << "Camera opened with custom resolution:" << Width << "x" << Height;
-        qDebug() << "Using camera id:" << openedId;
+        qDebug() << "Using camera id:" << id;
         try {
             qDebug() << "OpenCV backend:"
                      << QString::fromStdString(WebcamInstance->getBackendName());
@@ -221,6 +365,13 @@ void Camera::OpenCameraWithResolution(int id, int width, int height, int request
 void Camera::OpenVerifiedUsbCamera(int id, int backend, QString nativeId, int width, int height,
                                    int requestId)
 {
+#if defined(Q_OS_MACOS) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    Q_UNUSED(id)
+    Q_UNUSED(backend)
+    WebcamInstance->release();
+    RunningCamera = -1;
+    openMacUsbCamera(nativeId, width, height, requestId);
+#else
     auto open = [&](int index, int api, bool configure) {
         WebcamInstance->release();
         if (!tryOpenBackend(WebcamInstance, index, api, "selected backend"))
@@ -282,6 +433,7 @@ void Camera::OpenVerifiedUsbCamera(int id, int backend, QString nativeId, int wi
     success = tryMode(id, backend);
 #endif
     emit connectedResult(success, requestId);
+#endif
 }
 
 void Camera::GetImageFromExternal(cv::Mat mat)
@@ -377,6 +529,20 @@ void Camera::capture(quint64 requestId, int trackingId)
         }
         return;
     }
+#if defined(Q_OS_MACOS) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    if (Source == "Webcam" && m_macUsb) {
+        const auto& pending = m_macUsb->pending;
+        if (m_macUsb->opening || (pending && (pending->id || !requestId))) {
+            if (requestId)
+                failCapture(requestId, trackingId, tr("The webcam is busy."));
+        } else {
+            m_macUsb->pending = MacUsbCamera::CaptureRequest{
+                requestId, trackingId, activePeriodicGeneration};
+            m_macUsb->deadline.start(2500);
+        }
+        return;
+    }
+#endif
     if (Source == "Webcam" || Source == "Video")
     {
         auto* capture = Source == "Video" ? &videoFile : WebcamInstance;
@@ -467,6 +633,15 @@ void Camera::SetSource(QString source)
 
 void Camera::SetDetectorInput(QString source, quint64 epoch)
 {
+#if defined(Q_OS_MACOS) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    if (m_macUsb && (epoch != inputEpoch || source != Source)) {
+        if (const auto request = std::exchange(m_macUsb->pending, std::nullopt)) {
+            m_macUsb->deadline.stop();
+            if (request->id)
+                failCapture(request->id, request->trackingId, tr("Camera input changed"));
+        }
+    }
+#endif
     Source = std::move(source);
     inputEpoch = epoch;
     CaptureImage.release();
@@ -475,6 +650,9 @@ void Camera::SetDetectorInput(QString source, quint64 epoch)
 void Camera::ReleaseLocalDevices()
 {
     phoneServer->stop();
+#if defined(Q_OS_MACOS) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    closeMacUsbCamera();
+#endif
     if (WebcamInstance && WebcamInstance->isOpened())
         WebcamInstance->release();
     RunningCamera = -1;
@@ -482,6 +660,12 @@ void Camera::ReleaseLocalDevices()
 
 void Camera::ApplyUsbResolution(int width, int height)
 {
+#if defined(Q_OS_MACOS) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    if (m_macUsb) {
+        m_macUsb->setResolution(width, height);
+        return;
+    }
+#endif
     if (!WebcamInstance || !WebcamInstance->isOpened())
         return;
     Width = width;
@@ -518,7 +702,8 @@ bool Camera::OpenVideoFile(QString path, int requestedWidth, int requestedHeight
     return true;
 }
 
-void Camera::publishFrame(const cv::Mat& image, quint64 requestId, int trackingId, quint64 periodic)
+void Camera::publishFrame(const cv::Mat& image, quint64 requestId, int trackingId,
+                          quint64 periodic, qint64 captureNs)
 {
     const auto generation = periodic ? periodic : activePeriodicGeneration;
     if (generation && generation != m_periodicGeneration.load())
@@ -532,7 +717,7 @@ void Camera::publishFrame(const cv::Mat& image, quint64 requestId, int trackingI
     frame.frameId = nextFrameId++;
     frame.requestId = requestId;
     frame.trackingId = trackingId;
-    frame.capturedAtMonotonicNs = monotonicClock.nsecsElapsed();
+    frame.capturedAtMonotonicNs = captureNs > 0 ? captureNs : monotonicClock.nsecsElapsed();
     frame.source = Source;
     frame.inputEpoch = inputEpoch;
     frame.periodicGeneration = generation;

@@ -166,6 +166,27 @@ void CameraSelectionDialog::loadAvailableCameras()
 #else
     m_availableCameras = QCameraInfo::availableCameras();
 #endif
+    int found = 0;
+    QString emptyStatus;
+#if defined(Q_OS_MACOS) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    for (int i = 0; i < m_availableCameras.size(); ++i) {
+        const auto& device = m_availableCameras.at(i);
+        const auto identity = QString::fromUtf8(device.id());
+        if (identity.isEmpty() || (!m_savedIdentity.isEmpty() &&
+            !UsbCameraDiscovery::matchesSaved(m_savedIdentity, i, identity)))
+            continue;
+        addCameraItem(i, device.description(), tr("macOS camera"), {}, {}, identity,
+                      device.isDefault());
+        ++found;
+    }
+    if (m_savedIdentity.startsWith(QStringLiteral("webcam-index:")))
+        emptyStatus = tr("This camera was saved by number. Add it again by name in Devices.");
+    else if (m_savedIdentity.isEmpty())
+        emptyStatus = tr("No cameras detected");
+    else
+        emptyStatus = tr("Saved camera not found. Reconnect it and refresh.");
+    const auto availableStatus = tr("%n camera(s) found", nullptr, found);
+#else
     using UsbCameraDiscovery::Endpoint;
     struct Candidate { Endpoint device; int api; };
     QList<Candidate> candidates;
@@ -183,7 +204,6 @@ void CameraSelectionDialog::loadAvailableCameras()
 #endif
     }
 #endif
-    int verified=0;
     QSet<QString> opened;
     QList<Endpoint> unavailable;
     for (const auto& candidate : candidates) {
@@ -226,7 +246,7 @@ void CameraSelectionDialog::loadAvailableCameras()
         }
         addCameraItem(device.index,name,cameraTransport(name,device.nativeId),backend,sizeText,
                       device.nativeId,false,true,candidate.api);
-        ++verified;
+        ++found;
         QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
     }
     for (const auto& device : unavailable) {
@@ -237,18 +257,21 @@ void CameraSelectionDialog::loadAvailableCameras()
                       {},{},device.nativeId,false,false);
     }
 
-    if (!verified) {
-        const QString status=m_savedIdentity.isEmpty()
-            ? (unavailable.isEmpty() ? tr("No compatible USB/UVC camera was found")
-                                     : tr("No camera could be opened. Close other apps using the camera and refresh."))
-            : (unavailable.isEmpty() ? tr("This saved camera was not found. Check the USB port and refresh.")
-                                     : tr("The saved camera is present but could not be opened. Close other apps using it and refresh."));
-        m_statusLabel->setText(status);
+    emptyStatus = m_savedIdentity.isEmpty()
+        ? (unavailable.isEmpty() ? tr("No compatible USB/UVC camera was found")
+                                 : tr("No camera could be opened. Close other apps using the camera and refresh."))
+        : (unavailable.isEmpty() ? tr("This saved camera was not found. Check the USB port and refresh.")
+                                 : tr("The saved camera is present but could not be opened. Close other apps using it and refresh."));
+    const auto availableStatus = tr("%1 verified camera(s) available").arg(found);
+#endif
+
+    if (!found) {
+        m_statusLabel->setText(emptyStatus);
         UiTheme::setStatusRole(m_statusLabel,QStringLiteral("error"));
     } else {
         m_cameraList->setCurrentRow(0);
         m_selectedCameraID=m_cameraList->item(0)->data(CameraIdRole).toInt();
-        m_statusLabel->setText(tr("%1 verified camera(s) available").arg(verified));
+        m_statusLabel->setText(availableStatus);
         UiTheme::setStatusRole(m_statusLabel,QStringLiteral("success"));
         m_okButton->setEnabled(true);
     }
@@ -278,7 +301,7 @@ void CameraSelectionDialog::addCameraItem(int cameraId, const QString& name,
     item->setData(CameraDeviceIdRole, deviceId);
     item->setData(CameraBackendApiRole,backendApi);
     item->setSizeHint(QSize(0, 62));
-    item->setToolTip(tr("%1\nType: %2\nOpenCV camera ID: %3\nBackend: %4\nMode: %5\nDevice ID: %6")
+    item->setToolTip(tr("%1\nType: %2\nList index: %3\nBackend: %4\nMode: %5\nDevice ID: %6")
         .arg(name).arg(transport).arg(cameraIdText)
         .arg(backend.isEmpty() ? tr("Not reported") : backend)
         .arg(mode.isEmpty() ? tr("Not reported") : mode)

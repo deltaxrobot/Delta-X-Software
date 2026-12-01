@@ -10,6 +10,7 @@
 #include <UnityTool.h>
 #include <VariableManager.h>
 #include <PointTool.h>
+#include <optional>
 
 class CustomScene : public QGraphicsScene
 {
@@ -716,7 +717,7 @@ public:
     void TurnOnTool(bool value);
     void TurnOnObjects(bool value);
     void SetPointTitles(QString p1Text, QString p2Text);
-    void SetMappingPointTitle(QString text);
+    void setMappingMarker(std::optional<QPointF> pixel);
     QPointF GetPoint1();
     QPointF GetPoint2();
     QSize GetImageSize();
@@ -758,6 +759,8 @@ public slots:
     void SelectNoTool();
 
     void SetImage(QPixmap pixmap);
+    void FitImage();
+    void HighlightObject(const QPolygonF& outline);
 
     void SetQuadrangle(QPolygonF poly);
 
@@ -770,18 +773,25 @@ signals:
 
     void changedPoints(QPointF p1, QPointF p2);
     void changedMappingPoint(QPointF p);
+    void mappingPointUnpinned();
+    void mappingPointerMoved(QPointF pixel, bool onImage);
     void changedQuadrangle(QPolygonF poly);
     void changedArea(QRectF rect);
     void changedRect(QRectF rect);
     void changedLine(QLineF line);
     void selectedNoTool();
+    void imageAvailabilityChanged(bool available);
+    void zoomChanged();
 
 protected:
+    void resizeEvent(QResizeEvent* event) override;
     void wheelEvent(QWheelEvent *) override;
     void drawForeground(QPainter* painter, const QRectF& exposed) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    bool viewportEvent(QEvent* event) override;
 
     void changeToolIconInArea(QIcon icon);
     QPoint getMousePositionOnImage(QMouseEvent *event);
@@ -792,13 +802,12 @@ protected:
     void processRectPressEvent(QPoint mousePos);
     void processPointPressEvent(QPoint mousePos);
     void processLinePressEvent(QPointF mousePos);
-    void processMappingPressEvent(QPoint mousePos);
+    std::optional<QPointF> mappingPixel(QPoint viewportPosition) const;
 
     void drawQuadrangle();
     void drawArea();
     void drawLine();
     void drawPoint();
-    void drawMappingPoint();
     void drawStrokeLine(QLineF line);
     void drawStrokeRect(QRect rect);
     void drawStrokeText(QString text, QPoint pos);
@@ -807,6 +816,7 @@ protected:
 
     bool isInRange(QPolygonF poly);
     void updateScale(float scale);
+    bool m_fitImage = true;
 
     QPixmap lastCursorIcon;
 
@@ -814,7 +824,7 @@ protected:
     CameraRectItem cRect;
     CameraPointItem cPoint;
     CameraPointItem cPoint2;
-    CameraPointItem cMappingPoint;
+    std::optional<QPointF> m_mappingMarker;
     CameraQuadangleItem cQuadangle;
     CameraAreaItem cArea;
 
@@ -823,6 +833,7 @@ protected:
 
     QList<QGraphicsRectItem*> rectItems;
     QList<QGraphicsPolygonItem*> polygonItems;
+    QGraphicsPolygonItem* m_highlightedObject = nullptr;
     QList<QGraphicsTextItem*> textItems;
 
     int visiblePolygon = 0;
@@ -830,7 +841,7 @@ protected:
 
     bool mousePressed = false;
     bool drawStarted;
-    int selectedTool;
+    int selectedTool = NO_TOOL;
     int selectedPoint = 0;
     int lastSelectedTool;
 

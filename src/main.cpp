@@ -137,6 +137,7 @@ int main(int argc, char *argv[])
 
     #else
         RobotWindow w;
+        QTimer::singleShot(0, &w, &RobotWindow::restoreLastUsbCamera);
     #endif
     qDebug() << "About to show main window";
     showMainWindow(w);

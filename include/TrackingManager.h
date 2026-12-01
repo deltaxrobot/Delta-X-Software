@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QPointF>
 #include <QLineF>
+#include <QRectF>
 #include <QtMath>
 #include <QElapsedTimer>
 #include <QTimer>
@@ -24,6 +25,7 @@
 #include <QQueue>
 #include <QHash>
 #include "VisionDetections.h"
+#include "CameraMotionEstimator.h"
 
 class VirtualEncoder : public QObject {
     Q_OBJECT
@@ -61,11 +63,14 @@ class Tracking : public QObject
     Q_OBJECT
 public:
     explicit Tracking(QObject *parent = nullptr);
+    static QString cameraMotionSource() { return QStringLiteral("camera-motion"); }
     void MoveToThread(QThread* thread);
     void UpdateTrackedObjectsPosition(float moved);
     QString GetListName() const;
     QString GetEncoderName() const;
     QString GetVectorName() const;
+    QVector3D BeltDirection() const;
+    QRectF TrackingBounds() const;
     float GetIoUThreshold() const;
     float GetDistanceThreshold() const;
 
@@ -142,7 +147,10 @@ public slots:
     void SetListName(QString listName);
     void SetEncoderName(QString encoderName);
     void SetVectorName(QString vectorName);
+    void SetLegacyDirection(QVector3D direction);
     void SetSceneDirection(QVector3D direction);
+    void SetMeasuredBelt(bool enabled, QVector3D direction, bool reverse);
+    void ResetEncoderReference(bool sourceChanged = false);
     void SetEncoderSourceType(QString encoderType);
     void StartVirtualEncoder(int interval = 100);
     void StopVirtualEncoder();
@@ -153,7 +161,9 @@ public slots:
     void SaveCapturePosition(quint64 frameId, quint64 requestId);
     void SaveDetectPosition();
     void UpdateTrackedObjectsForFrame(QVector<ObjectInfo> detectedObjects,
-                                      quint64 frameId, quint64 requestId);
+                                      quint64 frameId, quint64 requestId,
+                                      qint64 captureNs = 0, quint64 inputEpoch = 0,
+                                      quint64 detectorRevision = 0);
     void RejectPendingFrame(quint64 frameId, quint64 requestId, QString reason);
     void SetClientWaiting(bool waiting) { clientWaiting = waiting; }
     void SetUpdateTestPoint(bool enabled);
@@ -188,6 +198,21 @@ public slots:
     quint64 LastCommittedFrameId() const;
 private:
     QVector3D sceneDirection; // Zero selects the configured legacy velocity vector.
+    QVector3D measuredBeltDirection;
+    bool measuredBeltEnabled = false;
+    bool measuredEncoderReverse = false;
+    bool encoderNeedsBaseline = false;
+    CameraMotionEstimator cameraMotion;
+    CameraMotionEstimator::Sample cameraMotionSample;
+    CameraMotionEstimator::Sample lastMovingSample;
+    QVector3D cameraMotionDirection;
+    qint64 cameraMotionFrameAtMs = -1;
+    quint64 cameraMotionEpoch = 0;
+    quint64 cameraMotionRevision = 0;
+    void resetCameraMotionLocked(bool clearLastPass = true);
+    void commitCameraMotionFrame(QVector<ObjectInfo> detections, quint64 frameId,
+                                 quint64 requestId, qint64 captureNs, quint64 inputEpoch,
+                                 quint64 detectorRevision);
     QVector3D directionLocked() const;
     QVector3D calculateMoved(float distance);
     double similarity(ObjectInfo& obj1, ObjectInfo& obj2, double displacement);

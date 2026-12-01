@@ -3,6 +3,7 @@
 
 // ========== SYSTEM INCLUDES ==========
 #include <stdio.h>
+#include <optional>
 #include <random>
 
 // ========== QT INCLUDES ==========
@@ -118,6 +119,7 @@ class SoftwareManager;
 class PluginManager;
 class QGroupBox;
 class QToolButton;
+class QTabBar;
 
 namespace Ui {
     class RobotWindow;
@@ -135,6 +137,8 @@ public:
     // ========== CONSTRUCTORS/DESTRUCTORS ==========
     explicit RobotWindow(QWidget *parent = 0, QString projectName = "project0");
     ~RobotWindow();
+    void restoreLastUsbCamera();
+    void flushPendingUpdates();
 
     // ========== INITIALIZATION METHODS ==========
     void setupUiBasic();           // Phase-0
@@ -244,7 +248,7 @@ public:
     bool isCameraOpenPending = false;
     
     TrackingManager* TrackingManagerInstance;
-    ConveyorVisualization* conveyorViz;
+    ConveyorVisualization* conveyorViz = nullptr;
     DrawingExporter* DeltaDrawingExporter;
     
     QLabel* lbLoadingPopup;
@@ -454,8 +458,6 @@ public slots:
     void ChangeSelectedTrackingEncoder(int id);
     void SaveTrackingManager();
     void setupConveyorVisualization();
-    void updateConveyorVisualization();
-    void updateObjectCount();
 
     // ========== OBJECT MANAGEMENT SLOTS ==========
     void AddObjectAtPosition();
@@ -558,6 +560,17 @@ private:
     QSize m_sceneImageSize;
     void refreshSceneTracking();
     void refreshSceneTrackingSelector();
+    QString trackingEncoderType(const QString& encoder) const;
+    QString beltEncoderRoute(const QString& encoder) const;
+    double trackingEncoderScale(const QString& encoder) const;
+    QVector3D measuredBeltDirection(int target, bool* reverse = nullptr) const;
+    bool needsBeltCalibration(int target) const;
+    bool usesCameraMotion(int target) const;
+    int detectorCameraMotionFps(int target) const;
+    void refreshCameraMotionReadout();
+    void refreshBeltTrackingControls();
+    void openBeltCalibration(int target);
+    void setTrackingEncoder(int target, const QString& encoder);
     QString sceneVisionKey() const;
     void refreshSceneVision();
     enum class SceneMappingKind { LegacyAffine, Similarity, Homography };
@@ -570,13 +583,21 @@ private:
     QPointer<QWidget> m_industrialCameraPanel;
     QComboBox* m_detectorCamera = nullptr;
     QLabel *m_cameraDeviceTitle = nullptr, *m_cameraDeviceState = nullptr, *m_calibrationCamera = nullptr;
+    QCheckBox* m_cameraReopenOnStartup = nullptr;
     QPushButton *m_cameraDeviceAction = nullptr, *m_cameraUseInDetector = nullptr;
     QPushButton* m_detectorTrackingButton = nullptr;
+    QPushButton* m_beltTrackingButton = nullptr;
+    QLabel* m_beltTrackingStatus = nullptr;
+    QLabel* m_detectorMotionReadout = nullptr;
+    QSpinBox* m_detectorMotionFps = nullptr;
+    QComboBox* m_beltEncoder = nullptr;
     QLabel* m_detectorStatus = nullptr;
     QSpinBox *m_cameraWidth = nullptr, *m_cameraHeight = nullptr;
     QDoubleSpinBox* m_cameraFps = nullptr;
     QString m_cameraDeviceId, m_chosenDetectorInput, m_detectorBackend;
     QString m_pendingCameraDevice;
+    QHash<QString, QString> m_cameraConnectionErrors;
+    bool m_cameraLoadingPopupOpen = false;
     cv::Mat m_calibrationFrame;
     QElapsedTimer m_cachedVisionFrameAge;
     bool m_detectorUsesVideo = false;
@@ -584,6 +605,20 @@ private:
     bool m_restoringCameraMapping = false;
     bool m_detectorTracking = false;
     int m_runningDetectorTrackingId = -1;
+    QTabBar* m_detectorObjectModes = nullptr;
+    QWidget* m_detectedObjectsPane = nullptr;
+    QTableWidget* m_detectedObjectsTable = nullptr;
+    QToolButton* m_liveDetectionsButton = nullptr;
+    QLabel* m_detectedObjectsStatus = nullptr;
+    DetectorViewFrame m_latestDetectorView;
+    QList<QPolygonF> m_displayedDetectorOutlines;
+    bool m_holdingDetectorView = false;
+    QLabel* m_readXYReadout = nullptr;
+    bool m_compactDetectorTools = false;
+    std::optional<QPointF> m_readXYPoint;
+    bool m_readXYHasFrame = false;
+    bool m_readXYPinned = false;
+    int m_objectsTrackingTarget = -1;
     QString m_detectorFault;
     QString m_detectorTrackingHealth;
     QString detectorInput() const;
@@ -609,6 +644,8 @@ private:
     void refreshDetectorCameraRouting();
     void migrateDetectorCalibration(const QString& key, const QString& id);
     void connectCameraDevice();
+    void openUsbCamera(const QString& id, int index, int backend, const QString& native, bool restoring);
+    void reportCameraConnectionError(const QString& id, const QString& reason);
     void disconnectLocalCamera();
     void updateCameraProfile();
     void selectInventoryDevice(const QString& id);
@@ -626,6 +663,19 @@ private:
     class HomographyEditorState;
     HomographyEditorState* m_homographyEditor = nullptr;
     void setupProgressiveDisclosure();
+    void setupDetectorWorkspace(QWidget* toolbar);
+    void setupReadXY(QWidget* overlay);
+    void updateDetectorImageTools();
+    void refreshReadXYAvailability();
+    void updateReadXYReadout();
+    void clearReadXYPoint();
+    void showTrackedObjectList(bool tracked);
+    void showDetectorView(const DetectorViewFrame& frame);
+    void clearDetectorView();
+    void resumeDetectorView();
+    void updateDetectedObjectsStatus();
+    void updateTrackedObjectsView(const QVector<ObjectInfo>& objects);
+    void updateDetectorWorkspaceLayout();
     void integrateBlockProgrammingPanel(QWidget* panel);
     void SaveDetectingUI();
 	void interpolateCircle();
@@ -700,7 +750,7 @@ private:
     QAction* actionDeleteObject;
     QAction* actionShowObjectDetails;
     QAction* actionExportObjectData;
-    QModelIndex contextMenuIndex;
+    QPersistentModelIndex contextMenuIndex;
     
     // Controllers
     PointToolController* m_pointToolController;
@@ -830,7 +880,6 @@ private:
     float applyEncoderCalibration(int id, float rawValue) const;
     
     // Batch processing
-    void flushPendingUpdates();
     void scheduleBatchUpdate();
 
 public slots:

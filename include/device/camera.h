@@ -80,8 +80,15 @@ public slots:
     bool configureOpenedCameraResolution();
     cv::Size GetMaxResolution(cv::VideoCapture* cap);
     void capture(quint64 requestId, int trackingId);
+#if defined(Q_OS_MACOS) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    struct MacUsbCamera;
+    MacUsbCamera* m_macUsb = nullptr;
+    void openMacUsbCamera(const QString& nativeId, int width, int height, int requestId);
+    void closeMacUsbCamera();
+    void failMacUsbCamera(const QString& reason);
+#endif
     void publishFrame(const cv::Mat& image, quint64 requestId, int trackingId,
-                      quint64 periodic = 0);
+                      quint64 periodic = 0, qint64 captureNs = 0);
     void failCapture(quint64 requestId, int trackingId, const QString& reason);
     std::atomic_bool m_periodicQueued{false};
     std::atomic<quint64> m_periodicGeneration{1};

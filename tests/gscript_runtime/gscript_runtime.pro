@@ -22,6 +22,7 @@ SOURCES += \
     $$PWD/../../src/GScriptAnalyzer.cpp \
     $$PWD/../../src/PluginExtensionRegistry.cpp \
     $$PWD/../../src/CloudPointMapper.cpp \
+    $$PWD/../../src/CameraMotionEstimator.cpp \
     $$PWD/../../src/TrackingManager.cpp \
     $$PWD/../../src/VariableManager.cpp
 

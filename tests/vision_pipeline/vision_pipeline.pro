@@ -1,4 +1,5 @@
 QT += core gui widgets network testlib
+macx: QT += multimedia
 CONFIG += console testcase c++17
 CONFIG -= app_bundle
 TEMPLATE = app
@@ -24,6 +25,7 @@ SOURCES += \
     $$PWD/../../src/ImageRectification.cpp \
     $$PWD/../../src/PhoneCameraServer.cpp \
     $$PWD/../../src/SocketConnectionManager.cpp \
+    $$PWD/../../src/CameraMotionEstimator.cpp \
     $$PWD/../../src/TrackingManager.cpp \
     $$PWD/../../src/VariableManager.cpp \
     $$PWD/../../src/TaskNode.cpp

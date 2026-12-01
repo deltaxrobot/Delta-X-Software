@@ -25,6 +25,33 @@ inline QVector3D trackingDirection(const QMatrix4x4& belt, const QMatrix4x4& rob
     return robot.inverted().mapVector(belt.mapVector(QVector3D(1, 0, 0))).normalized();
 }
 
+struct BeltMeasurement
+{
+    QVector3D direction;
+    double travelMm = 0;
+    double mmPerRawUnit = 0; // Signed: downstream travel divided by the raw encoder change.
+
+    QVector3D travel(double rawDelta) const { return direction * (rawDelta * mmPerRawUnit); }
+};
+
+inline BeltMeasurement measureBelt(QVector3D start, QVector3D end)
+{
+    const QVector3D delta = end - start;
+    const double length = std::hypot(delta.x(), delta.y(), delta.z());
+    if (!std::isfinite(length) || length < 1e-3)
+        return {};
+    return {delta / length, length, 0};
+}
+
+inline BeltMeasurement measureBelt(QVector3D start, QVector3D end, double rawStart, double rawEnd)
+{
+    auto result = measureBelt(start, end);
+    const double rawDelta = rawEnd - rawStart;
+    if (std::isfinite(rawDelta) && std::abs(rawDelta) > 1e-9)
+        result.mmPerRawUnit = result.travelMm / rawDelta;
+    return result;
+}
+
 inline QPolygonF footprint(const QTransform& mapping, QSize pixels, bool negativeY)
 {
     if (!mapping.isInvertible() || pixels.width() < 2 || pixels.height() < 2)

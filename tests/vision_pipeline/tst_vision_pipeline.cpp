@@ -1,6 +1,7 @@
 #include <QtTest>
 #include <QSemaphore>
 #include <array>
+#include <cmath>
 
 #include "CalibrationMath.h"
 #include "ColorMask.h"
@@ -65,6 +66,11 @@ private slots:
     void mappingRejectsCoincidentPoints();
     void identityMappingIsAValidCalibration();
     void cameraPreviewAndTrackingUseSeparateRoutes();
+    void cameraMotionUsesCalibratedDisplacementAndCaptureTime();
+    void cameraMotionKeepsTheLastPassAfterTheBoardExits();
+#if defined(Q_OS_MACOS) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    void macUsbOpenRejectsMissingIdentityEvenWithValidListIndex();
+#endif
     void lateLocalResultCannotCompleteAnotherFrame();
     void externalPreviewAndLateRepliesStayCorrelated();
     void calibrationCaptureUsesProcessedPixelsWithoutRunningDetection();
@@ -78,6 +84,21 @@ private slots:
     void perspectiveRejectsHorizonAndPreservesLegacyCalibration();
     void perspectiveUsesUnwarpedFrameAndRejectsGeometryDrift();
 };
+
+#if defined(Q_OS_MACOS) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+void VisionPipelineTest::macUsbOpenRejectsMissingIdentityEvenWithValidListIndex()
+{
+    Camera camera;
+    QSignalSpy opened(&camera, &Camera::connectedResult);
+    camera.OpenVerifiedUsbCamera(0, cv::CAP_AVFOUNDATION, {}, 0, 0, 41);
+    camera.OpenVerifiedUsbCamera(0, cv::CAP_AVFOUNDATION,
+                                 QStringLiteral("deltax-test-missing-camera-id"), 0, 0, 42);
+    QCOMPARE(opened.size(), 2);
+    QCOMPARE(opened.at(0), (QVariantList{false, 41}));
+    QCOMPARE(opened.at(1), (QVariantList{false, 42}));
+    QVERIFY(!camera.WebcamInstance->isOpened());
+}
+#endif
 
 void VisionPipelineTest::detachedFrameOwnsPixels()
 {
@@ -172,6 +193,7 @@ void VisionPipelineTest::cameraPreviewAndTrackingUseSeparateRoutes()
     QSignalSpy commit(&selected, &Tracking::DetectionFrameCommitted);
     QSignalSpy frames(&pipeline, &ImagePipelineController::frameFinished);
     QSignalSpy overlays(&pipeline, &ImagePipelineController::detectorOverlayReady);
+    QSignalSpy detectorViews(&pipeline, &ImagePipelineController::detectorViewReady);
     QSignalSpy failure(&camera, &Camera::CaptureFailed);
 
     camera.GeneralCapture();
@@ -179,6 +201,13 @@ void VisionPipelineTest::cameraPreviewAndTrackingUseSeparateRoutes()
     QCOMPARE(encoderRequest.size(), 0);
     QCOMPARE(commit.size(), 0);
     QVERIFY(!qvariant_cast<QList<QPolygonF>>(overlays.last().at(0)).isEmpty());
+    QCOMPARE(detectorViews.size(), 1);
+    const auto preview = qvariant_cast<DetectorViewFrame>(detectorViews.first().at(0));
+    QCOMPARE(preview.image.size(), QSize(160, 120));
+    QCOMPARE(preview.detections.frameId, quint64(1));
+    QCOMPARE(preview.detections.coordinateSpace, QStringLiteral("image"));
+    QCOMPARE(preview.detections.objects.size(), 1);
+    QCOMPARE(preview.outlines.size(), 1);
     QVERIFY(selected.getTrackedObjectsCopy().isEmpty());
 
     camera.queuePeriodicCapture(1, 9);
@@ -190,9 +219,16 @@ void VisionPipelineTest::cameraPreviewAndTrackingUseSeparateRoutes()
     QCOMPARE(objects.size(), 1);
     QCOMPARE(objects.first().type, 7);
     const auto expected = calibration.transform.map(QPointF(70, 50));
+    QPointF picked;
+    QVERIFY(pipeline.mapImagePoint(QPointF(70, 50), picked));
+    QVERIFY(QLineF(picked, expected).length() < 0.01);
     QVERIFY(qAbs(objects.first().center.x() - expected.x() - 8.) < 0.01);
     QVERIFY(qAbs(objects.first().center.y() - expected.y()) < 0.01);
     QVERIFY(objects.first().width > 0 && objects.first().height > 0);
+    QCOMPARE(detectorViews.size(), 2);
+    const auto trackedView = qvariant_cast<DetectorViewFrame>(detectorViews.last().at(0));
+    QCOMPARE(trackedView.detections.coordinateSpace, QStringLiteral("image"));
+    QVERIFY(qAbs(trackedView.detections.objects.first().center.x() - 70) < 0.01);
 
     camera.SetImages({imageWithObject(40)});
     camera.SetDetectorInput("Images", 10);
@@ -204,6 +240,122 @@ void VisionPipelineTest::cameraPreviewAndTrackingUseSeparateRoutes()
     QTRY_COMPARE(frames.size(), 3);
     QCOMPARE(encoderRequest.size(), 1);
     QCOMPARE(commit.size(), 1);
+}
+
+void VisionPipelineTest::cameraMotionUsesCalibratedDisplacementAndCaptureTime()
+{
+    ImageProcessing processing;
+    createPipeline(processing);
+    ImagePipelineController pipeline(&processing);
+    configureBlobs(pipeline);
+    pipeline.setInputEpoch(9);
+    QVERIFY(pipeline.setProjectiveMapping(QTransform::fromScale(1.5, 2), false, {160, 120}));
+    Tracking tracking;
+    tracking.ProjectName = QStringLiteral("cameraMotionIntegration");
+    tracking.SetEncoderSourceType(Tracking::cameraMotionSource());
+    TrackingManager manager;
+    manager.Trackings = {&tracking};
+    connect(&pipeline, &ImagePipelineController::detectionsReady, &manager, &TrackingManager::SubmitDetections);
+    QSignalSpy encoder(&tracking, &Tracking::SendGcodeRequest);
+    QSignalSpy committed(&tracking, &Tracking::DetectionFrameCommitted);
+    QSignalSpy rejected(&tracking, &Tracking::DetectionFrameRejected);
+
+    const auto capture = [&](quint64 id, int elapsedMs, bool visible = true) {
+        VisionFrame frame;
+        frame.frameId = id;
+        frame.inputEpoch = 9;
+        frame.capturedAtMonotonicNs = qint64(1000 + elapsedMs) * 1000000;
+        frame.image = cv::Mat::zeros(120, 160, CV_8UC3);
+        if (visible) {
+            const cv::Point center(40 + 6 * elapsedMs / 100, 35 + 4 * elapsedMs / 100);
+            cv::rectangle(frame.image, center - cv::Point(9, 7), center + cv::Point(9, 7),
+                          cv::Scalar(255, 255, 255), cv::FILLED);
+        }
+        manager.SaveCapturePosition(0, id, 0);
+        pipeline.inputFrame(frame);
+    };
+    capture(1, 0);
+    QTRY_COMPARE(rejected.size(), 1);
+    capture(2, 100);
+    QTRY_COMPARE(rejected.size(), 2);
+    capture(3, 200);
+    QTRY_COMPARE(rejected.size(), 3);
+    capture(4, 300);
+    QTRY_COMPARE(committed.size(), 1);
+    const int uid = tracking.getTrackedObjectsCopy().first().uid;
+    capture(5, 500); // One missed capture must not skew the velocity.
+    QTRY_COMPARE(committed.size(), 2);
+    const auto measured = tracking.RealtimeSnapshot();
+    QVERIFY(measured.value("Belt.CameraMotionReady").toBool());
+    QVERIFY(measured.value("Belt.CameraFps").toDouble() > 5.);
+    QVERIFY(measured.value("Belt.CameraFps").toDouble() < 10.);
+    QVERIFY(qAbs(measured.value("Belt.SpeedMmPerSec").toDouble() - std::hypot(90., 80.)) < .01);
+    QCOMPARE(tracking.getTrackedObjectsCopy().size(), 1);
+    const auto object = tracking.getTrackedObjectsCopy().first();
+    QCOMPARE(object.uid, uid);
+    QVERIFY(object.confirmed);
+    QVERIFY((object.center - QVector3D(105, 110, 0)).length() < .01);
+    QCOMPARE(encoder.size(), 0);
+
+    capture(6, 600, false);
+    QTRY_COMPARE(rejected.size(), 4);
+    QVERIFY(!tracking.RealtimeSnapshot().value("Belt.CameraMotionReady").toBool());
+    QVERIFY(tracking.getTrackedObjectsCopy().isEmpty());
+}
+
+void VisionPipelineTest::cameraMotionKeepsTheLastPassAfterTheBoardExits()
+{
+    ImageProcessing processing;
+    createPipeline(processing);
+    ImagePipelineController pipeline(&processing);
+    configureBlobs(pipeline);
+    pipeline.configureColorFilter({173, 7, 160, 255, 135, 255}, false, 1);
+    pipeline.setInputEpoch(2);
+    QVERIFY(pipeline.setProjectiveMapping(QTransform::fromScale(1.25, 1.5), false, {160, 120}));
+    Tracking tracking;
+    tracking.ProjectName = QStringLiteral("cameraMotionRedBoard");
+    tracking.SetEncoderSourceType(Tracking::cameraMotionSource());
+    TrackingManager manager;
+    manager.Trackings = {&tracking};
+    connect(&pipeline, &ImagePipelineController::detectionsReady, &manager, &TrackingManager::SubmitDetections);
+    QSignalSpy finished(&pipeline, &ImagePipelineController::frameFinished);
+
+    const auto capture = [&](int id, int offset, bool visible = true) {
+        VisionFrame frame;
+        frame.frameId = id;
+        frame.inputEpoch = 2;
+        frame.capturedAtMonotonicNs = (1000LL + 50LL * id) * 1000000;
+        frame.image = cv::Mat(120, 160, CV_8UC3, cv::Scalar(35, 65, 32));
+        if (visible)
+            for (const int y : {35, 60})
+                for (const int x : {24, 44, 64})
+                    cv::circle(frame.image, {x + offset, y}, 5, cv::Scalar(10, 10, 220), cv::FILLED);
+        manager.SaveCapturePosition(0, id, 0);
+        pipeline.inputFrame(frame);
+        QTRY_COMPARE(finished.size(), id);
+        QTRY_COMPARE(tracking.RealtimeSnapshot().value("PendingFrames").toInt(), 0);
+    };
+    capture(1, 0);
+    capture(2, 0);
+    capture(3, 0);
+    QVERIFY(!tracking.RealtimeSnapshot().value("Belt.LastMovingSpeedMmPerSec").isValid());
+    capture(4, 9);
+    capture(5, 0, false); // A blurred frame has no usable detections.
+    QVERIFY(!tracking.RealtimeSnapshot().value("Belt.CameraMotionReady").toBool());
+    capture(6, 27);
+    for (int id = 7; id <= 13; ++id)
+        capture(id, 27 + 9 * (id - 6));
+    const auto moving = tracking.RealtimeSnapshot();
+    QVERIFY(moving.value("Belt.CameraMotionReady").toBool());
+    QCOMPARE(moving.value("Belt.MatchedObjects").toInt(), 4); // The leading dots are at the image edge.
+    QVERIFY(qAbs(moving.value("Belt.SpeedMmPerSec").toDouble() - 225.) < .01);
+    capture(14, 0, false);
+    const auto after = tracking.RealtimeSnapshot();
+    QVERIFY(!after.value("Belt.SpeedMmPerSec").isValid());
+    QCOMPARE(after.value("Belt.CameraVisibleObjects").toInt(), 0);
+    QVERIFY(qAbs(after.value("Belt.LastMovingSpeedMmPerSec").toDouble() - 225.) < .01);
+    tracking.CancelPeriodicVisionFrames();
+    QVERIFY(tracking.RealtimeSnapshot().value("Belt.LastMovingSpeedMmPerSec").isValid());
 }
 
 void VisionPipelineTest::lateLocalResultCannotCompleteAnotherFrame()

@@ -3,7 +3,6 @@
 
 #include <QWidget>
 #include <QPainter>
-#include <QTimer>
 #include <QVector>
 #include <QVector3D>
 #include <QColor>
@@ -20,9 +19,6 @@ public:
 
     // Configuration
     void setConveyorBounds(float xMin, float xMax, float yMin, float yMax);
-    void setUpdateInterval(int msec = 50); // 20 FPS default
-    void startAnimation();
-    void stopAnimation();
 
 public slots:
     void updateObjects(const QVector<ObjectInfo>& objects);
@@ -42,9 +38,8 @@ private:
     // Coordinate conversion
     QPointF realToScreen(float x, float y) const;
     QSizeF realToScreenSize(float width, float height) const;
+    QPointF screenBeltDirection() const;
 
-private:
-    QTimer *m_updateTimer;
     QVector<ObjectInfo> m_objects;
     
     // Conveyor properties
@@ -52,7 +47,7 @@ private:
     float m_xMax = 1200;
     float m_yMin = -400;
     float m_yMax = 1200;
-    QVector3D m_conveyorDirection = QVector3D(0, 1, 0);
+    QVector3D m_conveyorDirection;
     
     // Visual properties
     QColor m_backgroundColor = QColor(42, 42, 44);
@@ -63,9 +58,6 @@ private:
     QColor m_pickedObjectColor = QColor(255, 0, 0, 180);
     QColor m_textColor = QColor(255, 255, 255);
     
-    // Animation
-    float m_conveyorOffset = 0;
-    int m_animationSpeed = 2; // pixels per frame
 };
 
 #endif // CONVEYORVISUALIZATION_H
