@@ -64,6 +64,19 @@ DeviceManager::~DeviceManager()
     }
 }
 
+void DeviceManager::EnsureRegistered(int type, int id)
+{
+    if (id < 0 || id >= 20)
+        return;
+    switch (type) {
+    case ROBOT: while (Robots.size() <= id) AddRobot("auto"); break;
+    case CONVEYOR: while (Conveyors.size() <= id) AddConveyor("auto"); break;
+    case ENCODER: while (Encoders.size() <= id) AddEncoder("auto"); break;
+    case SLIDER: while (Sliders.size() <= id) AddSlider("auto"); break;
+    case DEVICE: while (Devices.size() <= id) AddDevice("auto"); break;
+    }
+}
+
 void DeviceManager::SetSelectedDevice(int deviceType, int id)
 {
     id = qMax(0, id);
@@ -87,11 +100,40 @@ void DeviceManager::SetRobotModel(int id, QString model)
     }, Qt::QueuedConnection);
 }
 
-void DeviceManager::SetEncoderLinkedConveyor(int encoderId, int conveyorId)
+void DeviceManager::SetEncoderLinkedConveyor(int encoderId, int conveyorId, int channel)
 {
     if (encoderId < 0 || encoderId >= Encoders.size())
         return;
-    Encoders.at(encoderId)->SetLinkedConveyor(conveyorId);
+    auto* encoder = Encoders.at(encoderId);
+    const int channelIndex = channel > 0 ? channel - 1 : encoderId;
+    if (encoder->LinkedConveyorId() != conveyorId ||
+        (conveyorId >= 0 && m_encoderChannels.value(encoderId, encoderId) != channelIndex)) {
+        encoder->SetLinkedConveyor(conveyorId);
+        if (conveyorId >= 0)
+            m_encoderChannels.insert(encoderId, channelIndex);
+        else
+            m_encoderChannels.remove(encoderId);
+        emit EncoderUnavailable(encoderId);
+    }
+}
+
+void DeviceManager::wireTransport(Device* device)
+{
+    connect(device, &Device::receivedMsg, this, &DeviceManager::DeviceResponded);
+    connect(device, &Device::infoReady, this, &DeviceManager::GotDeviceInfo);
+    connect(device, &Device::transportClosed, this, &DeviceManager::reportUnavailable);
+}
+
+void DeviceManager::reportUnavailable(const QString& device, const QString& reason)
+{
+    emit DeviceNotAvailable(device, reason);
+    for (int id = 0; id < Encoders.size(); ++id) {
+        const int source = Encoders.at(id)->LinkedConveyorId();
+        const auto transport = source < 0 ? QStringLiteral("encoder%1").arg(id)
+                                          : QStringLiteral("conveyor%1").arg(source);
+        if (device == transport)
+            emit EncoderUnavailable(id);
+    }
 }
 
 void DeviceManager::AddRobot(QString address="auto")
@@ -105,8 +147,7 @@ void DeviceManager::AddRobot(QString address="auto")
     robot->moveToThread(robotThread);
 
     connect(robotThread, SIGNAL(started()), robot, SLOT(Run()));
-    connect(robot, &Robot::receivedMsg, [=](QString id, QString response){ emit DeviceResponded(id, response); });
-    connect(robot, &Robot::infoReady, this, &DeviceManager::GotDeviceInfo);
+    wireTransport(robot);
     connect(robot, &Robot::Log, this, &DeviceManager::Log);
 
     robotThread->start();
@@ -124,9 +165,14 @@ void DeviceManager::AddConveyor(QString address="auto")
     conveyor->moveToThread(conveyorThread);
 
     connect(conveyorThread, SIGNAL(started()), conveyor, SLOT(Run()));
-    connect(conveyor, &Conveyor::receivedMsg, [=](QString id, QString response){ emit DeviceResponded(id, response); });
-    connect(conveyor, &Conveyor::infoReady, this, &DeviceManager::GotDeviceInfo);
-    connect(conveyor, &Conveyor::GotEncoderPosition, this, &DeviceManager::GotEncoderPosition);
+    wireTransport(conveyor);
+    connect(conveyor, &Conveyor::GotEncoderPosition, this,
+            [this](int conveyorId, int channel, float value) {
+        for (auto it = m_encoderChannels.cbegin(); it != m_encoderChannels.cend(); ++it) {
+            if (it.value() == channel && Encoders.at(it.key())->LinkedConveyorId() == conveyorId)
+                emit GotEncoderPosition(it.key(), value);
+        }
+    });
 
     conveyorThread->start();
 }
@@ -143,9 +189,11 @@ void DeviceManager::AddEncoder(QString address = "auto")
     encoder->moveToThread(encoderThread);
 
     connect(encoderThread, SIGNAL(started()), encoder, SLOT(Run()));
-    connect(encoder, &Encoder::receivedMsg, [=](QString id, QString response){ emit DeviceResponded(id, response); });
-    connect(encoder, &Encoder::infoReady, this, &DeviceManager::GotDeviceInfo);
-    connect(encoder, &Encoder::GotPosition, this, &DeviceManager::GotEncoderPosition);
+    wireTransport(encoder);
+    connect(encoder, &Encoder::GotPosition, this, [this, encoder](int id, float value) {
+        if (encoder->LinkedConveyorId() < 0)
+            emit GotEncoderPosition(id, value);
+    });
 
     encoderThread->start();
 }
@@ -162,8 +210,7 @@ void DeviceManager::AddSlider(QString address="auto")
     slider->moveToThread(sliderThread);
 
     connect(sliderThread, SIGNAL(started()), slider, SLOT(Run()));
-    connect(slider, &Slider::receivedMsg, [=](QString id, QString response){ emit DeviceResponded(id, response); });
-    connect(slider, &Slider::infoReady, this, &DeviceManager::GotDeviceInfo);
+    wireTransport(slider);
 
     sliderThread->start();
 }
@@ -171,7 +218,7 @@ void DeviceManager::AddSlider(QString address="auto")
 void DeviceManager::AddDevice(QString address)
 {
 //    qDebug() << "Add device";
-    Device* device = new Device(address);
+    Device* device = new Device(address, 115200, QString(), QStringLiteral("Ok"), false);
     device->ProjectName = ProjectName;
     device->SetIDName(QString("device") + QString::number(Devices.count()));
     Devices.append(device);
@@ -180,110 +227,47 @@ void DeviceManager::AddDevice(QString address)
     device->moveToThread(deviceThread);
 
     connect(deviceThread, SIGNAL(started()), device, SLOT(Run()));
-    connect(device, &Device::receivedMsg, [=](QString id, QString response){ emit DeviceResponded(id, response); });
-    connect(device, &Device::infoReady, this, &DeviceManager::GotDeviceInfo);
+    wireTransport(device);
 
     deviceThread->start();
 }
 
-void DeviceManager::SetDeviceState(QString deviceName, bool isOpen, QString address = "auto")
+void DeviceManager::SetDeviceState(QString deviceName, bool isOpen, QString address, int baudrate)
 {
-    // deviceName = "robot0", deviceName = "conveyor12"
-    QRegularExpression re("(\\D+)(\\d+)");
-    QRegularExpressionMatch match = re.match(deviceName);
+    static const QRegularExpression namePattern(QStringLiteral("^(robot|slider|conveyor|device|encoder)(\\d+)$"));
+    const auto match = namePattern.match(deviceName);
+    bool validId = false;
+    const int id = match.captured(2).toInt(&validId);
+    if (!validId)
+        return;
 
-    QString device = match.captured(1);
-    int id = match.captured(2).toInt();
-
-    if (device == "robot")
-    {
-        if (id > Robots.count() - 1)
-        {
-            AddRobot(address);
+    const QString type = match.captured(1);
+    const auto change = [&](auto& devices, auto add) {
+        if (isOpen && id == devices.size())
+            (this->*add)(address);
+        if (id >= devices.size()) {
+            reportUnavailable(deviceName, tr("Device is not registered"));
+            return;
         }
-
-        if (isOpen == true)
-        {
-            QMetaObject::invokeMethod(Robots[id], "OpenAtAddress", Qt::QueuedConnection,
-                                      Q_ARG(QString, address));
+        auto* device = devices.at(id);
+        if (isOpen) {
+            QMetaObject::invokeMethod(device, [device, address, baudrate] {
+                device->OpenAtAddress(address, baudrate);
+            }, Qt::QueuedConnection);
+        } else {
+            QMetaObject::invokeMethod(device, &Device::Disconnect, Qt::QueuedConnection);
         }
-        else
-        {
-            QMetaObject::invokeMethod(Robots[id], "Disconnect", Qt::QueuedConnection);
-        }
-    }
-
-    if (device == "slider")
-    {
-        if (id > Sliders.count() - 1)
-        {
-            AddSlider(address);
-        }
-
-        if (isOpen == true)
-        {
-            QMetaObject::invokeMethod(Sliders[id], "OpenAtAddress", Qt::QueuedConnection,
-                                      Q_ARG(QString, address));
-        }
-        else
-        {
-            QMetaObject::invokeMethod(Sliders[id], "Disconnect", Qt::QueuedConnection);
-        }
-    }
-
-    if (device == "conveyor")
-    {
-        if (id > Conveyors.count() - 1)
-        {
-            AddConveyor(address);
-        }
-
-        if (isOpen == true)
-        {
-            QMetaObject::invokeMethod(Conveyors[id], "OpenAtAddress", Qt::QueuedConnection,
-                                      Q_ARG(QString, address));
-        }
-        else
-        {
-            QMetaObject::invokeMethod(Conveyors[id], "Disconnect", Qt::QueuedConnection);
-        }
-    }
-
-    if (device == "device")
-    {
-        if (id > Devices.count() - 1)
-        {
-            AddDevice(address);
-        }
-
-        if (isOpen == true)
-        {
-            QMetaObject::invokeMethod(Devices[id], "OpenAtAddress", Qt::QueuedConnection,
-                                      Q_ARG(QString, address));
-        }
-        else
-        {
-            QMetaObject::invokeMethod(Devices[id], "Disconnect", Qt::QueuedConnection);
-        }
-    }
-
-    if (device == "encoder")
-    {
-        if (id > Encoders.count() - 1)
-        {
-            AddEncoder(address);
-        }
-
-        if (isOpen == true)
-        {
-            QMetaObject::invokeMethod(Encoders[id], "OpenAtAddress", Qt::QueuedConnection,
-                                      Q_ARG(QString, address));
-        }
-        else
-        {
-            QMetaObject::invokeMethod(Encoders[id], "Disconnect", Qt::QueuedConnection);
-        }
-    }
+    };
+    if (type == "robot")
+        change(Robots, &DeviceManager::AddRobot);
+    else if (type == "slider")
+        change(Sliders, &DeviceManager::AddSlider);
+    else if (type == "conveyor")
+        change(Conveyors, &DeviceManager::AddConveyor);
+    else if (type == "device")
+        change(Devices, &DeviceManager::AddDevice);
+    else if (type == "encoder")
+        change(Encoders, &DeviceManager::AddEncoder);
 }
 
 void DeviceManager::RequestDeviceInfo(int deviceType)
@@ -330,200 +314,52 @@ void DeviceManager::RequestDeviceInfo(int deviceType)
 
 void DeviceManager::SendGcode(int deviceType, QString gcode)
 {
-    if (deviceType == ROBOT)
-    {
-        if (Robots.count() > SelectedRobotID)
-        {
-            QMetaObject::invokeMethod(Robots[SelectedRobotID], "SendGcode", Qt::QueuedConnection, Q_ARG(QString, gcode));
-//            emit Log(QString("Robot %1").arg(SelectedRobotID), gcode, 1);
-        }
-    }
-
-    if (deviceType == DEVICE)
-    {
-        if (Devices.count() > SelectedDeviceID)
-        {
-            QMetaObject::invokeMethod(Devices[SelectedDeviceID], "WriteData", Qt::QueuedConnection, Q_ARG(QString, gcode));
-            emit Log(QString("device%1").arg(SelectedDeviceID), gcode, 1);
-        }
-    }
-
-    if (deviceType == SLIDER)
-    {
-        if (Sliders.count() > SelectedSliderID)
-        {
-            QMetaObject::invokeMethod(Sliders[SelectedSliderID], "WriteData", Qt::QueuedConnection, Q_ARG(QString, gcode));
-            emit Log(QString("slider%1").arg(SelectedSliderID), gcode, 1);
-        }
-    }
-
-    if (deviceType == CONVEYOR)
-    {
-        if (Conveyors.count() > SelectedConveyorID)
-        {
-            QMetaObject::invokeMethod(Conveyors[SelectedConveyorID], "WriteData", Qt::QueuedConnection, Q_ARG(QString, gcode));
-            emit Log(QString("conveyor%1").arg(SelectedConveyorID), gcode, 1);
-        }
-    }
-
-    if (deviceType == ENCODER)
-    {
-        if (Encoders.count() > SelectedEncoderID)
-        {
-            const int linkedConveyor =
-                Encoders[SelectedEncoderID]->LinkedConveyorId();
-            if (linkedConveyor == -1)
-            {
-                if (Encoders[SelectedEncoderID]->IsOpen() == false)
-                {
-                    emit GotEncoderPosition(
-                        SelectedEncoderID,
-                        Encoders[SelectedEncoderID]->CurrentPosition());
-                }
-                else
-                {
-                    QMetaObject::invokeMethod(Encoders[SelectedEncoderID], "WriteData", Qt::QueuedConnection, Q_ARG(QString, gcode));
-                    emit Log(QString("encoder%1").arg(SelectedEncoderID), gcode, 1);
-                }
-            }
-            else
-            {
-                if (linkedConveyor < 0 || linkedConveyor >= Conveyors.size()) {
-                    emit DeviceNotAvailable(QString("conveyor%1").arg(linkedConveyor),
-                                            QStringLiteral("Linked conveyor is not registered"));
-                    return;
-                }
-                if (Conveyors[linkedConveyor]->IsOpen() == false)
-                {
-                    emit GotEncoderPosition(
-                        SelectedEncoderID,
-                        Conveyors[linkedConveyor]->CurrentPosition());
-                }
-                else
-                {
-                    QMetaObject::invokeMethod(Conveyors[linkedConveyor], "WriteData",
-                                              Qt::QueuedConnection, Q_ARG(QString, gcode));
-                    emit Log(QString("conveyor%1").arg(SelectedEncoderID), gcode, 1);
-                }
-            }
-        }
+    switch (deviceType) {
+    case ROBOT: SendGcode(QString("robot%1").arg(SelectedRobotID), gcode); break;
+    case DEVICE: SendGcode(QString("device%1").arg(SelectedDeviceID), gcode); break;
+    case SLIDER: SendGcode(QString("slider%1").arg(SelectedSliderID), gcode); break;
+    case CONVEYOR: SendGcode(QString("conveyor%1").arg(SelectedConveyorID), gcode); break;
+    case ENCODER: SendGcode(QString("encoder%1").arg(SelectedEncoderID), gcode); break;
     }
 }
 
 void DeviceManager::SendGcode(QString deviceName, QString gcode)
 {
-    QRegularExpression re("(\\D+)(\\d+)");
-    QRegularExpressionMatch match = re.match(deviceName);
-
-    QString device = deviceName;
-    int id = 0;
-
-    if (match.hasMatch())
-    {
-        device = match.captured(1);
-        id = match.captured(2).toInt();
-        if (id < 0)
-            id = 0;
+    static const QRegularExpression namePattern(QStringLiteral("^(robot|slider|conveyor|device|encoder)(\\d*)$"));
+    deviceName = deviceName.trimmed().toLower();
+    const auto match = namePattern.match(deviceName);
+    bool validId = false;
+    const int id = match.captured(2).isEmpty() ? 0 : match.captured(2).toInt(&validId);
+    if (!match.hasMatch() || (!match.captured(2).isEmpty() && !validId)) {
+        reportUnavailable(deviceName, tr("Device is not registered"));
+        return;
     }
 
-    if (device.toLower() == "robot")
-    {
-        if (id < Robots.count())
-        {
-            if (!Robots[id]->IsOpen()) {
-                emit DeviceNotAvailable(deviceName,
-                                        QStringLiteral("Robot is not connected"));
-                return;
-            }
-            QMetaObject::invokeMethod(Robots[id], "SendGcode", Qt::QueuedConnection, Q_ARG(QString, gcode));
+    const QString type = match.captured(1);
+    Device* device = nullptr;
+    if (type == "robot")
+        device = Robots.value(id);
+    else if (type == "slider")
+        device = Sliders.value(id);
+    else if (type == "conveyor")
+        device = Conveyors.value(id);
+    else if (type == "encoder")
+        device = Encoders.value(id);
+    else if (type == "device")
+        device = Devices.value(id);
 
-//            emit Log(QString("Robot %1").arg(id), gcode, 1);
-        }
-        else
-        {
-            emit DeviceNotAvailable(deviceName,
-                                    QStringLiteral("Robot is not registered"));
-        }
+    if (!device || !device->IsOpen()) {
+        reportUnavailable(deviceName, device ? tr("Device is not connected") : tr("Device is not registered"));
+        return;
     }
 
-    if (device.toLower() == "slider")
-    {
-        if (id < Sliders.count())
-        {
-            QMetaObject::invokeMethod(Sliders[id], "SendGcode", Qt::QueuedConnection, Q_ARG(QString, gcode));
-
-            emit Log(QString("slider%1").arg(id), gcode, 1);
-        }
+    if (type == "robot" || type == "slider") {
+        QMetaObject::invokeMethod(device, "SendGcode", Qt::QueuedConnection, Q_ARG(QString, gcode));
+    } else {
+        QMetaObject::invokeMethod(device, "WriteData", Qt::QueuedConnection, Q_ARG(QString, gcode));
     }
-
-    if (device.toLower() == "device")
-    {
-        if (id < Devices.count())
-        {
-            QMetaObject::invokeMethod(Devices[id], "WriteData", Qt::QueuedConnection, Q_ARG(QString, gcode));
-
-            emit Log(QString("device%1").arg(id), gcode, 1);
-        }
-    }
-
-    if (device.toLower() == "conveyor")
-    {
-        if (id < Conveyors.count())
-        {
-            if (Conveyors[id]->IsOpen() == false)
-            {
-                emit GotEncoderPosition(id, Conveyors[id]->CurrentPosition());
-            }
-            else
-            {
-                QMetaObject::invokeMethod(Conveyors[id], "WriteData", Qt::QueuedConnection, Q_ARG(QString, gcode));
-
-                emit Log(QString("conveyor%1").arg(id), gcode, 1);
-            }
-        }
-    }
-
-    if (device.toLower() == "encoder")
-    {
-        if (id < Encoders.count())
-        {
-            const int linkedConveyor = Encoders[id]->LinkedConveyorId();
-            if (linkedConveyor == -1)
-            {
-                if (Encoders[id]->IsOpen() == false)
-                {
-                    emit GotEncoderPosition(id, Encoders[id]->CurrentPosition());
-                }
-                else
-                {
-                    QMetaObject::invokeMethod(Encoders[id], "WriteData", Qt::QueuedConnection, Q_ARG(QString, gcode));
-
-                    emit Log(QString("encoder%1").arg(id), gcode, 1);
-                }
-            }
-            else
-            {
-                if (linkedConveyor < 0 || linkedConveyor >= Conveyors.size()) {
-                    emit DeviceNotAvailable(QString("conveyor%1").arg(linkedConveyor),
-                                            QStringLiteral("Linked conveyor is not registered"));
-                    return;
-                }
-                if (Conveyors[linkedConveyor]->IsOpen() == false)
-                {
-                    emit GotEncoderPosition(id, Conveyors[linkedConveyor]->CurrentPosition());
-                }
-                else
-                {
-                    QMetaObject::invokeMethod(Conveyors[linkedConveyor], "WriteData",
-                                              Qt::QueuedConnection, Q_ARG(QString, gcode));
-
-                    emit Log(QString("conveyor%1").arg(id), gcode, 1);
-                }
-            }
-
-
-        }
-    }
+    if (type != "robot")
+        emit Log(deviceName, gcode, 1);
 }
 
 void DeviceManager::GetCommand(QString cmd)

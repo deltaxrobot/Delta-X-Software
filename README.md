@@ -46,6 +46,9 @@ Use `connect-robot` for UI-equivalent auto-connect and `reset-fault --confirm-sa
 after an operator safety check. See the [CLI guide](docs/cli.md)
 for Windows commands, results, Stop and build instructions.
 
+Use [Web Control and Control API v1](docs/web-control-api.md) to jog from a
+phone or control an open project from another application on a trusted LAN.
+
 Learn and test the built-in language with the [G-Script command tour](docs/gscript-command-tour.md):
 software-only examples, isolated device-contract tests, and a read-only robot probe.
 
@@ -109,6 +112,7 @@ a new computer.
 
 Operator documentation is available directly in **G-Script -> Help** and from the
 relevant workspaces. The main commissioning guides are
+[Cell 3D: placing project devices](docs/cell-3d.md),
 `docs/gscript-runtime.md`, `docs/point-tool-calibration.md`,
 `docs/multi-robot-conveyor-sorting.md`, `docs/camera-gige-usb3.md`,
 [Phone Camera setup](docs/phone-camera.md), and

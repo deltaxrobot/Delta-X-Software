@@ -1,4 +1,5 @@
 #include "ImageViewer.h"
+#include "CropOverlay.h"
 
 ImageViewer::ImageViewer(QWidget *parent) :
     QGraphicsView(parent)
@@ -21,7 +22,6 @@ ImageViewer::ImageViewer(QWidget *parent) :
     cPoint2.SetScene(scene());
     cMappingPoint.SetScene(scene());
     cQuadangle.SetScene(scene());
-    cArea.SetScene(scene());
     cMappingPoint.SetScene(scene());
 
     SelectNoTool();
@@ -146,6 +146,7 @@ void ImageViewer::LoadSetting(QString prefix = "detect0.")
     emit changedQuadrangle(cQuadangle.GetPolygon());
     emit changedArea(cArea.GetValue());
     emit changedRect(cRect.GetValue());
+    viewport()->update();
 }
 
 void ImageViewer::ZoomIn(qreal value)
@@ -180,7 +181,7 @@ void ImageViewer::SetImage(QPixmap pixmap)
 {
     ImageItem->setPixmap(pixmap);
 
-    if (isFirstLoad == true)
+    if (isFirstLoad && !pixmap.isNull())
     {
         isFirstLoad = false;
         InitParameter();
@@ -194,7 +195,7 @@ void ImageViewer::SetImage(QPixmap pixmap)
         imgHeight = pixmap.height();
     }
 
-    update();
+    viewport()->update();
 }
 
 void ImageViewer::SetQuadrangle(QPolygonF poly)
@@ -301,6 +302,7 @@ void ImageViewer::TurnOnTool(bool value)
     cMappingPoint.SetVisible(value);
     cQuadangle.SetVisible(value);
     cArea.SetVisible(value);
+    viewport()->update();
 }
 
 void ImageViewer::TurnOnObjects(bool value)
@@ -446,6 +448,12 @@ void ImageViewer::SelectNoTool()
     emit selectedNoTool();
 }
 
+void ImageViewer::drawForeground(QPainter* painter, const QRectF& exposed)
+{
+    QGraphicsView::drawForeground(painter, exposed);
+    if (cArea.IsVisible() && !ImageItem->pixmap().isNull())
+        CropOverlay::paint(*painter, ImageItem->sceneBoundingRect(), cArea.GetValue());
+}
 
 void ImageViewer::wheelEvent(QWheelEvent *e)
 {
@@ -552,17 +560,11 @@ void ImageViewer::mouseMoveEvent(QMouseEvent *event)
         if (selectedTool == AREA_TOOL)
         {
             if (processPointOrder == 1)
-            {
                 cArea.SetTopLeft(mousePosOnScene);
-//                mArea.setTopLeft(QPoint(event->pos()));
-            }
             else if (processPointOrder == 2)
-            {
                 cArea.SetBottomRight(mousePosOnScene);
-//                mArea.setBottomRight(QPoint(event->pos()));
-            }
-
-//            emit AreaChanged(mArea);
+            if (processPointOrder > 0)
+                viewport()->update();
         }
     }
 
@@ -777,4 +779,5 @@ void ImageViewer::updateScale(float scale)
     cRect.Scale(scale);
     cQuadangle.Scale(scale);
     cArea.Scale(scale);
+    viewport()->update();
 }

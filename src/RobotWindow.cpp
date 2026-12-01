@@ -4,22 +4,30 @@
 #include "MainWindow.h"
 #include "ModernDialog.h"
 #include "CameraSelectionDialog.h"
+#include "CellScene.h"
+#include "CellCalibration.h"
 #include "PhoneCameraDialog.h"
 #include "CameraCalibration.h"
+#include "ImageUnity.h"
 #include "GScriptEditorSupport.h"
 #include "PluginManager.h"
 #include "PluginManagerWidget.h"
 #include "PluginExtensionRegistry.h"
 #include "UiTheme.h"
 #include "RobotPanelLayout.h"
+#include "RobotJogControls.h"
+#include "RemoteControlApi.h"
+#include "ProgramStartPage.h"
 #include "MouseJogDialog.h"
 #include "sdk/DeltaXPanelProvider.h"
 #include "UnityTool.h"  // ? For SoftwareLog function
 #include <QFile>
+#include <utility>
 #include <QFileInfo>
 #include <QDir>
 #include <QTextStream>
 #include <QCoreApplication>
+#include <QDeadlineTimer>
 #include <QRegularExpression>
 #include <cmath>      // ? For Z-plane calculations
 #include <algorithm>
@@ -31,6 +39,7 @@
 #include <QMessageBox>  // For dialog boxes
 #include <QDebug>       // For debug logging
 #include <QDateTime>
+#include <QPainter>
 #include <QFont>
 #include <QVector3D>
 #include <QDialog>
@@ -63,10 +72,19 @@
 #include <QString>
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
+#include <opencv2/core/version.hpp>
+#if CV_VERSION_MAJOR > 4 || (CV_VERSION_MAJOR == 4 && \
+    (CV_VERSION_MINOR > 5 || (CV_VERSION_MINOR == 5 && CV_VERSION_REVISION >= 5)))
+#include <opencv2/objdetect.hpp>
+#endif
 #include "sdk/DeltaXVersion.h"
 
 namespace
 {
+const QString deviceShareKey = QStringLiteral("Layout/DeviceWidthFraction");
+constexpr int compactWindowWidth = 1380;
+constexpr int workspaceHandleWidth = 30;
+
 int manualCommandTimeoutMs(const QString& deviceId, const QString& command)
 {
     const QString opcode = command.simplified()
@@ -106,18 +124,6 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
         unused->setShortcut(QKeySequence());
         unused->hide();
     }
-    const QList<QPair<QToolButton*, QString>> holdControls = {
-        {ui->pbContinuousLeft, tr("Hold to jog X− (Left arrow)")},
-        {ui->pbContinuousRight, tr("Hold to jog X+ (Right arrow)")},
-        {ui->pbContinuousForward, tr("Hold to jog Y+ (Up arrow)")},
-        {ui->pbContinuousBackward, tr("Hold to jog Y− (Down arrow)")},
-        {ui->pbContinuousUp, tr("Hold to jog Z+ (Page Up)")},
-        {ui->pbContinuousDown, tr("Hold to jog Z− (Page Down)")},
-    };
-    for (const auto& control : holdControls) {
-        control.first->setToolTip(control.second);
-        control.first->setAccessibleName(control.second);
-    }
     ui->twModule->tabBar()->setUsesScrollButtons(true);
     setupResponsiveShell();
     updateModuleTabLabels();
@@ -136,29 +142,22 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     connect(m_batchUpdateTimer, &QTimer::timeout, this, &RobotWindow::processBatchUpdates);
     
     InitVariables();
+    loadDeviceInventory();
     InitOtherThreadObjects();
     InitEvents();
 
     LoadSettings();
     InitDefaultValue();
 
-    if (m_imagePipelineController) {
-        QString detectingKey = ui->cbSelectedDetecting->currentText();
-        if (detectingKey.isEmpty())
-            detectingKey = QStringLiteral("tracking0");
-        const QString matrixKey = detectingKey + QStringLiteral(".ImageToRealWorldMatrix");
-        if (VariableManager::instance().containsFullKeyScoped(ProjectName, matrixKey)) {
-            m_imagePipelineController->inputMappingMatrix(
-                VariableManager::instance().getVarScoped(ProjectName, matrixKey).value<QMatrix>());
-        }
-    }
-    
     // Initialize interpolated multi-point mapping after all other objects are ready.
     if (m_pointToolController) {
         m_pointToolController->initializeUI(ui->tPointTool);
     }
     setupProgressiveDisclosure();
     RobotPanelLayout::setup(*ui);
+    setupDeviceInventory();
+    Load3DComponents();
+    setupProgramStart();
     connect(findChild<QPushButton*>(QStringLiteral("pbMouseRobotControl")), &QPushButton::clicked,
             this, [this]() {
         if (!m_selectedRobotConnected || !m_deviceCommandBroker ||
@@ -198,12 +197,16 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     UiTheme::setControlRole(ui->tbDisableRobot, QStringLiteral("warning"));
     UiTheme::setControlRole(ui->pbResetEncoder, QStringLiteral("warning"));
     UiTheme::polishWidgetTree(this);
-    QTimer::singleShot(0, this, &RobotWindow::updateResponsiveLayout);
+    QTimer::singleShot(0, this, [this]() {
+        updateResponsiveLayout();
+        applyWorkspaceSplit();
+    });
 }
 
 RobotWindow::~RobotWindow()
 {
     qDebug() << "RobotWindow::~RobotWindow" << ProjectName;
+    if (m_remoteControl) m_remoteControl->cancelJog();
 
     // Stop the capture producer before the frame coordinator. StartedCapture
     // uses a blocking hand-off so a frame cannot overtake its encoder snapshot;
@@ -343,26 +346,6 @@ void RobotWindow::InitVariables()
     ui->teDebug->document()->setDefaultFont(debugFont);
     ui->teDebug->setFont(debugFont);
 
-    //-------- Jogging -------
-
-    QList<QRadioButton*> stepRBs = {
-        ui->rb01,
-        ui->rb05,
-        ui->rb10,
-        ui->rb50,
-        ui->rb100,
-        ui->rb500,
-        ui->rb1000
-    };
-
-
-    for (auto* rb : stepRBs) {
-        connect(rb, &QRadioButton::toggled, [=](bool checked) {
-            if (checked) RobotParameters[RbID].Step = rb->text().toFloat();
-        });
-    }
-
-
     //-------- 2Drawing Module ------------
 
     DeltaDrawingExporter = new DrawingExporter(this);
@@ -430,7 +413,7 @@ void RobotWindow::InitOtherThreadObjects()
     thread->start();
 
     connect(DeviceManagerInstance, SIGNAL(GotDeviceInfo(QString)), this, SLOT(GetDeviceInfo(QString)));
-    connect(this, SIGNAL(ChangeDeviceState(QString,bool,QString)), DeviceManagerInstance, SLOT(SetDeviceState(QString,bool,QString)));
+    connect(this, &RobotWindow::ChangeDeviceState, DeviceManagerInstance, &DeviceManager::SetDeviceState);
     connect(DeviceManagerInstance, SIGNAL(Log(QString,QString,int)), this, SLOT(UpdateTermite(QString,QString,int)));
     connect(DeviceManagerInstance, SIGNAL(DeviceResponded(QString,QString)), this, SLOT(GetDeviceResponse(QString,QString)));
 
@@ -455,11 +438,12 @@ void RobotWindow::InitOtherThreadObjects()
     if(ui->cbSourceForImageProvider->findText("Phone Camera")<0)
         ui->cbSourceForImageProvider->addItem("Phone Camera");
     connect(CameraInstance->phoneServer,&PhoneCameraServer::pairedChanged,this,[this](bool paired){
-        if(!paired && isCameraLoaded && ui->cbSourceForImageProvider->currentText()=="Phone Camera")
+        if(!paired && isCameraLoaded && cameraBackend(m_liveVisionCamera)=="Phone Camera")
             StopCapture();
     });
     connect(CameraInstance->phoneServer,&PhoneCameraServer::frameReady,this,[this](const QImage& image,quint64,int){
-        if(!isCameraLoaded || ui->cbSourceForImageProvider->currentText()!="Phone Camera") return;
+        if(!isCameraLoaded || detectorInput()!=m_liveVisionCamera ||
+           cameraBackend(m_liveVisionCamera)!="Phone Camera") return;
         QHash<QString,QVariant> dimensions;
         dimensions.insert(QStringLiteral("Camera.Width"),image.width());
         dimensions.insert(QStringLiteral("Camera.Height"),image.height());
@@ -473,10 +457,9 @@ void RobotWindow::InitOtherThreadObjects()
         updateCameraInfoDisplay();
     });
 
-    connect(&CameraTimer, SIGNAL(timeout()), CameraInstance, SLOT(GeneralCapture()));
+    connect(&CameraTimer, &QTimer::timeout, this, &RobotWindow::detectorCaptureTick);
 //    SelectImageProviderOption(0);
 
-//    connect(ui->cbTrackingThreadForCamera, SIGNAL(currentIndexChanged(int)), CameraInstance, SLOT(setTracking(int)));
 
     //------- New image processing thread --------
     InitObjectDetectingModule();
@@ -547,6 +530,7 @@ void RobotWindow::InitOtherThreadObjects()
         QMetaObject::invokeMethod(DeviceManagerInstance, "SetSelectedDevice",
                                   Qt::QueuedConnection,
                                   Q_ARG(int, DeviceManager::ENCODER), Q_ARG(int, id));
+        loadEncoderSettings();
     });
 
     connect(ui->pbReadEncoder, SIGNAL(clicked(bool)), this, SLOT(ReadEncoder()));
@@ -559,6 +543,22 @@ void RobotWindow::InitOtherThreadObjects()
 
     connect(ui->cbEncoderType, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeEncoderType(int)));
     connect(ui->cbLinkToConveyorX, SIGNAL(stateChanged(int)), this, SLOT(ChangeConveyorLinkToEncoder(int)));
+    connect(ui->cbConveyorLinkToEncoder, &QComboBox::currentTextChanged, this, [this](const QString& conveyor) {
+        const QString encoder = ui->cbSelectedEncoder->currentText();
+        if (!encoder.startsWith("encoder"))
+            return;
+        VariableManager::instance().updateVarScoped(ProjectName, encoder + ".ConveyorSource", conveyor);
+        VariableManager::instance().scheduleSave();
+        applyEncoderRoute(encoder);
+    });
+    connect(ui->sbConveyorEncoderChannel, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int channel) {
+        const QString encoder = ui->cbSelectedEncoder->currentText();
+        if (!encoder.startsWith("encoder"))
+            return;
+        VariableManager::instance().updateVarScoped(ProjectName, encoder + ".ConveyorChannel", channel);
+        VariableManager::instance().scheduleSave();
+        applyEncoderRoute(encoder);
+    });
 
     connect(ui->pbStartScheduledEncoder, SIGNAL(clicked(bool)), this, SLOT(StartScheduledEncoder()));
 
@@ -650,6 +650,8 @@ void RobotWindow::InitControlPlane()
                    const QString& reason) {
         if (m_deviceCommandBroker)
             m_deviceCommandBroker->SetCellState(stateName);
+        if (state != CellSupervisor::State::Ready && m_remoteControl)
+            m_remoteControl->cancelJog();
         updateCellStateUi(state, stateName, reason);
         updateHomeAvailability();
 
@@ -899,9 +901,61 @@ void RobotWindow::InitSocketConnection()
     QStringList ipAndPort = ui->leIP->text().split(":");
     QString port = ipAndPort.at(1);
 
-    ConnectionManager = new SocketConnectionManager(localIP, port.toInt());
+    const bool allowPhone = networkSettings.value(QStringLiteral("Network/AllowWebControlLan"), false).toBool();
+    const QString webAddress = allowPhone
+        ? networkSettings.value(QStringLiteral("Network/WebControlAddress"),
+                                SocketConnectionManager::printLocalIpAddresses()).toString()
+        : QStringLiteral("127.0.0.1");
+    ConnectionManager = new SocketConnectionManager(localIP, port.toInt(), nullptr, 5000,
+                                                      webAddress.trimmed().isEmpty() ? "127.0.0.1" : webAddress.trimmed());
     ConnectionManager->ProjectName = ProjectName;
     ConnectionManager->setIndexFileName(QStringLiteral("Jogging.html"));
+    const auto readStep = [this](const QString& device) {
+        return RobotParameters.value(getIDfromName(device)).Step;
+    };
+    const auto displayStep = [this](const QString& device, float value) {
+        if (selectedDeviceName(DeviceManager::ROBOT) == device)
+            RobotJogControls::displayStep(*ui, value);
+    };
+    m_remoteControl = new RemoteControlApi(m_deviceCommandBroker, {
+        [this, readStep] {
+            QJsonArray devices;
+            for (const auto& device : m_inventoryIds) {
+                QJsonObject info{{"id", device}, {"connected", m_onlineDevices.contains(device)}};
+                if (device.startsWith("robot")) {
+                    info.insert("step", readStep(device));
+                    const auto& variables = VariableManager::instance();
+                    const int rotary = qBound(0, variables.getVarScoped(ProjectName, device + ".DOF", 0).toInt(), 3);
+                    info.insert("rotaryAxes", QStringLiteral("WUV").left(rotary));
+                }
+                devices.append(info);
+            }
+            return devices;
+        },
+        readStep,
+        [this, displayStep](const QString& device, float step) {
+            const int index = getIDfromName(device);
+            if (index < 0) return;
+            while (RobotParameters.size() <= index) RobotParameters.append(RobotPara{});
+            RobotParameters[index].Step = step;
+            displayStep(device, step);
+        },
+        displayStep,
+        [this](const QString& device) { return !m_localJogDevices.contains(device); }
+    }, this);
+    connect(ConnectionManager, &SocketConnectionManager::controlRequest, this,
+            [this](quint64 ticket, const QJsonObject& request, qint64 deadlineNs, const QString& session) {
+        const bool stale = QDeadlineTimer::current(Qt::PreciseTimer).deadlineNSecs() >= deadlineNs;
+        const auto reply = stale && request.value("op").toString() != "jog.stop"
+            ? QJsonObject{{"version", 1}, {"ok", false},
+                          {"error", QJsonObject{{"code", "request_expired"},
+                                                {"message", "The control request arrived too late."}}}}
+            : m_remoteControl->handle(request, session);
+        QMetaObject::invokeMethod(ConnectionManager, "completeControlRequest", Qt::QueuedConnection,
+                                  Q_ARG(quint64, ticket), Q_ARG(QJsonObject, reply));
+    });
+    connect(ConnectionManager, &SocketConnectionManager::controlSessionEnded,
+            m_remoteControl, &RemoteControlApi::endSession);
 
     QThread* thread = new QThread(this);
 
@@ -934,27 +988,118 @@ void RobotWindow::InitSocketConnection()
         ui->leIP->setReadOnly(true);
     });
 
-    // Connect Web Control button
-    connect(ui->pbOpenWebControl, &QPushButton::clicked, [=]()
+    connect(ui->pbOpenWebControl, &QPushButton::clicked, this, [this, allowPhone]()
     {
-        if (!ConnectionManager)
-        {
-            QMessageBox::warning(this, "Web Control", "Connection manager is unavailable.");
-            return;
-        }
+        const auto url = ConnectionManager->controlUrl();
+        const bool phoneReady = !url.isEmpty() && !QHostAddress(url.host()).isLoopback();
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Web Control"));
+        dialog.setMinimumWidth(360);
+        auto* form = new QFormLayout(&dialog);
+        auto* heading = new QLabel(phoneReady ? tr("Pair a phone") : tr("Local Web Control"), &dialog);
+        heading->setProperty("robotSectionTitle", true);
+        form->addRow(heading);
+        auto* hint = new QLabel(url.isEmpty() ? tr("Web Control could not start. Check the configured network address.") :
+            phoneReady ? tr("On the same Wi-Fi, scan the QR to open the controls.") :
+                         tr("Use the local browser, or enable LAN access for a phone."), &dialog);
+        hint->setWordWrap(true);
+        form->addRow(hint);
+        auto* address = new QLineEdit(url.toString(), &dialog);
+        address->setReadOnly(true);
+        form->addRow(tr("Address"), address);
 
-        if (!ConnectionManager->WebServer->isListening())
-        {
-            if (!ConnectionManager->WebServer->listen(QHostAddress(ConnectionManager->hostAddress), 5000))
-            {
-                QMessageBox::warning(this, "Web Control", "Web server is not running. Please start the server first.");
-                return;
+        auto* qrLabel = new QLabel(&dialog);
+        qrLabel->setAlignment(Qt::AlignCenter);
+        qrLabel->setAccessibleName(tr("Web Control pairing QR code"));
+        qrLabel->hide();
+        form->addRow(qrLabel);
+        auto* state = new QLabel(&dialog);
+        state->setAlignment(Qt::AlignCenter);
+        state->setWordWrap(true);
+        form->addRow(state);
+        auto* actions = new QHBoxLayout;
+        auto* renew = new QPushButton(tr("New QR"), &dialog);
+        auto* copy = new QPushButton(tr("Copy pairing link"), &dialog);
+        auto* open = new QPushButton(tr("Open browser"), &dialog);
+        actions->addWidget(renew);
+        actions->addWidget(copy);
+        actions->addWidget(open);
+        form->addRow(actions);
+        UiTheme::setControlRole(phoneReady ? renew : open, QStringLiteral("primary"));
+        renew->setVisible(phoneReady);
+        open->setEnabled(!url.isEmpty());
+
+        auto* lan = new QCheckBox(tr("Allow phone access on a trusted LAN (restart required)"), &dialog);
+        lan->setChecked(QSettings().value(QStringLiteral("Network/AllowWebControlLan"), allowPhone).toBool());
+        connect(lan, &QCheckBox::toggled, &dialog, [](bool enabled) {
+            QSettings().setValue(QStringLiteral("Network/AllowWebControlLan"), enabled);
+        });
+        form->addRow(lan);
+
+        QUrl pairUrl;
+        QTimer expiry;
+        expiry.setSingleShot(true);
+        const auto clear = [&](const QString& text) {
+            expiry.stop();
+            pairUrl.clear();
+            qrLabel->clear();
+            qrLabel->hide();
+            copy->setEnabled(false);
+            state->setText(text);
+        };
+        const auto generate = [&] {
+            if (url.isEmpty()) return;
+            auto* manager = ConnectionManager;
+            QMetaObject::invokeMethod(manager, [&] { pairUrl = manager->issueControlPairingLink(); },
+                                      Qt::BlockingQueuedConnection);
+            if (pairUrl.isEmpty()) return;
+            copy->setText(tr("Copy pairing link"));
+            copy->setEnabled(true);
+            expiry.start(SocketConnectionManager::ControlPairingLifetimeMs);
+            state->setText(tr("One scan · Valid for 2 minutes"));
+#if CV_VERSION_MAJOR > 4 || (CV_VERSION_MAJOR == 4 && \
+    (CV_VERSION_MINOR > 5 || (CV_VERSION_MINOR == 5 && CV_VERSION_REVISION >= 5)))
+            if (phoneReady) {
+                try {
+                    cv::Mat qr;
+                    cv::QRCodeEncoder::create()->encode(pairUrl.toString(QUrl::FullyEncoded).toStdString(), qr);
+                    const QImage data(qr.data, qr.cols, qr.rows, int(qr.step), QImage::Format_Grayscale8);
+                    QImage framed(qr.cols + 8, qr.rows + 8, QImage::Format_RGB32);
+                    framed.fill(Qt::white);
+                    QPainter painter(&framed);
+                    painter.drawImage(4, 4, data);
+                    painter.end();
+                    const int pixels = framed.width() * qMax(1, 250 / framed.width());
+                    qrLabel->setPixmap(QPixmap::fromImage(framed).scaled(pixels, pixels, Qt::KeepAspectRatio,
+                                                                         Qt::FastTransformation));
+                    qrLabel->show();
+                } catch (const cv::Exception&) {
+                    state->setText(tr("QR is unavailable. Use the pairing link."));
+                }
             }
-        }
-
-        QString webUrl = QString("http://%1:5000").arg(ConnectionManager->hostAddress);
-        QDesktopServices::openUrl(QUrl(webUrl));
-        SoftwareLog("Opening web control at: " + webUrl);
+#else
+            if (phoneReady) state->setText(tr("QR is unavailable. Use the pairing link."));
+#endif
+        };
+        connect(renew, &QPushButton::clicked, &dialog, generate);
+        connect(copy, &QPushButton::clicked, &dialog, [&] {
+            if (pairUrl.isEmpty()) return;
+            QApplication::clipboard()->setText(pairUrl.toString(QUrl::FullyEncoded));
+            copy->setText(tr("Link copied"));
+        });
+        connect(open, &QPushButton::clicked, &dialog, [&] {
+            if (!phoneReady || pairUrl.isEmpty()) generate();
+            if (!pairUrl.isEmpty()) QDesktopServices::openUrl(pairUrl);
+        });
+        connect(&expiry, &QTimer::timeout, &dialog, [&] {
+            clear(phoneReady ? tr("QR expired. Select New QR.") : tr("Pairing link expired."));
+        });
+        connect(ConnectionManager, &SocketConnectionManager::controlPairingRedeemed, &dialog, [&] {
+            clear(phoneReady ? tr("Pairing complete. Select New QR to pair another device.") : tr("Pairing complete."));
+        });
+        copy->setEnabled(false);
+        if (!url.isEmpty()) generate();
+        dialog.exec();
     });
 }
 
@@ -991,11 +1136,30 @@ void RobotWindow::InitObjectDetectingModule()
         if (detectingKey.isEmpty())
             detectingKey = QStringLiteral("tracking0");
         if (!valid) {
+            clearHomographyImage();
             m_mappingMatrices.remove(detectingKey);
+            if (m_restoringCameraMapping)
+                return;
+            stopDetectorTracking();
+            invalidateSceneVision();
             VariableManager::instance().updateVarScoped(
                 ProjectName, detectingKey + QStringLiteral(".Calibration.Mapping.IsValid"), false);
             statusBar()->showMessage(reason, 7000);
             SoftwareLog(QStringLiteral("Camera mapping invalidated: ") + reason);
+        }
+        refreshDetectorControls();
+    });
+    connect(m_imagePipelineController, &ImagePipelineController::previewFailed,
+            this, [this](const QString& reason) {
+        m_detectorFault = reason;
+        refreshDetectorControls();
+    });
+    connect(CameraInstance, &Camera::CaptureFailed, this,
+            [this](int tracking, quint64 request, const QString& reason) {
+        if (request == 0 && (tracking < 0 || tracking == m_runningDetectorTrackingId) &&
+            m_detectorFault != reason) {
+            m_detectorFault = reason;
+            refreshDetectorControls();
         }
     });
     m_imagePipelineController->configureWarpCrop(false, false);
@@ -1004,24 +1168,57 @@ void RobotWindow::InitObjectDetectingModule()
                                              intrinsicProfile)) {
         m_imagePipelineController->setIntrinsicCalibration(intrinsicProfile);
     }
-    QString initialDetectingKey = ui->cbSelectedDetecting->currentText();
-    if (initialDetectingKey.isEmpty())
-        initialDetectingKey = QStringLiteral("tracking0");
-    const QString initialMatrixKey = initialDetectingKey + QStringLiteral(".ImageToRealWorldMatrix");
-    if (VariableManager::instance().containsFullKeyScoped(ProjectName, initialMatrixKey)) {
-        const QMatrix savedMatrix = VariableManager::instance()
-            .getVarScoped(ProjectName, initialMatrixKey).value<QMatrix>();
-        m_imagePipelineController->inputMappingMatrix(savedMatrix);
-    }
     if (m_imagePipelineController) {
-        connect(CameraInstance, &Camera::FrameCaptured,
-                m_imagePipelineController, &ImagePipelineController::inputFrame);
+        connect(CameraInstance,&Camera::FrameCaptured,this,[this](VisionFrame frame) {
+            const bool canceled = frame.periodicGeneration &&
+                                  frame.periodicGeneration != CameraInstance->periodicGeneration();
+            const bool wrongTarget = frame.feedsTracking() && frame.requestId == 0 &&
+                (!m_detectorTracking || frame.trackingId != m_runningDetectorTrackingId);
+            if (canceled || wrongTarget) {
+                if (frame.feedsTracking())
+                    QMetaObject::invokeMethod(TrackingManagerInstance,
+                        [manager = TrackingManagerInstance, frame] {
+                            manager->RejectVisionFrame(frame.trackingId, frame.frameId, frame.requestId,
+                                                       QStringLiteral("Periodic detector capture canceled"));
+                        }, Qt::QueuedConnection);
+                return;
+            }
+            if (m_detectorCamera && frame.inputEpoch==m_cameraInputEpoch && frame.isValid()) {
+                const QSize old(m_calibrationFrame.cols,m_calibrationFrame.rows);
+                m_calibrationFrame=frame.image;
+                const QSize current(frame.image.cols,frame.image.rows);
+                const auto key=sceneVisionKey();
+                if (old!=current && !key.isEmpty()) {
+                    auto& vars=VariableManager::instance();
+                    const auto saved=vars.getVarScoped(ProjectName,key+".RawSize").toList();
+                    if (saved.size()==2 && current!=QSize(saved[0].toInt(),saved[1].toInt()))
+                        m_imagePipelineController->invalidateMapping(
+                            tr("Camera capture size changed. Recalibrate the detector input."));
+                    const auto id=detectorInput();
+                    QHash<QString,QVariant> state{{"Camera.Width",current.width()},
+                                                   {"Camera.Height",current.height()}};
+                    if (id.startsWith("camera")) {
+                        state.insert(id+".Capture.ActualWidth",current.width());
+                        state.insert(id+".Capture.ActualHeight",current.height());
+                    }
+                    vars.updateBatchScoped(ProjectName,state,VariableManager::Persistence::Runtime);
+                    if (m_cameraDeviceId==id) refreshCameraDevices();
+                }
+            }
+            m_imagePipelineController->inputFrame(std::move(frame));
+        });
         connect(m_imagePipelineController, &ImagePipelineController::externalFrameReady,
                 ConnectionManager, &SocketConnectionManager::sendVisionFrame);
     } else {
         connect(CameraInstance, SIGNAL(GotImage(cv::Mat)), ImageProcessingInstance->GetNode("GetImageNode"), SLOT(Input(cv::Mat)));
     }
-    connect(CameraInstance, SIGNAL(GotImage(cv::Mat)), this, SLOT(updateCameraInfoDisplay()));
+    connect(CameraInstance, &Camera::VideoFinished, this, [this](quint64 epoch) {
+        if (epoch != m_cameraInputEpoch || m_detectorBackend != "Video")
+            return;
+        StartContinuousCapture(false);
+        m_detectorFault = tr("End of video");
+        refreshDetectorControls();
+    });
 //    connect(CameraInstance, SIGNAL(GotImage(cv::Mat)), ImageProcessingInstance, SLOT(GotImage(cv::Mat)));
 //    connect(this, SIGNAL(GotResizePara(cv::Size)), ImageProcessingInstance, SLOT(GotResizeValue(cv::Size)));
 //    connect(ImageProcessingInstance->GetNode("GetPerspectiveNode"), SIGNAL(HadOutput(cv::Mat)), ImageProcessingInstance, SLOT(GotPerspectiveMatrix(cv::Mat)));
@@ -1081,18 +1278,20 @@ void RobotWindow::InitObjectDetectingModule()
         }
 
     });
+    connect(ui->pbCalibrateImageMapping, &QPushButton::clicked, this, &RobotWindow::openTwoPointCalibration);
     connect(ui->pbCropTool, &QPushButton::clicked, [=](bool checked)
     {
         EditImage(ui->pbWarpTool->isChecked(), ui->pbCropTool->isChecked());
 
     });
 
-    connect(ui->pbWarpTool, &QPushButton::clicked, [=](bool checked)
-    {
-        EditImage(ui->pbWarpTool->isChecked(), ui->pbCropTool->isChecked());
-    });
+    ui->pbWarpTool->setText(tr("Perspective…"));
+    ui->pbWarpTool->setToolTip(tr("Straighten an image with four corners or a chessboard"));
+    connect(ui->pbWarpTool, &QPushButton::clicked, this, &RobotWindow::openPerspectiveTool);
 
-    connect(ui->pbFilterTool, SIGNAL(clicked(bool)), this, SLOT(OpenColorFilterWindow()));
+    ui->pbFilterTool->setToolTip(tr("Box one object to sample its color and size."));
+    ui->pbGetSizeTool->setToolTip(tr("Measure pixels manually. For local detection, use Filter to sample color and size together."));
+    connect(ui->pbFilterTool, &QPushButton::clicked, this, &RobotWindow::OpenColorFilterWindow);
 
     connect(ui->pbClearDetectObjects, &QPushButton::clicked, this, &RobotWindow::ClearDetectObjects);
 
@@ -1132,10 +1331,11 @@ void RobotWindow::InitObjectDetectingModule()
     });
 
     const auto applyTrackingBounds = [this]() {
-        if (!TrackingManagerInstance || TrackingManagerInstance->Trackings.isEmpty())
+        const int index = ui->cbSelectedTracking->currentIndex();
+        if (!TrackingManagerInstance || index < 0 || index >= TrackingManagerInstance->Trackings.size())
             return;
         QMetaObject::invokeMethod(
-            TrackingManagerInstance->Trackings.at(0),
+            TrackingManagerInstance->Trackings.at(index),
             "SetTrackingBounds", Qt::QueuedConnection,
             Q_ARG(float, ui->leLimitMinX->text().toFloat()),
             Q_ARG(float, ui->leLimitMaxX->text().toFloat()),
@@ -1190,9 +1390,8 @@ void RobotWindow::InitObjectDetectingModule()
 
         QString absolutePath = checkAndCreateDir(ui->leImageFolder->text());
 
-        if (CameraInstance && !CameraInstance->CaptureImage.empty()) {
-        saveImageWithUniqueName(CameraInstance->CaptureImage, absolutePath);
-        }
+        if (!m_calibrationFrame.empty())
+            saveImageWithUniqueName(m_calibrationFrame, absolutePath);
     });
 
     connect(ui->tbOpenSaveFolder, &QPushButton::clicked, [=](bool checked)
@@ -1262,6 +1461,8 @@ void RobotWindow::InitObjectDetectingModule()
 
     connect(ui->tbAutoResizeImage, &QToolButton::toggled, [=](bool checked)
     {
+        VariableManager::instance().updateVarScoped(ProjectName,
+            ui->cbSelectedDetecting->currentText() + ".ResizeEnabled", checked);
         if (m_imagePipelineController) {
             m_imagePipelineController->configureAutoResize(checked);
         } else {
@@ -1275,6 +1476,7 @@ void RobotWindow::InitObjectDetectingModule()
             }
         }
     });
+    m_imagePipelineController->configureAutoResize(ui->tbAutoResizeImage->isChecked());
         
     // Image display handled by pipeline controller
     if (m_imagePipelineController) {
@@ -1283,9 +1485,8 @@ void RobotWindow::InitObjectDetectingModule()
         connect(ImageProcessingInstance->GetNode("DisplayImageNode"), SIGNAL(HadOutput(QPixmap)), ui->gvImageViewer, SLOT(SetImage(QPixmap)));
     }
 
-    connect(ParameterPanel, SIGNAL(ColorFilterValueChanged(QList<int>)), m_imagePipelineController, SLOT(inputColorFilterValues(QList<int>)));
-    connect(ParameterPanel, SIGNAL(BlurSizeChanged(int)), m_imagePipelineController, SLOT(inputColorFilterBlur(int)));
-    connect(ParameterPanel, SIGNAL(ColorInverted(bool)), m_imagePipelineController, SLOT(inputColorFilterInvert(bool)));
+    connect(ParameterPanel, &FilterWindow::filterChanged,
+            m_imagePipelineController, &ImagePipelineController::configureColorFilter);
 
     connect(this, SIGNAL(GotObjects(QVector<Object>)), m_imagePipelineController, SLOT(inputVisibleObjects(QVector<Object>)));
     connect(this, &RobotWindow::GotMappingMatrix,
@@ -2221,36 +2422,17 @@ void RobotWindow::InitUIController()
 //        UpdateVariable("V", QString::number(RobotParameters[RbID].V));
         emit Send(DeviceManager::ROBOT, QString("G01 V") + ui->leV->text());});
 
-    connect(ui->pbSubPitch, &QPushButton::clicked, [=](){MoveRobot("V", 0 - RobotParameters[RbID].Step);});
-    connect(ui->pbPlusPitch, &QPushButton::clicked, [=](){MoveRobot("V", RobotParameters[RbID].Step);});
-    connect(ui->pbSubYaw, &QPushButton::clicked, [=](){MoveRobot("U", 0 - RobotParameters[RbID].Step);});
-    connect(ui->pbPlusYaw, &QPushButton::clicked, [=](){MoveRobot("U", RobotParameters[RbID].Step);});
-    connect(ui->pbSubRoll, &QPushButton::clicked, [=](){MoveRobot("W", 0 - RobotParameters[RbID].Step);});
-    connect(ui->pbPlusRoll, &QPushButton::clicked, [=](){MoveRobot("W", RobotParameters[RbID].Step);});
-    connect(ui->pbUp, &QPushButton::clicked, [=](){MoveRobot("Z", RobotParameters[RbID].Step);});
-    connect(ui->pbDown, &QPushButton::clicked, [=](){MoveRobot("Z", 0 - RobotParameters[RbID].Step);});
-    connect(ui->pbForward, &QPushButton::clicked, [=](){MoveRobot("Y", RobotParameters[RbID].Step);});
-    connect(ui->pbBackward, &QPushButton::clicked, [=](){MoveRobot("Y", 0 - RobotParameters[RbID].Step);});
-    connect(ui->pbLeft, &QPushButton::clicked, [=](){MoveRobot("X", 0 - RobotParameters[RbID].Step);});
-    connect(ui->pbRight, &QPushButton::clicked, [=](){MoveRobot("X", RobotParameters[RbID].Step);});
+    RobotJogControls::bind(*ui,
+        [this] { return RobotParameters[RbID].Step; },
+        [this](float step) { RobotParameters[RbID].Step = step; },
+        [this](QChar axis, float step) { MoveRobot(QString(axis), step); },
+        [this](QChar axis, float increment) { Jogging(axis, increment); });
     connect(ui->leVelocity, &QLineEdit::returnPressed, this, &RobotWindow::UpdateVelocity);
     connect(ui->leAccel, &QLineEdit::returnPressed, this, &RobotWindow::UpdateAccel);
     connect(ui->leStartSpeed, &QLineEdit::returnPressed, this, &RobotWindow::UpdateStartSpeed);
     connect(ui->leEndSpeed, &QLineEdit::returnPressed, this, &RobotWindow::UpdateEndSpeed);
     connect(ui->leJerk, &QLineEdit::returnPressed, this, &RobotWindow::UpdateJerk);
 
-    connect(ui->pbContinuousLeft, &QPushButton::pressed, [=](){Jogging("left", true);});
-    connect(ui->pbContinuousLeft, &QPushButton::released, [=](){Jogging("left", false);});
-    connect(ui->pbContinuousRight, &QPushButton::pressed, [=](){Jogging("right", true);});
-    connect(ui->pbContinuousRight, &QPushButton::released, [=](){Jogging("right", false);});
-    connect(ui->pbContinuousForward, &QPushButton::pressed, [=](){Jogging("forward", true);});
-    connect(ui->pbContinuousForward, &QPushButton::released, [=](){Jogging("forward", false);});
-    connect(ui->pbContinuousBackward, &QPushButton::pressed, [=](){Jogging("backward", true);});
-    connect(ui->pbContinuousBackward, &QPushButton::released, [=](){Jogging("backward", false);});
-    connect(ui->pbContinuousUp, &QPushButton::pressed, [=](){Jogging("up", true);});
-    connect(ui->pbContinuousUp, &QPushButton::released, [=](){Jogging("up", false);});
-    connect(ui->pbContinuousDown, &QPushButton::pressed, [=](){Jogging("down", true);});
-    connect(ui->pbContinuousDown, &QPushButton::released, [=](){Jogging("down", false);});
 }
 
 void RobotWindow::InitEvents()
@@ -2660,27 +2842,27 @@ void RobotWindow::ExecuteRequestsFromExternal(QString request)
         {
             if (paras[i + 1] == "Up")
             {
-                ui->pbUp->click();
+                ui->tbStepZPlus->click();
             }
             if (paras[i + 1] == "Down")
             {
-                ui->pbDown->click();
+                ui->tbStepZMinus->click();
             }
             if (paras[i + 1] == "Left")
             {
-                ui->pbLeft->click();
+                ui->tbStepXMinus->click();
             }
             if (paras[i + 1] == "Right")
             {
-                ui->pbRight->click();
+                ui->tbStepXPlus->click();
             }
             if (paras[i + 1] == "Forward")
             {
-                ui->pbForward->click();
+                ui->tbStepYPlus->click();
             }
             if (paras[i + 1] == "Backward")
             {
-                ui->pbBackward->click();
+                ui->tbStepYMinus->click();
             }
             if (paras[i + 1] == "Home")
             {
@@ -2696,9 +2878,10 @@ void RobotWindow::ExecuteRequestsFromExternal(QString request)
 
         if (paras[i] == "Change")
         {
-            if (paras[i + 1] == "Division")
+            if (paras[i + 1] == "Division" && i + 2 < paras.size())
             {
                 RobotParameters[RbID].Step = paras[i + 2].toFloat();
+                RobotJogControls::displayStep(*ui, RobotParameters[RbID].Step);
             }
 
             if (paras[i + 1] == "ConveyorPosition")
@@ -2798,27 +2981,72 @@ void RobotWindow::LoadGcodeFromFileToEditor(const QModelIndex &index)
 
 void RobotWindow::LoadGcode(QString filePath)
 {
+    const int threadId = ui->cbProgramThreadID->currentIndex();
+    if (threadId < 0 || threadId >= GcodeScripts.size())
+        return;
     QFile file(filePath);
-    if (file.open(QIODevice::ReadOnly | QIODevice::Text))
-    {
-        QTextStream stream(&file);
-        QString content = stream.readAll();
-        ui->pteGcodeArea->setPlainText(content);
-
-        int threadId = ui->cbProgramThreadID->currentIndex();
-        GcodeScripts.at(threadId)->SetGcodeScript(content);
-        GcodeScripts.at(threadId)->SetProgramPath(filePath);
-
-        file.close();
-
-        QFileInfo fileInfo(filePath);
-        QString fileName = fileInfo.fileName();
-        ui->twGcodeEditor->setTabText(0, fileName);
-
-
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+        QMessageBox::warning(this, tr("Open program"), file.errorString());
+        return;
     }
-    StandardFormatEditor();
+    QTextStream stream(&file);
+    const QString content = stream.readAll();
+    if (file.error() != QFile::NoError) {
+        QMessageBox::warning(this, tr("Open program"), file.errorString());
+        return;
+    }
+    const QFileInfo info(file);
+    GcodeScripts.at(threadId)->SetGcodeScript(content);
+    GcodeScripts.at(threadId)->SetProgramPath(info.absoluteFilePath());
+    ui->pteGcodeArea->setPlainText(content);
+    ui->twGcodeEditor->setTabText(0, info.fileName());
+    ui->leGcodeExplorer->setText(info.absolutePath());
+    ui->tvGcodeExplorer->setRootIndex(explorerModel.index(info.absolutePath()));
+    ProgramStartPage::rememberFile(ProjectName, info.absoluteFilePath());
+    if (m_programEditorStack) m_programEditorStack->setCurrentIndex(1);
     markGcodeEditorClean();
+}
+
+void RobotWindow::setupProgramStart()
+{
+    auto* layout = ui->verticalLayout;
+    m_programEditorStack = new QStackedWidget(ui->tGcodeEditor);
+    auto* start = new ProgramStartPage;
+    auto* editor = new QWidget;
+    auto* editorLayout = new QVBoxLayout(editor);
+    editorLayout->setContentsMargins(0, 0, 0, 0);
+    // Wrap the entire code view (including Run), not the optional Blocks tab.
+    for (QWidget* part : QList<QWidget*>{ui->robotTitile_16, ui->frame_53}) {
+        layout->removeWidget(part);
+        editorLayout->addWidget(part, part == ui->frame_53 ? 1 : 0);
+    }
+    m_programEditorStack->addWidget(start);
+    m_programEditorStack->addWidget(editor);
+    layout->addWidget(m_programEditorStack);
+    connect(start, &ProgramStartPage::openRequested, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(this, tr("Open program"),
+            ui->leGcodeExplorer->text(), tr("G-Script programs (*.gcode *.gscript *.nc *.txt);;All files (*)"));
+        if (!path.isEmpty()) LoadGcode(path);
+    });
+    const auto newDocument = [this](const QString& source, const QString& title) {
+        const auto worker = GcodeScripts.value(ui->cbProgramThreadID->currentIndex());
+        if (!worker || worker->IsRunning()) return;
+        worker->SetProgramPath(QString());
+        worker->SetGcodeScript(source);
+        ui->pteGcodeArea->setPlainText(source);
+        ui->twGcodeEditor->setTabText(0, title);
+        markGcodeEditorClean();
+        m_programEditorStack->setCurrentIndex(1);
+        ui->pteGcodeArea->setFocus();
+    };
+    connect(start, &ProgramStartPage::exampleRequested, this, [this, newDocument] {
+        newDocument(ProgramStartPage::exampleSource(), tr("First program"));
+    });
+    connect(start, &ProgramStartPage::blankRequested, this, [this, newDocument] {
+        newDocument(QString(), tr("Untitled"));
+    });
+    const QString lastFile = ProgramStartPage::lastFile(ProjectName);
+    if (!lastFile.isEmpty()) LoadGcode(lastFile);
 }
 
 void RobotWindow::SelectGcodeExplorer()
@@ -3119,7 +3347,7 @@ bool RobotWindow::requestRobotAutoConnect(QString* error)
             *error = QStringLiteral("no robot is selected");
         return false;
     }
-    emit ChangeDeviceState(robotId, true, QStringLiteral("auto"));
+    emit ChangeDeviceState(robotId, true, QStringLiteral("auto"), savedSerialBaudrate(robotId));
     return true;
 }
 
@@ -3742,7 +3970,10 @@ void RobotWindow::LoadPlugin()
 
         if (pluginUi) {
             UiTheme::polishWidgetTree(pluginUi);
-            if (descriptor.id == QStringLiteral("deltax.block-programming"))
+            if (descriptor.hasCapability(QStringLiteral("camera.capture")) ||
+                descriptor.id == QStringLiteral("industrialcamera"))
+                m_industrialCameraPanel=pluginUi;
+            else if (descriptor.id == QStringLiteral("deltax.block-programming"))
                 integrateBlockProgrammingPanel(pluginUi);
             else
                 ui->twModule->addTab(pluginUi, descriptor.displayName);
@@ -3886,9 +4117,10 @@ void RobotWindow::AddScriptThread()
 //    connect(GcodeScriptThread, SIGNAL(DeleteAllObjects()), ImageProcessingInstance->GetNode("TrackingObjectsNode"), SLOT(ClearOutput()));
 //    connect(GcodeScriptThread, SIGNAL(DeleteObject(int)), ImageProcessingInstance->GetNode("TrackingObjectsNode"), SLOT(DeleteOutput(int)));
 
-    connect(GcodeScriptThread, &GcodeScript::PauseCamera, this, [this](){ CameraTimer.stop();});
+    connect(GcodeScriptThread, &GcodeScript::PauseCamera, this,
+            [this](){ StartContinuousCapture(false); });
     connect(GcodeScriptThread, &GcodeScript::ResumeCamera, this,
-            [this](){ CameraTimer.start(ui->leCaptureInterval->text().toInt());});
+            [this](){ StartContinuousCapture(true); });
     connect(GcodeScriptThread, &GcodeScript::CaptureCamera, CameraInstance, &Camera::GeneralCapture);
     connect(GcodeScriptThread, &GcodeScript::CaptureAndDetectRequest, CameraInstance, &Camera::CaptureAndDetect);
 
@@ -3991,11 +4223,15 @@ void RobotWindow::InitTrackingThread()
     connect(DeviceManagerInstance, &DeviceManager::GotEncoderPosition, TrackingManagerInstance, &TrackingManager::SetEncoderPosition);
     connect(DeviceManagerInstance, &DeviceManager::GotEncoderPosition,
             this, &RobotWindow::OnEncoderPositionReceived, Qt::QueuedConnection);
+    connect(DeviceManagerInstance, &DeviceManager::EncoderUnavailable,
+            TrackingManagerInstance, &TrackingManager::SetEncoderUnavailable);
+    connect(DeviceManagerInstance, &DeviceManager::EncoderUnavailable, this, [this](int id) {
+        m_encoderLastSampleEpochMs.remove(id);
+        VariableManager::instance().updateVarScoped(ProjectName, QString("Encoder.%1.Fresh").arg(id),
+                                                    false, VariableManager::Persistence::Runtime);
+    });
     connect(ConnectionManager, &SocketConnectionManager::objectUpdated,
             TrackingManagerInstance, &TrackingManager::AddObject,
-            Qt::UniqueConnection);
-    connect(ConnectionManager, SIGNAL(blobUpdated(QStringList)),
-            ImageProcessingInstance->GetNode("GetObjectsNode"), SLOT(Input(QStringList)),
             Qt::UniqueConnection);
 }
 
@@ -4006,6 +4242,8 @@ void RobotWindow::AddTrackingThread()
     tracking->ID = TrackingManagerInstance->Trackings.count();
     if (tracking->ID > 0)
         tracking->ListName = QString("#Objects%1").arg(tracking->ID + 1);
+    tracking->EncoderName = VariableManager::instance().getVarScoped(ProjectName,
+        QString("tracking%1.EncoderSource").arg(tracking->ID), "encoder0").toString();
 
     const QString realtimePrefix = QString("tracking%1.Realtime.").arg(tracking->ID);
     tracking->publishIntervalMs = qBound(0, VariableManager::instance()
@@ -4028,7 +4266,8 @@ void RobotWindow::AddTrackingThread()
             tracking, &Tracking::StartRealtimeMonitor);
 
 
-    connect(ui->pbSaveTrackingManager, &QPushButton::clicked, this, &RobotWindow::SaveTrackingManager);
+    connect(ui->pbSaveTrackingManager, &QPushButton::clicked, this, &RobotWindow::SaveTrackingManager,
+            Qt::UniqueConnection);
     connect(ui->cbReverseEncoderValue, SIGNAL(clicked(bool)), tracking, SLOT(SetEncoderReverse(bool)));
 
     const QString trackingOwner = QString("tracking/%1").arg(tracking->ID);
@@ -4037,7 +4276,7 @@ void RobotWindow::AddTrackingThread()
         if (m_deviceCommandBroker) {
             m_deviceCommandBroker->Submit(trackingOwner, device, command,
                                           DeviceCommandBroker::Origin::Tracking,
-                                          false, 5000);
+                                          true, 5000);
         }
     });
     connect(tracking, SIGNAL(UpdateTrackingDone()), TrackingManagerInstance, SLOT(OnDoneUpdateTracking()));
@@ -4047,8 +4286,18 @@ void RobotWindow::AddTrackingThread()
             TrackingManagerInstance, &TrackingManager::OnDetectionFrameRejected);
     connect(tracking, &Tracking::SnapshotPublished, this,
             [this](int id, const QVector<ObjectInfo>& objects) {
+        if (m_detectorTracking && m_runningDetectorTrackingId == id) {
+            auto* active = TrackingManagerInstance->Trackings.value(id);
+            const QString health = active ? active->HealthStatus() : QString();
+            if (m_detectorTrackingHealth != health) {
+                m_detectorTrackingHealth = health;
+                refreshDetectorControls();
+            }
+        }
         if (!ui || ui->cbSelectedTracking->currentIndex() != id)
             return;
+        if (m_scene)
+            m_scene->setTrackingObjects(objects, QStringLiteral("robot0"));
 
         if (ui->cbAutoUpdateObjectsDisplay->currentIndex() == 1)
             ObjectModel->setObjectInfoList(objects);
@@ -4079,6 +4328,9 @@ void RobotWindow::AddTrackingThread()
     tracking->DistanceThreshold = ui->leDistanceThreshold->text().toFloat();
     TrackingManagerInstance->Trackings.append(tracking);
     trackingThread->start();
+    refreshDetectorTrackingTargets();
+    if (m_scene)
+        refreshSceneTracking();
 
     // Keep detection list name in sync with the currently created tracking
     if (ui && ui->leDetectingObjectListName)
@@ -4102,6 +4354,10 @@ void RobotWindow::LoadTrackingThread()
     ui->leSelectedTrackingObjectList->setText(tracking->GetListName());
     ui->cbTrackingEncoderSource->setCurrentText(tracking->GetEncoderName());
     ui->leVectorName->setText(tracking->GetVectorName());
+    if (m_scene) {
+        refreshSceneTrackingSelector();
+        m_scene->setTrackingObjects(tracking->getTrackedObjectsCopy(), QStringLiteral("robot0"));
+    }
 
     const QString prefix = QString("tracking%1.Realtime.").arg(id);
     VariableManager& variables = VariableManager::instance();
@@ -4146,20 +4402,22 @@ void RobotWindow::LoadGeneralSettings()
         for (int id = 0; id < 20; id++)
         {
             QString prefix = ProjectName + "." + device + QString::number(id);
+            if (m_inventoryIds.contains(device + QString::number(id)))
+                QMetaObject::invokeMethod(DeviceManagerInstance, "EnsureRegistered", Qt::QueuedConnection,
+                                          Q_ARG(int, i), Q_ARG(int, id));
 
             if (VariableManager::instance().containsSubKey(prefix))
             {
+                const QString name = device + QString::number(id);
+                if (device == "encoder")
+                    applyEncoderRoute(name);
                 QString comName = VariableManager::instance().getVar(prefix + ".COM.Name", "NONE").toString();
                 QString state = VariableManager::instance().getVar(prefix + ".COM.State", false).toString();
 
                 if (state == "open" && comName != "NONE")
                 {
-                    emit ChangeDeviceState(device + QString::number(id), true, comName);
+                    emit ChangeDeviceState(name, true, comName, savedSerialBaudrate(name));
                 }
-            }
-            else
-            {
-                break;
             }
         }
     }
@@ -4191,13 +4449,11 @@ void RobotWindow::LoadRobotSettings()
     int savedDOFIndex = VariableManager::instance().getVar(robotPrefix + ".DOF", 0).toInt();
     if (savedDOFIndex >= 0 && savedDOFIndex < ui->cbRobotDOF->count())
     {
-        const QSignalBlocker blocker(ui->cbRobotDOF);
         ui->cbRobotDOF->setCurrentIndex(savedDOFIndex);
     }
     
     // Reset flag after loading
     isLoadingSettings = false;
-    isCameraLoaded = false;
 }
 
 void RobotWindow::LoadJoggingSettings(QSettings *setting)
@@ -4217,25 +4473,75 @@ void RobotWindow::Load3DSettings(QSettings *setting)
 
 void RobotWindow::LoadExternalDeviceSettings()
 {
+    loadConveyorSettings();
+    loadEncoderSettings();
+}
+
+void RobotWindow::loadConveyorSettings()
+{
     //---- Conveyor -----
     QString prefix = ProjectName + "." + ui->cbSelectedConveyor->currentText() + ".";
 
     ui->cbConveyorType->setCurrentIndex(VariableManager::instance().getVar(prefix + "ConveyorType").toInt());
+    // Loading a device's saved mode must never send M310 to the conveyor.
+    const QSignalBlocker blockMode(ui->cbConveyorMode);
     ui->cbConveyorMode->setCurrentIndex(VariableManager::instance().getVar(prefix + "ConveyorMode").toInt());
     ui->leConveyorXSpeed->setText(VariableManager::instance().getVar(prefix + "ConveyorSpeed").toString());
     ui->leConveyorXPosition->setText(VariableManager::instance().getVar(prefix + "ConveyorPosition").toString());
     ui->leConveyorXAbsolutePosition->setText(VariableManager::instance().getVar(prefix + "ConveyorAbsolutePosition").toString());
+    for (auto* field : {ui->pbStartCustomConveyor1Command, ui->pbStopCustomConveyor1Command,
+                        ui->pbStartCustomConveyor2Command, ui->pbStopCustomConveyor2Command,
+                        ui->pbStartCustomConveyor3Command, ui->pbStopCustomConveyor3Command}) {
+        if (field->property("defaultCommand").isValid())
+            field->setText(VariableManager::instance().getVar(prefix + "Commands." + field->objectName(),
+                                                              field->property("defaultCommand")).toString());
+    }
+}
 
-    //---- Encoder -----
+void RobotWindow::loadEncoderSettings()
+{
+    const QString encoder = ui->cbSelectedEncoder->currentText();
+    if (!encoder.startsWith("encoder"))
+        return;
+    const QSignalBlocker blockType(ui->cbEncoderType);
+    const QSignalBlocker blockLink(ui->cbLinkToConveyorX);
+    const QSignalBlocker blockSource(ui->cbConveyorLinkToEncoder);
+    const QSignalBlocker blockChannel(ui->sbConveyorEncoderChannel);
+    const auto& variables = VariableManager::instance();
+    const auto value = [&](const QString& key, const QVariant& fallback = {}) {
+        return variables.getVarScoped(ProjectName, encoder + "." + key, fallback);
+    };
+    ui->cbEncoderType->setCurrentIndex(value("EncoderType", 0).toInt());
+    ui->cbLinkToConveyorX->setCheckState(static_cast<Qt::CheckState>(value("ConveyorLinkToEncoder", 0).toInt()));
+    const int sourceIndex = ui->cbConveyorLinkToEncoder->findText(value("ConveyorSource", "conveyor0").toString());
+    ui->cbConveyorLinkToEncoder->setCurrentIndex(qMax(0, sourceIndex));
+    ui->sbConveyorEncoderChannel->setValue(value("ConveyorChannel", getIDfromName(encoder) + 1).toInt());
+    ui->leEncoderInterval->setText(value("Interval").toString());
+    ui->leEncoderVelocity->setText(value("Velocity").toString());
+    ChangeEncoderType(ui->cbEncoderType->currentIndex());
+}
 
-    prefix = ProjectName + "." + ui->cbSelectedEncoder->currentText() + ".";
-
-    ui->cbEncoderType->setCurrentIndex(VariableManager::instance().getVar(prefix + "EncoderType").toInt());
-    Qt::CheckState checkState = static_cast<Qt::CheckState>(VariableManager::instance().getVar(prefix + "ConveyorLinkToEncoder").toInt());
-    ui->cbLinkToConveyorX->setCheckState(checkState);
-    ui->leEncoderInterval->setText(VariableManager::instance().getVar(prefix + "Interval").toString());
-    ui->leEncoderVelocity->setText(VariableManager::instance().getVar(prefix + "Velocity").toString());
-
+void RobotWindow::applyEncoderRoute(const QString& encoder)
+{
+    if (encoder.isEmpty())
+        return;
+    const auto& variables = VariableManager::instance();
+    const int type = variables.getVarScoped(ProjectName, encoder + ".EncoderType", 0).toInt();
+    const bool linked = variables.getVarScoped(ProjectName, encoder + ".ConveyorLinkToEncoder", 0).toInt() == Qt::Checked;
+    QString source = (type == ui->cbEncoderType->findText("Sub Encoder") ||
+                            (type == ui->cbEncoderType->findText("X Encoder") && linked))
+        ? variables.getVarScoped(ProjectName, encoder + ".ConveyorSource", "conveyor0").toString()
+        : QString();
+    if (!source.isEmpty() && ui->cbConveyorLinkToEncoder->findText(source) < 0)
+        source = QStringLiteral("conveyor0");
+    const int channel = qBound(1, variables.getVarScoped(ProjectName, encoder + ".ConveyorChannel",
+                                                        getIDfromName(encoder) + 1).toInt(), 3);
+    m_deviceCommandBroker->SetDeviceRoute(encoder, source, channel);
+    QMetaObject::invokeMethod(DeviceManagerInstance, "SetEncoderLinkedConveyor", Qt::QueuedConnection,
+                              Q_ARG(int, getIDfromName(encoder)),
+                              Q_ARG(int, source.isEmpty() ? -1 : getIDfromName(source)),
+                              Q_ARG(int, channel));
+    refreshSceneTracking();
 }
 
 void RobotWindow::LoadTerminalSettings(QSettings *setting)
@@ -4253,6 +4559,8 @@ void RobotWindow::LoadGcodeEditorSettings(QSettings *setting)
 void RobotWindow::LoadObjectDetectorSetting()
 {
     QString prefix = ProjectName + "." + ui->cbSelectedDetecting->currentText() + ".";
+    if (ParameterPanel)
+        ParameterPanel->SetProfile(ui->cbSelectedDetecting->currentText());
 
     ui->gvImageViewer->LoadSetting(prefix);
 
@@ -4295,6 +4603,7 @@ void RobotWindow::LoadObjectDetectorSetting()
 
     ui->leImageWidth->setText(VariableManager::instance().getVar(prefix + "ResizeWidth", ui->leImageWidth->text()).toString());
     ui->leImageHeight->setText(VariableManager::instance().getVar(prefix + "ResizeHeight", ui->leImageHeight->text()).toString());
+    ui->tbAutoResizeImage->setChecked(VariableManager::instance().getVar(prefix + "ResizeEnabled", true).toBool());
 
     emit GotResizePara(cv::Size(ui->leImageWidth->text().toInt(), ui->leImageHeight->text().toInt()));
 
@@ -4550,7 +4859,7 @@ void RobotWindow::SavePluginSetting(QSettings *setting)
 
 void RobotWindow::InitDefaultValue()
 {
-    ChangeEncoderType(0);
+    ChangeEncoderType(ui->cbEncoderType->currentIndex());
 
     ui->pbSaveTrackingManager->click();
 
@@ -4558,13 +4867,10 @@ void RobotWindow::InitDefaultValue()
     ui->twDevices->setCurrentIndex(0);
 
     baseFontSize = ui->cbGScriptEditorZoom->font().pointSize();
-    StandardFormatEditor();
     ui->cbGScriptEditorZoom->setCurrentIndex(2); // select "100%" and emit currentIndexChanged
     markGcodeEditorClean();
 
     ChangeRobotModel(ui->cbRobotModel->currentIndex());
-    SelectImageProviderOption(0);
-
     //------ Hide UI ----
     ui->fCapturingImages->setVisible(false);
     ui->lwImageList->setVisible(false);
@@ -4584,9 +4890,14 @@ bool RobotWindow::eventFilter(QObject* watched, QEvent* event)
 {
     if (ui && watched == ui->splitter_2->handle(1)
         && event->type() == QEvent::MouseButtonDblClick) {
-        resetWorkspaceSplitter();
+        m_preferredDeviceShare = -1.0;
+        QSettings().remove(deviceShareKey);
+        setDeviceDockVisible(true, true);
+        applyWorkspaceSplit();
         return true;
     }
+    if (ui && watched == ui->splitter_2 && event->type() == QEvent::Resize)
+        applyWorkspaceSplit();
 
     return QMainWindow::eventFilter(watched, event);
 }
@@ -4606,7 +4917,6 @@ void RobotWindow::updateModuleTabLabels()
         { 1, "Object Detector", "Vision" },
         { 2, "Calibration", "Calibrate" },
         { 3, "Drawing", "Draw" },
-        { 4, "Plugins", "Plugins" },
     };
 
     for (const ModuleTabLabel &label : labels) {
@@ -4623,18 +4933,34 @@ void RobotWindow::updateModuleTabLabels()
 
 void RobotWindow::setupResponsiveShell()
 {
-    ui->splitter_2->setChildrenCollapsible(true);
-    ui->splitter_2->setCollapsible(0, true);
+    // Hide the contents, not the splitter child: Qt otherwise hides the
+    // adjacent handle too, taking the only way to reopen Device with it.
+    auto* deviceSlot = new QWidget;
+    auto* deviceLayout = new QVBoxLayout(deviceSlot);
+    deviceLayout->setContentsMargins(0, 0, 0, 0);
+    deviceLayout->addWidget(ui->DeviceTabManagerWidget);
+    ui->splitter_2->insertWidget(0, deviceSlot);
+    ui->splitter_2->setCollapsible(0, false);
     ui->splitter_2->setCollapsible(1, true);
-    ui->splitter_2->setHandleWidth(10);
-    ui->splitter_2->setStretchFactor(0, 3);
-    ui->splitter_2->setStretchFactor(1, 2);
+    ui->splitter_2->setHandleWidth(workspaceHandleWidth);
+    ui->splitter_2->setStretchFactor(0, 1);
+    ui->splitter_2->setStretchFactor(1, 1);
+    const double savedShare = QSettings().value(deviceShareKey, -1.0).toDouble();
+    if (savedShare > 0.0 && savedShare <= 1.0)
+        m_preferredDeviceShare = savedShare;
     ui->splitter_2->handle(1)->setToolTip(
-        tr("Drag to resize the workspace and device panel. Double-click to reset."));
-    ui->splitter_2->handle(1)->setAccessibleName(tr("Workspace and device panel divider"));
+        tr("Drag to resize the device panel and workspace. Double-click to reset."));
+    ui->splitter_2->handle(1)->setAccessibleName(tr("Device panel and workspace divider"));
     ui->splitter_2->handle(1)->installEventFilter(this);
     connect(ui->splitter_2, &QSplitter::splitterMoved, this,
-            [this](int, int) { updateModuleTabLabels(); });
+            [this](int, int) {
+        const auto sizes = ui->splitter_2->sizes();
+        if (!ui->DeviceTabManagerWidget->isHidden() && sizes.size() == 2 && sizes[0] > 0) {
+            m_preferredDeviceShare = double(sizes[0]) / (sizes[0] + sizes[1]);
+            QSettings().setValue(deviceShareKey, m_preferredDeviceShare);
+        }
+        updateModuleTabLabels();
+    });
 
     auto* corner = new QWidget(ui->twModule);
     corner->setObjectName(QStringLiteral("workspaceCornerControls"));
@@ -4652,19 +4978,18 @@ void RobotWindow::setupResponsiveShell()
     m_systemBarToggle->setFixedSize(30, 30);
     m_systemBarToggle->setAccessibleName(tr("System controls"));
 
-    m_deviceDockToggle = new QToolButton(corner);
+    auto* handle = ui->splitter_2->handle(1);
+    auto* handleLayout = new QVBoxLayout(handle);
+    handleLayout->setContentsMargins(0, 0, 0, 0);
+    m_deviceDockToggle = new QToolButton(handle);
     m_deviceDockToggle->setObjectName(QStringLiteral("deviceDockToggle"));
     m_deviceDockToggle->setAutoRaise(true);
-    m_deviceDockToggle->setCheckable(true);
-    m_deviceDockToggle->setIcon(
-        QIcon(QStringLiteral(":/icon/icons8_split_vertical_32px.png")));
-    m_deviceDockToggle->setIconSize(QSize(16, 16));
-    m_deviceDockToggle->setProperty("iconOnly", true);
-    m_deviceDockToggle->setFixedSize(30, 30);
-    m_deviceDockToggle->setAccessibleName(tr("Device panel"));
+    m_deviceDockToggle->setFocusPolicy(Qt::StrongFocus);
+    m_deviceDockToggle->setCursor(Qt::PointingHandCursor);
+    m_deviceDockToggle->setFixedSize(workspaceHandleWidth, 44);
+    handleLayout->addWidget(m_deviceDockToggle, 0, Qt::AlignCenter);
 
     cornerLayout->addWidget(m_systemBarToggle);
-    cornerLayout->addWidget(m_deviceDockToggle);
     ui->twModule->setCornerWidget(corner, Qt::TopRightCorner);
 
     connect(m_systemBarToggle, &QToolButton::clicked, this, [this]() {
@@ -4677,6 +5002,7 @@ void RobotWindow::setupResponsiveShell()
             [this](int) { updateResponsiveLayout(); });
 
     updateShellToggleState();
+    ui->splitter_2->installEventFilter(this);
 }
 
 void RobotWindow::updateResponsiveLayout()
@@ -4686,7 +5012,7 @@ void RobotWindow::updateResponsiveLayout()
 
     // At laptop-sized widths the work area is more valuable than two permanent
     // side-by-side control surfaces. Both panels remain one click away.
-    const bool compactWorkspace = width() < 1380;
+    const bool compactWorkspace = width() < compactWindowWidth;
     if (!m_deviceDockUserOverride)
         setDeviceDockVisible(!compactWorkspace);
     if (!m_systemBarUserOverride)
@@ -4705,36 +5031,24 @@ void RobotWindow::setDeviceDockVisible(bool visible, bool userInitiated)
         return;
     }
 
-    if (!visible) {
-        const QList<int> currentSizes = ui->splitter_2->sizes();
-        if (currentSizes.size() == 2 && currentSizes.at(1) > 0)
-            m_splitterSizesBeforeDeviceHide = currentSizes;
-        ui->DeviceTabManagerWidget->hide();
-    } else {
-        ui->DeviceTabManagerWidget->show();
-        if (width() >= 1380 && m_splitterSizesBeforeDeviceHide.size() == 2) {
-            ui->splitter_2->setSizes(m_splitterSizesBeforeDeviceHide);
-        } else {
-            resetWorkspaceSplitter();
-        }
-    }
+    ui->splitter_2->widget(0)->setMaximumWidth(visible ? QWIDGETSIZE_MAX : 0);
+    ui->DeviceTabManagerWidget->setVisible(visible);
+    applyWorkspaceSplit();
     updateModuleTabLabels();
     updateShellToggleState();
 }
 
-void RobotWindow::resetWorkspaceSplitter()
+void RobotWindow::applyWorkspaceSplit()
 {
-    if (!ui || !ui->splitter_2 || ui->DeviceTabManagerWidget->isHidden())
+    if (!ui || !ui->splitter_2)
         return;
 
     const int available = qMax(0, ui->splitter_2->width() - ui->splitter_2->handleWidth());
-    if (width() < 1380) {
-        // Keep jogging controls practical when the dock is explicitly opened
-        // in a compact window.
-        ui->splitter_2->setSizes({available / 2, available / 2});
-    } else {
-        ui->splitter_2->setSizes({available * 3 / 5, available * 2 / 5});
-    }
+    const double share = m_preferredDeviceShare > 0.0 ? m_preferredDeviceShare
+        : (width() < compactWindowWidth ? 0.5 : 0.35);
+    const int deviceWidth = ui->DeviceTabManagerWidget->isHidden() ? 0 : qRound(available * share);
+    ui->splitter_2->setSizes({deviceWidth, available - deviceWidth});
+    updateModuleTabLabels();
 }
 
 void RobotWindow::setSystemBarVisible(bool visible, bool userInitiated)
@@ -4756,9 +5070,10 @@ void RobotWindow::updateShellToggleState()
     }
     if (m_deviceDockToggle) {
         const bool visible = !ui->DeviceTabManagerWidget->isHidden();
-        m_deviceDockToggle->setChecked(visible);
-        m_deviceDockToggle->setToolTip(
-            visible ? tr("Hide device panel") : tr("Show device panel"));
+        const QString action = visible ? tr("Hide device panel") : tr("Show device panel");
+        m_deviceDockToggle->setArrowType(visible ? Qt::LeftArrow : Qt::RightArrow);
+        m_deviceDockToggle->setToolTip(action);
+        m_deviceDockToggle->setAccessibleName(action);
     }
 }
 
@@ -5076,6 +5391,10 @@ void RobotWindow::setupPointToolWorkspace()
     toolLayout->insertWidget(insertIndex++, ui->gbTrackingManager);
 
     // Similarity-transform terminology.
+    auto* pickSimilarity = new QPushButton(tr("Pick points on image…"), ui->gbCameraCalibration_2);
+    pickSimilarity->setObjectName("similarityPickOnImage");
+    ui->verticalLayout_62->insertWidget(1, pickSimilarity, 0, Qt::AlignLeft);
+    connect(pickSimilarity, &QPushButton::clicked, this, &RobotWindow::openTwoPointCalibration);
     ui->label_165->setText(tr("Transform variable"));
     ui->label_166->setText(tr("Camera image (px)"));
     ui->label_200->setText(tr("Robot workspace (mm)"));
@@ -5231,6 +5550,7 @@ void RobotWindow::setupPointToolWorkspace()
     ui->pbCalVector->setText(tr("Calculate Scaled Vector"));
     ui->pbAddVector->setText(tr("Save Vector Variable"));
     ui->pbCalculateTestPoint->setText(tr("Transform Test Point"));
+    setupHomographyEditor();
     ui->pbAddVariablePoint->setText(tr("Append Robot Position"));
     ui->pbSaveTrackingManager->setText(tr("Apply Tracking Settings"));
     ui->pbAddCalibrationPoint->setText(tr("Add Pair"));
@@ -5391,7 +5711,6 @@ void RobotWindow::SetMainStackedWidgetAndPages(QStackedWidget *mainStack, QWidge
     this->MainWindowPage = mainPage;
     this->FullDisplayPage = fullDisplayPage;
     this->FullDisplayLayout = fullDisplayLayout;
-    connect(ui->twDevices, SIGNAL(tabBarDoubleClicked(int)), this, SLOT(MaximizeTab(int)));
     connect(ui->twModule, SIGNAL(tabBarDoubleClicked(int)), this, SLOT(MaximizeTab(int)));
     updateModuleTabLabels();
 }
@@ -5450,6 +5769,15 @@ void RobotWindow::ActivateButtonByName(const QString &buttonName)
 
 void RobotWindow::ActiveWidgetByName(QString type, QString name, QString action)
 {
+    // An already-open Web Control page can still send the former widget IDs.
+    if (type == "QToolButton" || type == "QPushButton") {
+        static const QHash<QString, QString> legacyStepButtons = {
+            {"pbLeft", "tbStepXMinus"}, {"pbRight", "tbStepXPlus"},
+            {"pbBackward", "tbStepYMinus"}, {"pbForward", "tbStepYPlus"},
+            {"pbDown", "tbStepZMinus"}, {"pbUp", "tbStepZPlus"},
+        };
+        name = legacyStepButtons.value(name, name);
+    }
     SoftwareLog(QString("ActiveWidgetByName called: %1 %2 %3").arg(type).arg(name).arg(action));
     qDebug() << "ActiveWidgetByName called:" << type << name << action;
     
@@ -5524,6 +5852,11 @@ void RobotWindow::ActiveWidgetByName(QString type, QString name, QString action)
         {
             qDebug() << "Checking QRadioButton:" << name;
             SoftwareLog(QString("Successfully checked QRadioButton: %1").arg(name));
+            if (RobotJogControls::isPreset(*ui, button)) {
+                // A displayed hold preset may not be the stored step. Honor
+                // an explicit browser selection even when it looks selected.
+                RobotJogControls::displayStep(*ui, RobotParameters[RbID].Step);
+            }
             button->setChecked(true);
             buttonFound = true;
         }
@@ -5690,6 +6023,20 @@ void RobotWindow::GetDeviceInfo(QString json)
     QString gcode = jsonObject.value("gcode").toString();
 
     const QString transportDevice = device.toLower() + QString::number(id);
+    const bool wasOnline = m_onlineDevices.contains(transportDevice);
+    if (state == QStringLiteral("open") || state == QStringLiteral("close")) {
+        if (state == QStringLiteral("open")) {
+            m_onlineDevices.insert(transportDevice);
+            addInventoryDevice(transportDevice);
+        } else {
+            m_onlineDevices.remove(transportDevice);
+        }
+        if (wasOnline != m_onlineDevices.contains(transportDevice)
+            || m_inventoryPorts.value(transportDevice) != com_name) {
+            m_inventoryPorts.insert(transportDevice, com_name);
+            refreshDeviceInventory();
+        }
+    }
     if (state == QStringLiteral("open")) {
         // GetInfo is also emitted for ordinary position/settings updates. Only
         // a new transport session can restore response correlation after Stop.
@@ -5698,11 +6045,22 @@ void RobotWindow::GetDeviceInfo(QString json)
                 m_deviceCommandBroker->ResetDeviceCommunication(transportDevice))
                 m_connectedBrokerTransports.insert(transportDevice);
         }
-    } else {
+    } else if (state == QStringLiteral("close")) {
         m_connectedBrokerTransports.remove(transportDevice);
+        m_localJogDevices.remove(transportDevice);
         if (m_deviceCommandBroker)
             m_deviceCommandBroker->HandleDeviceUnavailable(
-                transportDevice, QStringLiteral("Device transport disconnected"));
+                transportDevice, jsonObject.value("connection_error").toString());
+    }
+
+    if (gcode == QStringLiteral("connect")) {
+        const int baudrate = jsonObject.value("baudrate").toInt();
+        if (state == QStringLiteral("open") && baudrate > 0) {
+            VariableManager::instance().updateVarScoped(ProjectName, transportDevice + ".COM.Baudrate", baudrate);
+            VariableManager::instance().scheduleSave();
+        } else if (state == QStringLiteral("close")) {
+            SoftwareLog(tr("%1 connection failed: %2").arg(transportDevice, jsonObject.value("connection_error").toString()));
+        }
     }
 
             QString devicePrefix = getDevicePrefix(device, id);
@@ -5772,7 +6130,7 @@ void RobotWindow::GetDeviceInfo(QString json)
 
         ui->lbComName->setText(jsonObject.value("com_name").toString());
 
-        if (state == QStringLiteral("open") && gcode.contains("connect"))
+        if (!wasOnline && state == QStringLiteral("open") && gcode == QStringLiteral("connect"))
         {
             emit Send(DeviceManager::ROBOT, "Position");
         }
@@ -5865,56 +6223,6 @@ void RobotWindow::GetDeviceResponse(QString idName, QString response)
         DisplayTextFromExternalMCU(response);
     }
 
-    if (idName.contains("conveyor"))
-    {
-        if (response.contains("P"))
-        {
-            int id = response.mid(1,1).toInt();
-            float value = response.mid(3).toFloat();
-
-            if (getIDfromName(ui->cbSelectedEncoder->currentText()) == id)
-            {
-                ui->leEncoderCurrentPosition->setText(
-                    QString::number(applyEncoderCalibration(id, value), 'f', 4));
-            }
-        }
-    }
-
-    if (idName.contains("encoder"))
-    {
-
-
-        idName = idName.mid(7);
-        if (response.contains("P"))
-        {
-            int index = idName.toInt();
-            QString value;
-            if (response.contains(":"))
-            {
-                value = response.mid(3);
-            }
-            else
-            {
-                value = response.mid(1);
-            }
-
-            if (ui->cbSelectedEncoder->currentIndex() == index)
-            {
-                const float calibratedValue = applyEncoderCalibration(index, value.toFloat());
-                // ----- Scheduled Encoder ---------
-                if (qAbs(calibratedValue - scheduledStartEncoderValue) > ui->leScheduledDistance->text().toFloat() && isScheduledEncoder == true)
-                {
-                    submitManualDeviceCommand(ui->leScheduledGcode->text(),
-                                              QStringLiteral("manual/scheduled-encoder"));
-                    isScheduledEncoder = false;
-                    ui->pbStartScheduledEncoder->setText("Start");
-                }
-                // ---------------------------------
-
-                ui->leEncoderCurrentPosition->setText(QString::number(calibratedValue, 'f', 4));
-            }
-        }
-    }
 }
 
 void RobotWindow::UpdateVarToView(QString fullKey, QVariant value)
@@ -5946,7 +6254,212 @@ void RobotWindow::UpdateObjectsToView()
 
 void RobotWindow::Load3DComponents()
 {
+    m_scene = new CellScene(ProjectName, ui->twModule);
+    ui->twModule->insertTab(4, m_scene, tr("Cell 3D")); // After the four built-in workspaces, before plugins.
+    connect(m_scene, &CellScene::deviceSelected, this, [this](const QString& id) {
+        // Highlight the same inventory row without changing the active jog/command target.
+        for (int i=0; i<m_inventoryList->topLevelItemCount(); ++i) {
+            auto* row=m_inventoryList->topLevelItem(i);
+            if (row->data(0,Qt::UserRole).toString()==id) {
+                m_deviceNavigation->setCurrentIndex(0);
+                m_inventoryList->setCurrentItem(row);
+                m_inventoryList->scrollToItem(row);
+                break;
+            }
+        }
+    });
+    connect(m_cellSupervisor, &CellSupervisor::ActiveOwnersChanged, m_scene,
+            [this](const QStringList& owners){m_scene->setApplyLocked(!owners.isEmpty());});
+    m_scene->setApplyLocked(!m_cellSupervisor->activeOwners().isEmpty());
+    connect(m_scene, &CellScene::poseApplied, this, [this](const QString& id) {
+        if (id.startsWith("conveyor") || id == QStringLiteral("robot0"))
+            refreshSceneTracking();
+    });
+    connect(m_cellSupervisor, &CellSupervisor::ActiveOwnersChanged, this,
+            [this](const QStringList& owners) {
+        m_trackingConveyor->setEnabled(owners.isEmpty());
+        if (owners.isEmpty())
+            refreshSceneTracking();
+    });
+    m_trackingConveyor = new QComboBox(ui->fTrackingManager);
+    m_trackingConveyor->setObjectName("trackingSceneConveyor");
+    m_trackingConveyor->setToolTip(tr("Use the applied Cell 3D conveyor +X direction for this tracking list."));
+    auto* label = new QLabel(tr("Conveyor direction"), ui->fTrackingManager);
+    label->setBuddy(m_trackingConveyor);
+    const int row = ui->gridLayout_16->rowCount();
+    ui->gridLayout_16->addWidget(label, row, 0);
+    ui->gridLayout_16->addWidget(m_trackingConveyor, row, 1, 1, 2);
+    connect(m_trackingConveyor, qOverload<int>(&QComboBox::activated), this, [this](int n) {
+        auto& vars=VariableManager::instance();
+        vars.updateVarScoped(ProjectName, QString("tracking%1.CellConveyor")
+            .arg(ui->cbSelectedTracking->currentIndex()), m_trackingConveyor->itemData(n));
+        vars.scheduleSave();
+        refreshSceneTracking();
+    });
+    connect(m_imagePipelineController,&ImagePipelineController::detectorImageReady,
+            m_scene,[this](const QPixmap& image) {
+        if (!m_detectorFault.isEmpty()) {
+            m_detectorFault.clear();
+            refreshDetectorControls();
+        }
+        const QSize previous = m_sceneImageSize;
+        m_sceneImageSize = image.size();
+        updateCameraInfoDisplay();
+        const QString key = sceneVisionKey();
+        if (key.isEmpty()) return;
+        const auto saved = VariableManager::instance().getVarScoped(ProjectName,key+".Size").toList();
+        if (previous != m_sceneImageSize && saved.size() == 2 &&
+            QSize(saved[0].toInt(),saved[1].toInt()) != m_sceneImageSize)
+            m_imagePipelineController->invalidateMapping(tr("Processing image size changed. Recalibrate the detector input."));
+        acceptHomographyImage(image);
+    });
+    refreshDeviceInventory();
+    refreshDetectorCameraRouting();
+}
 
+void RobotWindow::industrialSceneConnection(bool connected, QString name)
+{
+    const auto previous=m_liveIndustrialCamera;
+    m_liveIndustrialCamera = connected ? CellScene::rememberCamera(ProjectName,
+        "industrial:"+name, name) : QString();
+    auto& vars=VariableManager::instance();
+    if (!previous.isEmpty() && previous!=m_liveIndustrialCamera)
+        vars.updateVarScoped(ProjectName,previous+".Connected",false,VariableManager::Persistence::Runtime);
+    if (!m_liveIndustrialCamera.isEmpty())
+        vars.updateVarScoped(ProjectName,m_liveIndustrialCamera+".Connected",true,VariableManager::Persistence::Runtime);
+    refreshDeviceInventory();
+    refreshDetectorCameraRouting();
+    if (connected && detectorInput()==m_liveIndustrialCamera && !CameraTimer.isActive()) {
+        ui->pbStartAcquisition->setChecked(true);
+        StartContinuousCapture(true);
+    }
+}
+
+void RobotWindow::industrialSceneSources(QStringList names)
+{
+    for (const auto& name : names)
+        if (!name.isEmpty())
+            CellScene::rememberCamera(ProjectName,"industrial:"+name,name);
+    refreshDeviceInventory();
+}
+
+void RobotWindow::refreshSceneTrackingSelector()
+{
+    if (!m_trackingConveyor)
+        return;
+    const QSignalBlocker block(m_trackingConveyor);
+    const auto selected = VariableManager::instance().getVarScoped(ProjectName,
+        QString("tracking%1.CellConveyor").arg(ui->cbSelectedTracking->currentIndex())).toString();
+    m_trackingConveyor->clear();
+    m_trackingConveyor->addItem(tr("Automatic"), QString());
+    m_trackingConveyor->addItem(tr("Direction-vector variable"), QStringLiteral("manual"));
+    for (const QString& id : std::as_const(m_inventoryIds)) {
+        if (id.startsWith("conveyor"))
+            m_trackingConveyor->addItem(tr("Conveyor %1 · Cell 3D").arg(getIDfromName(id)+1), id);
+    }
+    if (!selected.isEmpty() && m_trackingConveyor->findData(selected) < 0)
+        m_trackingConveyor->addItem(tr("%1 (unavailable)").arg(selected), selected);
+    m_trackingConveyor->setCurrentIndex(selected.isEmpty() ? 0 : m_trackingConveyor->findData(selected));
+}
+
+void RobotWindow::refreshSceneTracking()
+{
+    if (!m_scene || !TrackingManagerInstance || !m_cellSupervisor->activeOwners().isEmpty())
+        return;
+    auto& vars=VariableManager::instance();
+    QStringList conveyors;
+    for (const auto& id : std::as_const(m_inventoryIds))
+        if (id.startsWith("conveyor")) conveyors.append(id);
+    const auto robot=m_scene->appliedTransform("robot0");
+    for (Tracking* tracking : std::as_const(TrackingManagerInstance->Trackings)) {
+        const QString prefix=QString("tracking%1.").arg(tracking->ID);
+        const QString encoder=vars.getVarScoped(ProjectName,prefix+"EncoderSource","encoder0").toString();
+        const int type=vars.getVarScoped(ProjectName,encoder+".EncoderType",0).toInt();
+        const bool linked=vars.getVarScoped(ProjectName,encoder+".ConveyorLinkToEncoder",0).toInt()==Qt::Checked;
+        const QString route=(type==ui->cbEncoderType->findText("Sub Encoder") ||
+                            (type==ui->cbEncoderType->findText("X Encoder") && linked))
+            ? vars.getVarScoped(ProjectName,encoder+".ConveyorSource","conveyor0").toString() : QString();
+        const QString conveyor=CellCalibration::trackingConveyor(conveyors,
+            vars.getVarScoped(ProjectName,prefix+"CellConveyor").toString(),route);
+        QVector3D direction;
+        if (m_scene->hasAppliedPose(conveyor))
+            direction=CellCalibration::trackingDirection(m_scene->appliedTransform(conveyor),robot);
+        QMetaObject::invokeMethod(tracking,"SetSceneDirection",Qt::QueuedConnection,Q_ARG(QVector3D,direction));
+    }
+}
+
+QString RobotWindow::sceneVisionKey() const
+{
+    const auto id=detectorInput();
+    if (id.isEmpty()) return {};
+    return QStringLiteral("Cell.Vision.%1.%2").arg(ui->cbSelectedDetecting->currentText(),id);
+}
+
+void RobotWindow::refreshSceneVision()
+{
+    if (!m_scene)
+        return;
+    const auto key=sceneVisionKey();
+    if (key.isEmpty()) {
+        m_scene->setVisionFootprint({}, {}, {});
+        return;
+    }
+    auto& vars=VariableManager::instance();
+    const QString id=key.section('.',-1);
+    const auto points=vars.getVarScoped(ProjectName,key+".Points").value<QPolygonF>();
+    auto method=vars.getVarScoped(ProjectName,key+".Method").toString();
+    const auto camera=vars.getVarScoped(ProjectName,id+".DisplayName").toString();
+    if (!camera.isEmpty())
+        method+=QStringLiteral(" · ")+camera;
+    const bool valid=vars.getVarScoped(ProjectName,key+".Valid").toBool();
+    m_scene->setVisionFootprint(valid?points:QPolygonF(),method,QStringLiteral("robot0"));
+}
+
+bool RobotWindow::storeSceneVision(const QTransform& matrix, bool negativeY, const QString& method,
+                                   SceneMappingKind kind, bool flipImageY)
+{
+    if (!m_scene || !m_sceneImageSize.isValid() || sceneVisionKey().isEmpty())
+        return false; // Startup restores the pipeline before any processed image.
+    const auto points=CellCalibration::footprint(matrix,m_sceneImageSize,negativeY);
+    if (points.isEmpty()) {
+        statusBar()->showMessage(tr("No finite calibrated coverage for this image."),6000);
+        return false;
+    }
+    const auto key=sceneVisionKey();
+    const bool projective = kind == SceneMappingKind::Homography;
+    const auto mappingKind = projective ? QStringLiteral("projective") :
+        kind == SceneMappingKind::Similarity ? QStringLiteral("similarity") : QStringLiteral("affine");
+    QHash<QString,QVariant> fields{
+        {key+".Points",QVariant::fromValue(points)}, {key+".Method",method},
+        {key+".Size",QVariantList{m_sceneImageSize.width(),m_sceneImageSize.height()}},
+        {key+".Valid",true}, {key+".MappingValid",true},
+        {key+".NegativeY",negativeY},
+        {key+".MappingKind",mappingKind},
+        {key+(projective ? ".ProjectiveMapping" : ".Mapping"),QVariant::fromValue(matrix)}
+    };
+    if (kind == SceneMappingKind::Similarity)
+        fields.insert(key+".SimilarityFlipY", flipImageY);
+    if (!m_calibrationFrame.empty())
+        fields.insert(key+".RawSize",QVariantList{m_calibrationFrame.cols,m_calibrationFrame.rows});
+    auto& vars=VariableManager::instance();
+    vars.updateBatchScoped(ProjectName,fields);
+    vars.scheduleSave();
+    refreshSceneVision();
+    return true;
+}
+
+void RobotWindow::invalidateSceneVision()
+{
+    if (!m_scene || sceneVisionKey().isEmpty())
+        return;
+    const auto key=sceneVisionKey();
+    auto& vars=VariableManager::instance();
+    if (vars.getVarScoped(ProjectName,key+".Valid").toBool() ||
+        vars.getVarScoped(ProjectName,key+".MappingValid").toBool()) {
+        vars.updateBatchScoped(ProjectName,{{key+".Valid",false},{key+".MappingValid",false}});
+        vars.scheduleSave();
+    }
+    refreshSceneVision();
 }
 
 QString RobotWindow::promptSerialPortPath(const QString& dialogTitle, const QString& defaultPath)
@@ -5999,13 +6512,37 @@ QString RobotWindow::promptSerialPortPath(const QString& dialogTitle, const QStr
     return separatorIndex > -1 ? item.left(separatorIndex) : item.trimmed();
 }
 
+int RobotWindow::savedSerialBaudrate(const QString& device) const
+{
+    const int baudrate = VariableManager::instance()
+        .getVarScoped(ProjectName, device + ".COM.Baudrate", DefaultBaudrate).toInt();
+    return baudrate > 0 ? baudrate : DEFAULT_BAUDRATE;
+}
+
+int RobotWindow::promptSerialBaudrate(const QString& device)
+{
+    bool accepted = false;
+    const QString text = QInputDialog::getText(this, tr("Select Baudrate"), tr("Baudrate:"),
+        QLineEdit::Normal, QString::number(savedSerialBaudrate(device)), &accepted);
+    if (!accepted)
+        return 0;
+    bool valid = false;
+    const int baudrate = text.toInt(&valid);
+    if (!valid || baudrate <= 0) {
+        QMessageBox::warning(this, tr("Connection Error"), tr("Invalid baudrate value."));
+        return 0;
+    }
+    return baudrate;
+}
+
 void RobotWindow::ConnectRobot()
 {
     try {
     if (ui->tbAutoScanRobot->isChecked() == true)
     {
         OpenLoadingPopup();
-            emit ChangeDeviceState(ui->cbSelectedRobot->currentText(), (ui->pbConnectRobot->text() == "Connect")?true:false, "auto");
+            const auto robot = ui->cbSelectedRobot->currentText();
+            emit ChangeDeviceState(robot, ui->pbConnectRobot->text() == "Connect", "auto", savedSerialBaudrate(robot));
         return;
     }
 
@@ -6039,31 +6576,19 @@ void RobotWindow::ConnectRobot()
             return;
         }
 
-        bool ok2;
-        QString baudrate = QInputDialog::getText(nullptr, tr("Select Baudrate"), tr("Baudrate:"), QLineEdit::Normal, "115200", &ok2, Qt::Dialog | Qt::MSWindowsFixedSizeDialogHint);
-        
-        if (!ok2 || baudrate.isEmpty())
-        {
-            return; // User cancelled
-        }
-
-        // Validate baudrate
-        bool validBaudrate = false;
-        int baudrateValue = baudrate.toInt(&validBaudrate);
-        if (!validBaudrate || baudrateValue <= 0)
-        {
-            QMessageBox::warning(this, tr("Connection Error"), tr("Invalid baudrate value."));
+        const QString robot = ui->cbSelectedRobot->currentText();
+        const int baudrateValue = promptSerialBaudrate(robot);
+        if (baudrateValue == 0)
             return;
-        }
 
         // Disable button during connection attempt
         ui->pbConnectRobot->setEnabled(false);
         ui->pbConnectRobot->setText("Connecting...");
 
-        emit ChangeDeviceState(ui->cbSelectedRobot->currentText(), true, comName);
+        emit ChangeDeviceState(robot, true, comName, baudrateValue);
 
         // Re-enable button after a timeout (will be updated by device response)
-        QTimer::singleShot(5000, [this]() {
+        QTimer::singleShot(5000, this, [this]() {
             if (ui->pbConnectRobot->text() == "Connecting...")
             {
                 ui->pbConnectRobot->setEnabled(true);
@@ -6091,6 +6616,8 @@ void RobotWindow::ConnectRobot()
 
 void RobotWindow::SelectImageProviderOption(int option)
 {
+    if (m_detectorCamera)
+        return; // The legacy provider combo is hidden; stable camera IDs own routing.
     ui->fImageSource->setHidden(true);
     ui->fWebcamSource->setHidden(true);
 
@@ -6105,6 +6632,8 @@ void RobotWindow::SelectImageProviderOption(int option)
 
     QString prefix = ProjectName + "." + ui->cbSelectedDetecting->currentText() + ".";
     UpdateVariable(prefix + "ImageSource", text);
+    m_sceneImageSize = QSize();
+    refreshSceneVision();
 //    VariableManager::instance().updateVar(prefix + "ImageSource",text);
 
     QString cameraSource = QStringLiteral("Other");
@@ -6457,22 +6986,15 @@ void RobotWindow::OpenGcodeReference()
 
 void RobotWindow::ChangeSelectedRobot(int id)
 {
-    if (ui->cbSelectedRobot->currentText() == "+")
-    {
-        QStandardItemModel *model = qobject_cast<QStandardItemModel*>(ui->cbSelectedRobot->model());
-        QStandardItem *item = model->item(id);
-        item->setText(QString("robot") + QString::number(id));
-
-        RobotPara robotPara;
-        RobotParameters.append(robotPara);
-
-        ui->cbSelectedRobot->addItem("+");
-    }
+    while (RobotParameters.size() <= id)
+        RobotParameters.append(RobotPara{});
 
     QMetaObject::invokeMethod(DeviceManagerInstance, "SetSelectedDevice",
                               Qt::QueuedConnection,
                               Q_ARG(int, DeviceManager::ROBOT), Q_ARG(int, id));
     RbID = id;
+    if (isRobotParametersValid())
+        RobotJogControls::displayStep(*ui, RobotParameters[RbID].Step);
     m_selectedRobotConnected = false;
     updateHomeAvailability();
 
@@ -6588,6 +7110,7 @@ void RobotWindow::SaveProgram()
     }
 
     script->SetProgramPath(savedPath);
+    ProgramStartPage::rememberFile(ProjectName, savedPath);
     ui->twGcodeEditor->setTabText(0, QFileInfo(savedPath).fileName());
     markGcodeEditorClean();
 }
@@ -6728,6 +7251,10 @@ void RobotWindow::HighLineCurrentLine(int pos)
 
 void RobotWindow::OnEditorTextChanged()
 {
+    // Drawing, plugins and remote editor imports can supply a document too.
+    if (m_programEditorStack && m_programEditorStack->currentIndex() == 0 &&
+        !ui->pteGcodeArea->document()->isEmpty())
+        m_programEditorStack->setCurrentIndex(1);
     if (gscriptValidationTimer)
         gscriptValidationTimer->start();
 
@@ -6998,6 +7525,8 @@ void RobotWindow::MoveRobot(QString gcode)
 
 void RobotWindow::MoveRobot(QString axis, float step)
 {
+    if (m_remoteControl && m_remoteControl->ownsJog(selectedDeviceName(DeviceManager::ROBOT)))
+        return;
     float value = RobotParameters[RbID].Get(axis) + step;
     RobotParameters[RbID].Set(axis, value);
 
@@ -7358,7 +7887,8 @@ void RobotWindow::UpdateGcodeValueToDeviceUI(QString deviceName, QString gcode)
 void RobotWindow::ChangeConveyorType(int index)
 {
     QString prefix = getSelectedDevicePrefix("Conveyor");
-    updateVariableOptimized(prefix + "ConveyorType", index);
+    if (sender() == ui->cbConveyorType)
+        VariableManager::instance().updateVar(prefix + "ConveyorType", index);
 
     ui->fConveyorX->setHidden(true);
     ui->fConveyorXHub->setHidden(true);
@@ -7404,14 +7934,7 @@ void RobotWindow::ChangeConveyorType(int index)
 
 void RobotWindow::ChangeSelectedConveyor(int id)
 {
-    if (ui->cbSelectedConveyor->currentText() == "+")
-    {
-        QStandardItemModel *model = qobject_cast<QStandardItemModel*>(ui->cbSelectedConveyor->model());
-        QStandardItem *item = model->item(id);
-        item->setText(QString::number(id));
-
-        ui->cbSelectedConveyor->addItem("+");
-    }
+    loadConveyorSettings();
 
     QMetaObject::invokeMethod(DeviceManagerInstance, "SetSelectedDevice",
                               Qt::QueuedConnection,
@@ -7449,27 +7972,29 @@ void RobotWindow::ConnectEncoder()
     const QString comName = promptSerialPortPath(tr("Serial Connection"));
     if (!comName.isEmpty())
     {
-        bool ok2; Q_UNUSED(ok2);
-        QString baudrate = QInputDialog::getText(nullptr, tr("Select Baudrate"), tr("Baudrate:"), QLineEdit::Normal, "115200", &ok2);
-        emit ChangeDeviceState(ui->cbSelectedEncoder->currentText(), true, comName);
+        const QString device = ui->cbSelectedEncoder->currentText();
+        if (const int baudrate = promptSerialBaudrate(device))
+            emit ChangeDeviceState(device, true, comName, baudrate);
     }
 }
 
 void RobotWindow::ReadEncoder()
 {
-    int id = ui->cbSelectedEncoder->currentText().toInt();
-    if (ui->cbEncoderType->currentText() == "Sub Encoder")
+    const int id = getIDfromName(ui->cbSelectedEncoder->currentText());
+    if (ui->cbEncoderType->currentText() == "Sub Encoder" ||
+        (ui->cbEncoderType->currentText() == "X Encoder" && ui->cbLinkToConveyorX->isChecked()))
     {
-        QString cmd = QString("M422 C%1").arg(id + 1);
-        emit Send(DeviceManager::CONVEYOR, cmd);
+        QString cmd = QString("M422 C%1").arg(ui->sbConveyorEncoderChannel->value());
+        emit Send(DeviceManager::ENCODER, cmd);
     }
-    if (ui->cbEncoderType->currentText() == "X Encoder")
+    else if (ui->cbEncoderType->currentText() == "X Encoder")
     {
         emit Send(DeviceManager::ENCODER, "M317");
     }
     if (ui->cbEncoderType->currentText() == "Virtual Encoder")
     {
-        QMetaObject::invokeMethod(TrackingManagerInstance->Trackings[id], "GetVirtualEncoderPosition", Qt::QueuedConnection);
+        if (auto* tracking = TrackingManagerInstance->Trackings.value(id))
+            QMetaObject::invokeMethod(tracking, "GetVirtualEncoderPosition", Qt::QueuedConnection);
     }
 }
 
@@ -7479,21 +8004,19 @@ void RobotWindow::SetEncoderAutoRead()
     updateVariableOptimized(prefix + "Interval", ui->leEncoderInterval->text());
 
     int interval = ui->leEncoderInterval->text().toInt();
-    int id = ui->cbSelectedEncoder->currentText().toInt();
+    const int id = getIDfromName(ui->cbSelectedEncoder->currentText());
 
-    if (ui->cbEncoderType->currentText() == "Sub Encoder")
+    if (ui->cbEncoderType->currentText() == "Sub Encoder" ||
+        (ui->cbEncoderType->currentText() == "X Encoder" && ui->cbLinkToConveyorX->isChecked()))
     {
-        QString cmd = QString("M421 C%1:%2").arg(id + 1).arg(interval);
-        emit Send(DeviceManager::CONVEYOR, cmd);
+        QString cmd = QString("M421 C%1:%2").arg(ui->sbConveyorEncoderChannel->value()).arg(interval);
+        emit Send(DeviceManager::ENCODER, cmd);
     }
-    if (ui->cbEncoderType->currentText() == "X Encoder")
+    else if (ui->cbEncoderType->currentText() == "X Encoder")
     {
         if (interval < 0)
             interval = 0;
         emit Send(DeviceManager::ENCODER, QString("M317 T%1").arg(interval));
-
-        if (interval == 0)
-            emit Send(DeviceManager::ENCODER, QString("M317").arg(interval));
     }
     if (ui->cbEncoderType->currentText() == "Virtual Encoder")
     {
@@ -7521,14 +8044,13 @@ void RobotWindow::ResetEncoderPosition()
     QString interval = ui->leEncoderInterval->text();
     int selectedEncoderID = ui->cbSelectedEncoder->currentIndex();
 
-    if (ui->cbEncoderType->currentText() == "Sub Encoder")
+    if (ui->cbEncoderType->currentText() == "Sub Encoder" ||
+        (ui->cbEncoderType->currentText() == "X Encoder" && ui->cbLinkToConveyorX->isChecked()))
     {
-        QString name = ui->cbSelectedEncoder->currentText();
-
-        QString cmd = QString("M423 C%1").arg(name);
-        emit Send(DeviceManager::CONVEYOR, cmd);
+        const int channel = ui->sbConveyorEncoderChannel->value();
+        emit Send(DeviceManager::ENCODER, QString("M423 C%1").arg(channel));
     }
-    if (ui->cbEncoderType->currentText() == "X Encoder")
+    else if (ui->cbEncoderType->currentText() == "X Encoder")
     {
         emit Send(DeviceManager::ENCODER, "M316 0");
 //        ui->pbSetEncoderInterval->clicked(true);
@@ -7746,6 +8268,12 @@ void RobotWindow::OnEncoderPositionReceived(int id, float rawValue)
     if (ui->cbSelectedEncoder->currentText() == QStringLiteral("+") ||
         getIDfromName(ui->cbSelectedEncoder->currentText()) != id)
         return;
+    if (isScheduledEncoder &&
+        qAbs(calibrated - scheduledStartEncoderValue) > ui->leScheduledDistance->text().toFloat()) {
+        submitManualDeviceCommand(ui->leScheduledGcode->text(), QStringLiteral("manual/scheduled-encoder"));
+        isScheduledEncoder = false;
+        ui->pbStartScheduledEncoder->setText("Start");
+    }
     ui->leEncoderCurrentPosition->setText(QString::number(calibrated, 'f', 4));
     CalculateEncoderVelocity(id, calibrated);
 }
@@ -7807,53 +8335,31 @@ void RobotWindow::UpdateCursorPosition(float x, float y)
 
 void RobotWindow::StartContinuousCapture(bool isCheck)
 {
-    try {
-        QString prefix = ProjectName + "." + ui->cbSelectedDetecting->currentText() + ".";
-        
-    if (isCheck == true)
-    {
-            // Check if camera is loaded first
-            if ((CameraInstance->RunningCamera == -1 && CameraInstance->Source == "Webcam") ||
-                (ui->cbSourceForImageProvider->currentText()=="Phone Camera" && !isCameraLoaded))
-            {
-                SoftwareLog("Warning: No camera loaded. Please load a camera first.");
-                ui->pbStartAcquisition->setChecked(false);
-                return;
-            }
-            
-            // Start continuous capture
-        ui->lbCameraState->setEnabled(true);
-        CameraInstance->IsCameraPause = false;
-            
-            // Validate capture interval
-            int interval = ui->leCaptureInterval->text().toInt();
-            if (interval < 10 || interval > 10000)
-            {
-                interval = 500; // Default to 500ms
-                ui->leCaptureInterval->setText("500");
-                SoftwareLog("Invalid capture interval, reset to 500ms");
-            }
-            
-            CameraTimer.start(interval);
-        UpdateVariable(prefix + "IsOpen", true);
-            SoftwareLog(QString("Continuous capture started with %1ms interval").arg(interval));
-    }
-    else
-    {
-            // Stop continuous capture
-        CameraInstance->IsCameraPause = true;
-        CameraTimer.stop();
-        UpdateVariable(prefix + "IsOpen", false);
-            SoftwareLog("Continuous capture stopped");
+    if (m_detectorTracking)
+        stopDetectorTracking();
+    m_detectorFault.clear();
+    if (isCheck) {
+        if (m_detectorCamera && (m_detectorBackend == "Offline" || m_detectorBackend.isEmpty())) {
+            refreshDetectorControls();
+            return;
         }
-        
-    } catch (const std::exception& e) {
-        SoftwareLog(QString("Error in StartContinuousCapture: %1").arg(e.what()));
-        ui->pbStartAcquisition->setChecked(false);
-    } catch (...) {
-        SoftwareLog("Unknown error in StartContinuousCapture");
-        ui->pbStartAcquisition->setChecked(false);
+        ui->lbCameraState->setEnabled(true);
+        int interval = ui->leCaptureInterval->text().toInt();
+        if (interval < 10 || interval > 10000) {
+            interval = 500;
+            ui->leCaptureInterval->setText(QString::number(interval));
+        }
+        CameraTimer.start(interval);
+        SoftwareLog(QStringLiteral("Preview started (%1 ms)").arg(interval));
+    } else {
+        CameraTimer.stop();
+        CameraInstance->cancelPeriodicCaptures();
+        m_imagePipelineController->cancelPreview();
+        SoftwareLog(QStringLiteral("Preview paused"));
     }
+    VariableManager::instance().updateVarScoped(ProjectName,
+        ui->cbSelectedDetecting->currentText() + ".IsOpen", isCheck, VariableManager::Persistence::Runtime);
+    refreshDetectorControls();
 }
 
 void RobotWindow::ChangeOutputDisplay(QString outputName)
@@ -7873,82 +8379,7 @@ void RobotWindow::ChangeOutputDisplay(QString outputName)
 
 void RobotWindow::LoadWebcam()
 {
-    if(ui->cbSourceForImageProvider->currentText()=="Phone Camera" && !isCameraLoaded){
-        PhoneCameraDialog dialog(CameraInstance->phoneServer,this);
-        if(dialog.exec()!=QDialog::Accepted){ui->pbLoadCamera->setChecked(false);return;}
-        QMetaObject::invokeMethod(CameraInstance,[camera=CameraInstance]{camera->SetSource("Phone Camera");},Qt::BlockingQueuedConnection);
-        isCameraOpenPending=true;
-        ++cameraOpenRequestId;
-        UpdateCameraConnectedState(true,cameraOpenRequestId);
-        return;
-    }
-    // Debug: Log current button state
-    SoftwareLog(QString("LoadWebcam called - Button text: '%1', Checked: %2, isCameraLoaded: %3")
-                .arg(ui->pbLoadCamera->text())
-                .arg(ui->pbLoadCamera->isChecked() ? "true" : "false")
-                .arg(isCameraLoaded ? "true" : "false"));
-    
-    // Check if camera is currently loaded using internal flag
-    if (isCameraLoaded)
-    {
-        // Stop camera
-        SoftwareLog("Stopping camera...");
-        
-        if (CameraTimer.isActive())
-        {
-            SoftwareLog("Stopping active camera capture...");
-        }
-        
-        // Call the improved StopCapture function
-        StopCapture();
-    }
-    else
-    {
-        // Load camera
-        SoftwareLog("Loading camera...");
-
-        bool ok;
-        int cameraID = CameraSelectionDialog::getCameraID(this, &ok);
-
-        if (ok && cameraID >= 0)
-        {
-            SoftwareLog(QString("Loading camera %1...").arg(cameraID));
-
-            CameraInstance->RunningCamera = cameraID;
-            CameraInstance->Width = ui->leImageWidth->text().toInt();
-            CameraInstance->Height = ui->leImageHeight->text().toInt();
-            isCameraOpenPending = true;
-            cameraOpenRequestId++;
-
-            OpenLoadingPopup();
-            CameraOpenTimeoutTimer.start(8000);
-            QMetaObject::invokeMethod(CameraInstance, "OpenCamera",
-                                      Q_ARG(int, cameraID),
-                                      Q_ARG(int, cameraOpenRequestId));
-
-            QString prefix = ProjectName + "." + ui->cbSelectedDetecting->currentText() + ".";
-            UpdateVariable(prefix + "CameraID", cameraID);
-        }
-        else
-        {
-            // User cancelled or invalid camera
-            CameraOpenTimeoutTimer.stop();
-            isCameraOpenPending = false;
-            ui->pbLoadCamera->setChecked(false);
-            CameraInstance->IsCameraPause = false;
-            CameraInstance->RunningCamera = -1;
-            isCameraLoaded = false;  // Reset internal flag
-            
-            if (!ok)
-            {
-                SoftwareLog("Camera selection cancelled");
-    }
-    else
-    {
-                SoftwareLog("Invalid camera ID selected");
-            }
-        }
-    }
+    connectCameraDevice();
 }
 
 void RobotWindow::LoadImages()
@@ -7959,29 +8390,29 @@ void RobotWindow::LoadImages()
     if (imageNames.empty())
         return;
 
+    if (!cameraEditsAllowed() || detectorInput()!=QStringLiteral("media"))
+        return;
+
     if (imageNames.at(0).contains(".avi") || imageNames.at(0).contains(".mp4"))
     {
         bool opened = false;
-        int actualWidth = 0;
-        int actualHeight = 0;
         const QString videoPath = imageNames.first();
         const int requestedWidth = ui->leImageWidth->text().toInt();
         const int requestedHeight = ui->leImageHeight->text().toInt();
         QMetaObject::invokeMethod(CameraInstance,
                                   [camera = CameraInstance, videoPath, requestedWidth,
-                                   requestedHeight, &opened, &actualWidth, &actualHeight]() {
+                                  requestedHeight, &opened]() {
             opened = camera->OpenVideoFile(videoPath, requestedWidth, requestedHeight);
-            actualWidth = camera->Width;
-            actualHeight = camera->Height;
         }, Qt::BlockingQueuedConnection);
         if (!opened) {
             SoftwareLog(QStringLiteral("Cannot open video file: %1").arg(videoPath));
             return;
         }
-        ui->leImageWidth->setText(QString::number(actualWidth));
-        ui->leImageHeight->setText(QString::number(actualHeight));
-
-        CameraTimer.start(ui->leCaptureInterval->text().toInt());
+        m_detectorUsesVideo=true;
+        m_detectorBackend.clear();
+        invalidateSceneVision();
+        refreshDetectorCameraRouting();
+        StartContinuousCapture(true);
     }
     else
     {
@@ -8018,6 +8449,10 @@ void RobotWindow::LoadImages()
                                       [camera = CameraInstance, loadedImages]() {
                 camera->SetImages(loadedImages);
             }, Qt::BlockingQueuedConnection);
+            m_detectorUsesVideo=false;
+            m_detectorBackend.clear();
+            invalidateSceneVision();
+            refreshDetectorCameraRouting();
         } else {
             qDebug() << "Warning: No valid images loaded, CaptureImage remains empty";
             return;
@@ -8040,75 +8475,98 @@ void RobotWindow::LoadImages()
 
 void RobotWindow::StopCapture()
 {
-    try {
-        CameraOpenTimeoutTimer.stop();
-        isCameraOpenPending = false;
-
-        // Stop camera timer first
+    if (!m_liveVisionCamera.isEmpty() || (!m_detectorCamera && isCameraLoaded))
+        disconnectLocalCamera();
+    else if (!m_detectorCamera) {
         CameraTimer.stop();
-        
-        // Update UI state
-    ui->lbCameraState->setEnabled(false);
-    ui->pbLoadCamera->setText("Load Camera");
-    ui->pbLoadCamera->setChecked(false);
-    ui->pbStartAcquisition->setChecked(false);
-
-        // Stop different camera types safely
-        if (CameraInstance->Source == "Webcam" || CameraInstance->Source == "Video" || CameraInstance->Source == "Phone Camera")
-        {
-            QMetaObject::invokeMethod(CameraInstance, "ReleaseCamera",
-                                      Qt::BlockingQueuedConnection);
-        }
-        else if (CameraInstance->Source == "Industrial Camera")
-        {
-            // Stop industrial camera if plugin exists
-            if (industrialCameraPlugin)
-            {
-                QMetaObject::invokeMethod(industrialCameraPlugin, "StopCapture", Qt::QueuedConnection);
-            }
-        }
-        
-        // Reset camera state
-        CameraInstance->RunningCamera = -1;
-        CameraInstance->IsCameraPause = false;
-        CameraInstance->OriginWidth = 0;
-        CameraInstance->OriginHeight = 0;
-        isCameraLoaded = false;  // Reset internal flag
-
-        QHash<QString, QVariant> cameraState;
-        cameraState.insert(QStringLiteral("Camera.Connected"), false);
-        cameraState.insert(QStringLiteral("Camera.State"), QStringLiteral("STOPPED"));
-        cameraState.insert(QStringLiteral("Camera.UpdatedAt"),
-                           QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
-        VariableManager::instance().updateBatchScoped(
-            ProjectName, cameraState, VariableManager::Persistence::Runtime);
-        
-        // Update settings
-    QString prefix = ProjectName + "." + ui->cbSelectedDetecting->currentText() + ".";
-    UpdateVariable(prefix + "IsOpen", false);
-        UpdateVariable(prefix + "CameraID", -1);
-        
-        // Log the action
-        SoftwareLog("Camera stopped successfully");
-        
-    } catch (const std::exception& e) {
-        SoftwareLog(QString("Error stopping camera: %1").arg(e.what()));
-    } catch (...) {
-        SoftwareLog("Unknown error occurred while stopping camera");
+        ui->pbStartAcquisition->setChecked(false);
     }
 }
 
 void RobotWindow::OpenColorFilterWindow()
 {
-    if (m_imagePipelineController) {
-        connect(m_imagePipelineController, &ImagePipelineController::colorFilterInputReady,
-                ParameterPanel, &FilterWindow::SetImage,
-                Qt::UniqueConnection);
-        m_imagePipelineController->requestColorFilterInput();
-    } else {
-        ParameterPanel->SetImage(ImageProcessingInstance->GetNode("ColorFilterNode")->GetInputImage());
+    const auto key = sceneVisionKey();
+    const auto epoch = m_cameraInputEpoch;
+    const auto available = [this, key, epoch] {
+        return !key.isEmpty() && key == sceneVisionKey() && epoch == m_cameraInputEpoch &&
+               !m_detectorBackend.isEmpty() && m_detectorBackend != QStringLiteral("Offline") &&
+               ui->cbDetectingAlgorithm->currentText() != QStringLiteral("External Script") &&
+               cameraEditsAllowed() && !m_detectorTracking;
+    };
+    if (!ParameterPanel || !m_imagePipelineController || !available()) {
+        statusBar()->showMessage(tr("Select an available source and a local detector before editing Filter."), 6000);
+        return;
     }
-    ParameterPanel->show();
+    const bool resumePreview = CameraTimer.isActive();
+    if (resumePreview)
+        StartContinuousCapture(false);
+
+    ParameterPanel->SetProfile(ui->cbSelectedDetecting->currentText());
+    ParameterPanel->ResetDraft();
+    ParameterPanel->SetAvailable(true);
+    quint64 request = 0, snapshotRevision = 0;
+    QObject session;
+    QTimer timeout;
+    timeout.setSingleShot(true);
+    const auto captureFailed = [&](const QString& reason) {
+        request = 0;
+        timeout.stop();
+        ParameterPanel->CaptureFailed(reason);
+    };
+    const auto capture = [&] {
+        if (!available()) {
+            ParameterPanel->SetAvailable(false);
+            return;
+        }
+        request = nextVisionSnapshotRequest();
+        ParameterPanel->BeginCapture();
+        timeout.start(6500);
+        QMetaObject::invokeMethod(CameraInstance, [camera = CameraInstance, ticket = request] {
+            camera->CaptureCalibration(ticket);
+        }, Qt::QueuedConnection);
+    };
+    connect(ParameterPanel, &FilterWindow::captureRequested, &session, capture);
+    connect(&timeout, &QTimer::timeout, &session, [&] {
+        captureFailed(tr("No image received. Check the selected source and try again."));
+    });
+    connect(m_cellSupervisor, &CellSupervisor::ActiveOwnersChanged, &session, [&] {
+        ParameterPanel->SetAvailable(available());
+    });
+    connect(CameraInstance, &Camera::CaptureFailed, &session, [&](int target, quint64 ticket, const QString& reason) {
+        if (target == VisionFrame::CalibrationSnapshot && request && ticket == request)
+            captureFailed(reason);
+    });
+    connect(m_imagePipelineController, &ImagePipelineController::calibrationImageFailed, &session,
+            [&](quint64 ticket, const QString& reason) {
+        if (request && ticket == request)
+            captureFailed(reason);
+    });
+    connect(m_imagePipelineController, &ImagePipelineController::calibrationImageReady, &session,
+            [&](quint64 ticket, const QPixmap& frame) {
+        if (!request || ticket != request)
+            return;
+        request = 0;
+        timeout.stop();
+        if (!available()) {
+            ParameterPanel->SetAvailable(false);
+            return;
+        }
+        snapshotRevision = m_imagePipelineController->revision();
+        ParameterPanel->SetImage(ImageTool::QImageToCvMat(frame.toImage()));
+    });
+    capture();
+    const auto answer = ParameterPanel->exec();
+    if (answer == QDialog::Accepted) {
+        if (available() && snapshotRevision == m_imagePipelineController->revision()) {
+            ParameterPanel->Commit();
+            statusBar()->showMessage(tr("Object filter applied to the selected detector."), 4500);
+        } else {
+            statusBar()->showMessage(tr("Detector changed. Reopen Filter before applying."), 6000);
+        }
+    }
+    ParameterPanel->ResetDraft();
+    if (resumePreview && available())
+        StartContinuousCapture(true);
 }
 
 void RobotWindow::onMappingMatrixUpdated(QMatrix matrix)
@@ -8118,7 +8576,8 @@ void RobotWindow::onMappingMatrixUpdated(QMatrix matrix)
         detectingKey = "tracking0";
 
     m_mappingMatrices[detectingKey] = matrix;
-
+    if (m_restoringCameraMapping)
+        return;
     // Persist to VariableManager for external uses
     QString prefix = ProjectName + "." + detectingKey + ".";
     VariableManager::instance().updateVar(prefix + "ImageToRealWorldMatrix", matrix);
@@ -8132,6 +8591,7 @@ void RobotWindow::onMappingMatrixUpdated(QMatrix matrix)
                                           .arg(matrix.dy()));
     VariableManager::instance().updateVar(
         prefix + QStringLiteral("Calibration.Mapping.IsValid"), true);
+    storeSceneVision(matrix, true, tr("Calibrated detector area"));
 
     SoftwareLog(QString("Mapping matrix updated for %1").arg(detectingKey));
 }
@@ -8167,6 +8627,7 @@ void RobotWindow::SelectObjectDetectingAlgorithm(int algorithm)
     {
         ui->fExternalScriptPanel->setHidden(false);
     }
+    refreshDetectorControls();
 }
 
 void RobotWindow::UpdateCircleParameters()
@@ -8185,13 +8646,7 @@ void RobotWindow::UpdateCircleParameters()
     if (minRadius <= 0) minRadius = 10;
     if (maxRadius <= minRadius) maxRadius = minRadius + 50;
 
-    // Apply parameters to FindCirclesNode
-    TaskNode* findCirclesNode = ImageProcessingInstance->GetNode("FindCirclesNode");
-    QMetaObject::invokeMethod(findCirclesNode,
-                              [findCirclesNode, edgeThreshold, centerThreshold, minRadius, maxRadius]() {
-                                  findCirclesNode->Input(edgeThreshold, centerThreshold, minRadius, maxRadius);
-                              },
-                              Qt::QueuedConnection);
+    m_imagePipelineController->inputCircleParameters(edgeThreshold, centerThreshold, minRadius, maxRadius);
     
     // Save parameters to variables
     QString prefix = ProjectName + "." + ui->cbSelectedDetecting->currentText() + ".";
@@ -8227,34 +8682,11 @@ void RobotWindow::GetObjectSizeFromImage(QRectF rect)
 
 void RobotWindow::GetMappingPointFromImage(QPointF point)
 {
-    point.setY(0 - point.y());
-
-    QString detectingKey = ui->cbSelectedDetecting->currentText();
-    QMatrix matrix;
-    bool hasMatrix = m_mappingMatrices.contains(detectingKey);
-    if (hasMatrix)
-        matrix = m_mappingMatrices.value(detectingKey);
-    if (!hasMatrix && m_imagePipelineController && m_imagePipelineController->hasValidMapping()) {
-        matrix = m_imagePipelineController->currentMappingMatrix();
-        hasMatrix = true;
-    }
-
-    // Fallback: load from VariableManager if runtime cache is empty
-    const QString scopedMatrixKey = detectingKey + ".ImageToRealWorldMatrix";
-    const bool calibrationMarkedValid = VariableManager::instance().getVarScoped(
-        ProjectName, detectingKey + QStringLiteral(".Calibration.Mapping.IsValid"), false).toBool();
-    if (!hasMatrix && calibrationMarkedValid &&
-        VariableManager::instance().containsFullKeyScoped(ProjectName, scopedMatrixKey)) {
-        matrix = VariableManager::instance().getVarScoped(ProjectName, scopedMatrixKey).value<QMatrix>();
-        hasMatrix = !qFuzzyIsNull(matrix.determinant());
-    }
-
-    // If we do not have a valid mapping matrix, warn and stop
-    if (!hasMatrix || qFuzzyIsNull(matrix.determinant())) {
+    QPointF realPoint;
+    if (!m_imagePipelineController || !m_imagePipelineController->mapImagePoint(point, realPoint)) {
         SoftwareLog("Mapping matrix is not available for this detecting. Please calculate calibration matrix first.");
         return;
     }
-    QPointF realPoint = matrix.map(point);
 
     //L�m tr�n realPoint d?n 2 ch? s? th?p ph�n
     realPoint.setX(((float)((int)(realPoint.x() * 100))) / 100);
@@ -8391,7 +8823,6 @@ void RobotWindow::EditImage(bool isWarp, bool isCropTool)
 {
     QString prefix = ProjectName + "." + ui->cbSelectedDetecting->currentText() + ".";
 
-    VariableManager::instance().updateVar(prefix + "WarpEnable", isWarp);
     VariableManager::instance().updateVar(prefix + "CropEnable", isCropTool);
 
     TaskNode* cropImageNode = ImageProcessingInstance->GetNode("CropImageNode");
@@ -8522,9 +8953,9 @@ void RobotWindow::ConnectConveyor()
     const QString comName = promptSerialPortPath(tr("Serial Connection"));
     if (!comName.isEmpty())
     {
-        bool ok2; Q_UNUSED(ok2);
-        QString baudrate = QInputDialog::getText(nullptr, tr("Select Baudrate"), tr("Baudrate:"), QLineEdit::Normal, "115200", &ok2);
-        emit ChangeDeviceState(ui->cbSelectedConveyor->currentText(), true, comName);
+        const QString device = ui->cbSelectedConveyor->currentText();
+        if (const int baudrate = promptSerialBaudrate(device))
+            emit ChangeDeviceState(device, true, comName, baudrate);
     }
 }
 
@@ -8796,67 +9227,40 @@ void RobotWindow::ProcessShortcutKey()
 
 void RobotWindow::ChangeEncoderType(int index)
 {
-    QString prefix = ProjectName + "." + ui->cbSelectedEncoder->currentText() + ".";
-    UpdateVariable(prefix + "EncoderType", index);
-
-    ui->pbConnectEncoder->setHidden(true);
-    ui->pbSetEncoderVelocity->setHidden(true);
-    ui->cbLinkToConveyorX->setHidden(true);
-    ui->cbConveyorLinkToEncoder->setHidden(true);
-    int selectedEncoderID = ui->cbSelectedEncoder->currentIndex();
-    if (!TrackingManagerInstance || selectedEncoderID < 0 ||
-        selectedEncoderID >= TrackingManagerInstance->Trackings.size())
+    const QString encoder = ui->cbSelectedEncoder->currentText();
+    if (!encoder.startsWith("encoder"))
         return;
-    Tracking* tracking = TrackingManagerInstance->Trackings.at(selectedEncoderID);
-    if (ui->cbEncoderType->currentText() == "X Encoder")
-    {
-        ui->cbLinkToConveyorX->setHidden(false);
-        ui->cbConveyorLinkToEncoder->setHidden(false);
-        ui->pbConnectEncoder->setHidden(false);
-        ui->pbSetEncoderVelocity->setHidden(true);
+    VariableManager::instance().updateVarScoped(ProjectName, encoder + ".EncoderType", index);
+    applyEncoderRoute(encoder);
 
-        QMetaObject::invokeMethod(tracking, "SetEncoderSourceType", Qt::QueuedConnection,
-                                  Q_ARG(QString, QStringLiteral("X Encoder")));
-    }
-    else if (ui->cbEncoderType->currentText() == "Sub Encoder")
-    {
-        ui->pbConnectEncoder->setHidden(false);
-        ui->pbSetEncoderVelocity->setHidden(true);
-        QMetaObject::invokeMethod(tracking, "SetEncoderSourceType", Qt::QueuedConnection,
-                                  Q_ARG(QString, QStringLiteral("Sub Encoder")));
-    }
-    else if (ui->cbEncoderType->currentText() == "Virtual Encoder")
-    {
-        QMetaObject::invokeMethod(tracking, "SetEncoderSourceType", Qt::QueuedConnection,
-                                  Q_ARG(QString, QStringLiteral("Virtual Encoder")));
-        ui->cbLinkToConveyorX->setHidden(false);
-        ui->cbConveyorLinkToEncoder->setHidden(false);
-        ui->pbSetEncoderVelocity->setHidden(false);
+    const QString type = ui->cbEncoderType->currentText();
+    const bool standalone = type == "X Encoder";
+    const bool virtualEncoder = type == "Virtual Encoder";
+    ui->pbConnectEncoder->setVisible(standalone && !ui->cbLinkToConveyorX->isChecked());
+    ui->pbSetEncoderVelocity->setVisible(virtualEncoder);
+    ui->cbLinkToConveyorX->setVisible(standalone || virtualEncoder);
+    ui->cbConveyorLinkToEncoder->setVisible(!type.isEmpty());
+    ui->sbConveyorEncoderChannel->setVisible(type == "Sub Encoder" || (standalone && ui->cbLinkToConveyorX->isChecked()));
+
+    if (TrackingManagerInstance) {
+        for (auto* tracking : TrackingManagerInstance->Trackings) {
+            if (tracking->GetEncoderName() == encoder)
+                QMetaObject::invokeMethod(tracking, "SetEncoderSourceType", Qt::QueuedConnection,
+                                          Q_ARG(QString, type));
+        }
     }
 }
 
 void RobotWindow::ChangeConveyorLinkToEncoder(int state)
 {
-    QString prefix = ProjectName + "." + ui->cbSelectedEncoder->currentText() + ".";
-    UpdateVariable(prefix + "ConveyorLinkToEncoder", state);
-
-    if(state == Qt::Checked)
-    {
-        int conid = getIDfromName(ui->cbConveyorLinkToEncoder->currentText());
-        int enid = getIDfromName(ui->cbSelectedEncoder->currentText());
-
-        QMetaObject::invokeMethod(DeviceManagerInstance,
-                                  "SetEncoderLinkedConveyor", Qt::QueuedConnection,
-                                  Q_ARG(int, enid), Q_ARG(int, conid));
-        ui->pbConnectEncoder->setHidden(true);
-    } else
-    {
-        int enid = getIDfromName(ui->cbSelectedEncoder->currentText());
-
-        QMetaObject::invokeMethod(DeviceManagerInstance,
-                                  "SetEncoderLinkedConveyor", Qt::QueuedConnection,
-                                  Q_ARG(int, enid), Q_ARG(int, -1));
-        ui->pbConnectEncoder->setHidden(false);
+    const QString encoder = ui->cbSelectedEncoder->currentText();
+    if (!encoder.startsWith("encoder"))
+        return;
+    VariableManager::instance().updateVarScoped(ProjectName, encoder + ".ConveyorLinkToEncoder", state);
+    applyEncoderRoute(encoder);
+    if (ui->cbEncoderType->currentText() == "X Encoder") {
+        ui->pbConnectEncoder->setVisible(state != Qt::Checked);
+        ui->sbConveyorEncoderChannel->setVisible(state == Qt::Checked);
     }
 }
 
@@ -8963,6 +9367,10 @@ void RobotWindow::ChangeSelectedTrackingEncoder(int id)
     const QString encoderName = ui->cbTrackingEncoderSource->currentText();
     QMetaObject::invokeMethod(tracking, "SetEncoderName", Qt::QueuedConnection,
                               Q_ARG(QString, encoderName));
+    auto& vars=VariableManager::instance();
+    vars.updateVarScoped(ProjectName,QString("tracking%1.EncoderSource").arg(trackingId),encoderName);
+    vars.scheduleSave();
+    refreshSceneTracking();
 }
 
 void RobotWindow::SaveTrackingManager()
@@ -9012,22 +9420,20 @@ void RobotWindow::SaveTrackingManager()
 
 void RobotWindow::CalculateMappingMatrixTool()
 {
+    if (!cameraEditsAllowed() || (m_detectorCamera && !m_sceneImageSize.isValid())) {
+        statusBar()->showMessage(tr("Capture an image from the selected detector source before calibrating."),6000);
+        return;
+    }
     if (m_pointToolController) {
         if (m_pointToolController->calculateMappingMatrix())
             emit GotMappingMatrix(m_currentMappingMatrix);
     }
 }
 
-void RobotWindow::CalculatePointMatrixTool()
-{
-    if (m_pointToolController) {
-        m_pointToolController->calculatePerspectiveMatrix();
-    }
-}
-
 void RobotWindow::CalibrateCameraIntrinsics()
 {
-    if (!CameraInstance || !m_imagePipelineController) {
+    const QString lensKey=calibrationLensKey();
+    if (!CameraInstance || !m_imagePipelineController || lensKey.isEmpty() || !cameraEditsAllowed()) {
         QMessageBox::warning(this, tr("Lens calibration"), tr("Camera pipeline is not available."));
         return;
     }
@@ -9064,7 +9470,7 @@ void RobotWindow::CalibrateCameraIntrinsics()
     QLabel* sampleStatus = new QLabel(tr("Accepted samples: 0 / 8 minimum"), &dialog);
     QLabel* profileStatus = new QLabel(&dialog);
     CameraCalibration::Profile existingProfile;
-    if (CameraCalibration::loadFromVariables(ProjectName, QStringLiteral("Camera.Intrinsic"),
+    if (CameraCalibration::loadFromVariables(ProjectName, lensKey,
                                              existingProfile)) {
         profileStatus->setText(
             tr("Current profile: READY — %1x%2, RMS %3 px, %4 samples")
@@ -9103,14 +9509,15 @@ void RobotWindow::CalibrateCameraIntrinsics()
     QVector<QVector3D> viewDescriptors;
     const QMetaObject::Connection frameConnection = connect(
         CameraInstance, &Camera::FrameCaptured, &dialog,
-        [&latestFrame, liveStatus](const VisionFrame& frame) {
+        [this,&latestFrame, liveStatus,lensKey](const VisionFrame& frame) {
+        if (frame.inputEpoch!=m_cameraInputEpoch || calibrationLensKey()!=lensKey) return;
         latestFrame = frame.image.clone();
         liveStatus->setText(QObject::tr("Live frame: %1 x %2")
                                 .arg(latestFrame.cols).arg(latestFrame.rows));
         UiTheme::setStatusRole(liveStatus, QStringLiteral("info"));
     });
-    if (!CameraInstance->CaptureImage.empty()) {
-        latestFrame = CameraInstance->CaptureImage.clone();
+    if (!m_calibrationFrame.empty()) {
+        latestFrame = m_calibrationFrame.clone();
         liveStatus->setText(tr("Current frame: %1 x %2").arg(latestFrame.cols).arg(latestFrame.rows));
     }
 
@@ -9183,6 +9590,10 @@ void RobotWindow::CalibrateCameraIntrinsics()
         refreshSampleState();
     });
     connect(calculate, &QPushButton::clicked, &dialog, [&]() {
+        if (calibrationLensKey()!=lensKey || m_detectorBackend=="Offline" || !cameraEditsAllowed()) {
+            dialog.reject();
+            return;
+        }
         QApplication::setOverrideCursor(Qt::WaitCursor);
         const CameraCalibration::Result result = CameraCalibration::calibrate(
             calibrationImages, QSize(columns->value(), rows->value()), squareSize->value());
@@ -9191,7 +9602,7 @@ void RobotWindow::CalibrateCameraIntrinsics()
             QMessageBox::warning(&dialog, tr("Lens calibration"), result.errorMessage);
             return;
         }
-        if (!CameraCalibration::saveToVariables(ProjectName, QStringLiteral("Camera.Intrinsic"),
+        if (!CameraCalibration::saveToVariables(ProjectName, lensKey,
                                                 result.profile)) {
             QMessageBox::critical(&dialog, tr("Lens calibration"),
                                   tr("Calibration succeeded but the profile could not be saved."));
@@ -9199,11 +9610,11 @@ void RobotWindow::CalibrateCameraIntrinsics()
         }
         m_imagePipelineController->setIntrinsicCalibration(result.profile);
         VariableManager::instance().updateVarScoped(
-            ProjectName, QStringLiteral("Camera.IntrinsicStatus.IsValid"), true);
+            ProjectName, lensKey+QStringLiteral(".IsValid"), true);
         VariableManager::instance().updateVarScoped(
-            ProjectName, QStringLiteral("Camera.IntrinsicStatus.RmsErrorPx"), result.profile.rmsErrorPx);
+            ProjectName, lensKey+QStringLiteral(".RmsErrorPx"), result.profile.rmsErrorPx);
         VariableManager::instance().updateVarScoped(
-            ProjectName, QStringLiteral("Camera.IntrinsicStatus.MaximumViewErrorPx"),
+            ProjectName, lensKey+QStringLiteral(".MaximumViewErrorPx"),
             result.profile.maximumViewErrorPx);
         dialog.accept();
         QMessageBox::information(
@@ -9248,13 +9659,11 @@ void RobotWindow::MoveTestTrackingPoint()
 
 void RobotWindow::ClearDetectObjects()
 {
-    int id = ui->cbTrackingThreadForCamera->currentIndex();
-    QMetaObject::invokeMethod(TrackingManagerInstance->Trackings[id], "ClearTrackedObjects", Qt::QueuedConnection);
-    VariableManager::instance().removeVarScoped(ProjectName, ui->leDetectingObjectListName->text());
-
-    QTimer::singleShot(300, [this](){
-        ui->pbCapture->clicked();
-    });
+    const int id = detectorTrackingTarget();
+    if (id < 0 || m_detectorTracking || !cameraEditsAllowed())
+        return;
+    auto* tracking = TrackingManagerInstance->Trackings[id];
+    QMetaObject::invokeMethod(tracking, &Tracking::ClearTrackedObjects, Qt::QueuedConnection);
 }
 
 void RobotWindow::ProcessProximitySensorValue(int value)
@@ -9303,9 +9712,9 @@ void RobotWindow::ConnectSliding()
     const QString comName = promptSerialPortPath(tr("Serial Connection"));
     if (!comName.isEmpty())
     {
-        bool ok2; Q_UNUSED(ok2);
-        QString baudrate = QInputDialog::getText(nullptr, tr("Select Baudrate"), tr("Baudrate:"), QLineEdit::Normal, "115200", &ok2);
-        emit ChangeDeviceState(ui->cbSelectedSlider->currentText(), true, comName);
+        const QString device = ui->cbSelectedSlider->currentText();
+        if (const int baudrate = promptSerialBaudrate(device))
+            emit ChangeDeviceState(device, true, comName, baudrate);
     }
 }
 
@@ -9358,12 +9767,9 @@ void RobotWindow::ConnectExternalMCU()
     const QString comName = promptSerialPortPath(tr("Serial Connection"));
     if (!comName.isEmpty())
     {
-        bool ok2;
-        QString baudrate = QInputDialog::getText(nullptr, tr("Select Baudrate"), tr("Baudrate:"), QLineEdit::Normal, "115200", &ok2);
-        if (ok2 && !baudrate.isEmpty())
-        {
-            emit ChangeDeviceState(ui->cbSelectedDevice->currentText(), true, comName);
-        }
+        const QString device = ui->cbSelectedDevice->currentText();
+        if (const int baudrate = promptSerialBaudrate(device))
+            emit ChangeDeviceState(device, true, comName, baudrate);
     }
 
 }
@@ -9738,53 +10144,23 @@ void RobotWindow::UpdateTermite(QString mess)
 void RobotWindow::UpdateCameraConnectedState(bool isOpen, int requestId)
 {
     if (!isCameraOpenPending || requestId != cameraOpenRequestId)
-    {
-        SoftwareLog(QString("Ignoring stale camera open result for request %1").arg(requestId));
         return;
-    }
-
     isCameraOpenPending = false;
     CameraOpenTimeoutTimer.stop();
-
-    QHash<QString, QVariant> cameraState;
-    cameraState.insert(QStringLiteral("Camera.Connected"), isOpen);
-    cameraState.insert(QStringLiteral("Camera.State"),
-                       isOpen ? QStringLiteral("READY") : QStringLiteral("OPEN_FAILED"));
-    cameraState.insert(QStringLiteral("Camera.Width"), CameraInstance->Width);
-    cameraState.insert(QStringLiteral("Camera.Height"), CameraInstance->Height);
-    cameraState.insert(QStringLiteral("Camera.UpdatedAt"),
-                       QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
-    VariableManager::instance().updateBatchScoped(
-        ProjectName, cameraState, VariableManager::Persistence::Runtime);
-
-    if (isOpen == true)
-    {
-        ui->pbLoadCamera->setText("Stop Camera");
-        ui->pbLoadCamera->setChecked(true);  // Set button to checked state
-        isCameraLoaded = true;  // Set internal flag
-
-        // ui->leImageWidth->setText(QString::number(CameraInstance->Width));
-        // ui->leImageHeight->setText(QString::number(CameraInstance->Height));
-
-        if(ui->cbSourceForImageProvider->currentText()!="Phone Camera")
-            QTimer::singleShot(2000, this, [this]() { ui->leImageWidth->returnPressed(); });
-
-        // Log the resolution being used
-        SoftwareLog(QString("Camera resolution set to: %1x%2").arg(CameraInstance->Width).arg(CameraInstance->Height));
-
-        ui->pbStartAcquisition->setChecked(true);
-        ui->pbStartAcquisition->clicked(true);
-
-        SoftwareLog("Camera connected and ready to capture");
+    isCameraLoaded = isOpen;
+    auto& vars=VariableManager::instance();
+    const auto id=std::exchange(m_pendingCameraDevice,QString());
+    if (isOpen && !id.isEmpty()) {
+        m_liveVisionCamera=id;
+        vars.updateVarScoped(ProjectName,id+".Connected",true,VariableManager::Persistence::Runtime);
+    } else if (!isOpen) {
+        statusBar()->showMessage(tr("Camera connection failed."),7000);
     }
-    else
-    {
-        // Camera failed to connect
-        ui->pbLoadCamera->setText("Load Camera");
-        ui->pbLoadCamera->setChecked(false);
-        isCameraLoaded = false;  // Reset internal flag
-        
-        SoftwareLog("Camera connection failed");
+    refreshDeviceInventory();
+    refreshDetectorCameraRouting();
+    if (isOpen && detectorInput()==id && !CameraTimer.isActive()) {
+        ui->pbStartAcquisition->setChecked(true);
+        StartContinuousCapture(true);
     }
     CloseLoadingPopup();
 }
@@ -9793,34 +10169,12 @@ void RobotWindow::HandleCameraOpenTimeout()
 {
     if (!isCameraOpenPending)
         return;
-
-    isCameraOpenPending = false;
-    SoftwareLog("Camera open timed out. Resetting camera state.");
-
-    ui->pbLoadCamera->setText("Load Camera");
-    ui->pbLoadCamera->setChecked(false);
-    ui->lbCameraState->setEnabled(false);
-    ui->pbStartAcquisition->setChecked(false);
-    isCameraLoaded = false;
-    CameraInstance->IsCameraPause = false;
-    CameraInstance->RunningCamera = -1;
-
-    QHash<QString, QVariant> cameraState;
-    cameraState.insert(QStringLiteral("Camera.Connected"), false);
-    cameraState.insert(QStringLiteral("Camera.State"), QStringLiteral("OPEN_TIMEOUT"));
-    cameraState.insert(QStringLiteral("Camera.UpdatedAt"),
-                       QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
-    VariableManager::instance().updateBatchScoped(
-        ProjectName, cameraState, VariableManager::Persistence::Runtime);
-
-    QString prefix = ProjectName + "." + ui->cbSelectedDetecting->currentText() + ".";
-    UpdateVariable(prefix + "IsOpen", false);
-
-    QMetaObject::invokeMethod(CameraInstance, [this]() {
-        if (CameraInstance->WebcamInstance && CameraInstance->WebcamInstance->isOpened())
-            CameraInstance->WebcamInstance->release();
-    }, Qt::QueuedConnection);
-
+    isCameraOpenPending=false;
+    m_pendingCameraDevice.clear();
+    ++cameraOpenRequestId;
+    QMetaObject::invokeMethod(CameraInstance,"ReleaseLocalDevices",Qt::QueuedConnection);
+    refreshDeviceInventory();
+    statusBar()->showMessage(tr("Camera connection timed out."),7000);
     CloseLoadingPopup();
 }
 
@@ -10453,7 +10807,7 @@ void RobotWindow::ProcessJoystickButton(const QJoystickButtonEvent& event)
                 ui->pbHome->click();
                 break;
             case 4:
-                ui->pbUp->click();
+                ui->tbStepZPlus->click();
                 break;
 
             case 5:
@@ -10464,7 +10818,7 @@ void RobotWindow::ProcessJoystickButton(const QJoystickButtonEvent& event)
                 break;
 
             case 6:
-                ui->pbDown->click();
+                ui->tbStepZMinus->click();
                 break;
 
             case 7:
@@ -10511,16 +10865,16 @@ void RobotWindow::ProcessJoystickPOV(const QJoystickPOVEvent &event)
     switch (event.angle)
     {
         case 0:
-            ui->pbForward->click();
+            ui->tbStepYPlus->click();
             break;
         case 90:
-            ui->pbRight->click();
+            ui->tbStepXPlus->click();
             break;
         case 180:
-            ui->pbBackward->click();
+            ui->tbStepYMinus->click();
             break;
         case 270:
-            ui->pbLeft->click();
+            ui->tbStepXMinus->click();
             break;
     }
 }
@@ -10573,10 +10927,6 @@ void RobotWindow::MaximizeTab(int index)
     }
     else
     {
-        if (selectedTabWidget == ui->twDevices)
-        {
-            ui->GeometryTabManagerLayout->addWidget(selectedTabWidget);
-        }
         if (selectedTabWidget == ui->twModule)
         {
             ui->ModuleTabManagerLayout->addWidget(selectedTabWidget);
@@ -10624,23 +10974,8 @@ RobotPara RobotWindow::getSafeRobotParameters() const
 
 void RobotWindow::updateCameraInfoDisplay()
 {
-    // Get actual image size from CaptureImage to ensure accuracy
-    int width = 0;
-    int height = 0;
-    
-    if (CameraInstance != nullptr)
-    {
-        if (!CameraInstance->CaptureImage.empty())
-        {
-            width = CameraInstance->CaptureImage.cols;
-            height = CameraInstance->CaptureImage.rows;
-        }
-        else
-        {
-            width = CameraInstance->OriginWidth;
-            height = CameraInstance->OriginHeight;
-        }
-    }
+    const int width = m_calibrationFrame.cols;
+    const int height = m_calibrationFrame.rows;
     
     float ratio = ui->gvImageViewer->GetRatio() * 100;
     ui->lbMatSize->setText(QString("Original: %1x%2").arg(width).arg(height));
@@ -10761,6 +11096,12 @@ void RobotWindow::connectPluginSignals(DeltaXPlugin* plugin)
         // API v1 industrial-camera binaries that predate capabilities.
         if (providesCameraCapture || pluginName == "industrialcamera") {
             industrialCameraPlugin = plugin;
+            if (plugin->metaObject()->indexOfSignal("sceneConnectionChanged(bool,QString)") >= 0)
+                connect(plugin, SIGNAL(sceneConnectionChanged(bool,QString)), this,
+                        SLOT(industrialSceneConnection(bool,QString)), Qt::UniqueConnection);
+            if (plugin->metaObject()->indexOfSignal("sceneCameraListChanged(QStringList)") >= 0)
+                connect(plugin,SIGNAL(sceneCameraListChanged(QStringList)),this,
+                        SLOT(industrialSceneSources(QStringList)),Qt::UniqueConnection);
             
             // Connect plugin to camera system
             connect(plugin, &DeltaXPlugin::CapturedImage, 
@@ -11193,39 +11534,18 @@ void RobotWindow::exportObjectData()
     UpdateTermite(QString("Object data exported to: %1").arg(fileName));
 }
 
-void RobotWindow::Jogging(QString direction, bool isMove)
+void RobotWindow::Jogging(QChar axis, float increment)
 {
-    float step = RobotParameters[RbID].Step;
-    if (isMove == false)
-    {
-        step = 0;
-    }
-
-    if (direction.contains("left"))
-    {
-        //format: jogging (step, 0, 0)
-        emit Send(DeviceManager::ROBOT, QString("jogging (%1, 0, 0)").arg(-step));
-    }
-    else if (direction.contains("right"))
-    {
-        emit Send(DeviceManager::ROBOT, QString("jogging (%1, 0, 0)").arg(step));
-    }
-    else if (direction.contains("forward"))
-    {
-        emit Send(DeviceManager::ROBOT, QString("jogging (0, %1, 0)").arg(step));
-    }
-    else if (direction.contains("backward"))
-    {
-        emit Send(DeviceManager::ROBOT, QString("jogging (0, %1, 0)").arg(-step));
-    }
-    else if (direction.contains("up"))
-    {
-        emit Send(DeviceManager::ROBOT, QString("jogging (0, 0, %1)").arg(step));
-    }
-    else if (direction.contains("down"))
-    {
-        emit Send(DeviceManager::ROBOT, QString("jogging (0, 0, %1)").arg(-step));
-    }
+    const QString device = selectedDeviceName(DeviceManager::ROBOT);
+    if (m_remoteControl && m_remoteControl->ownsJog(device)) return;
+    if (increment == 0) m_localJogDevices.remove(device);
+    else m_localJogDevices.insert(device);
+    if (axis == QLatin1Char('X'))
+        emit Send(DeviceManager::ROBOT, QStringLiteral("jogging (%1, 0, 0)").arg(increment));
+    else if (axis == QLatin1Char('Y'))
+        emit Send(DeviceManager::ROBOT, QStringLiteral("jogging (0, %1, 0)").arg(increment));
+    else if (axis == QLatin1Char('Z'))
+        emit Send(DeviceManager::ROBOT, QStringLiteral("jogging (0, 0, %1)").arg(increment));
 }
 
 // ========== CONVEYOR VISUALIZATION IMPLEMENTATION ==========

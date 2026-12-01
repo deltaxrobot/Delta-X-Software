@@ -18,6 +18,7 @@
 #include <QSet>
 #include <QPointer>
 #include <QElapsedTimer>
+#include <QUrl>
 
 #include "VisionTypes.h"
 
@@ -26,6 +27,7 @@ class SocketConnectionManager : public QObject
     Q_OBJECT
 
 public:
+    static constexpr int ControlPairingLifetimeMs = 120000;
     QTcpServer* Server = nullptr;
     QTcpServer* WebServer = nullptr;
     QTcpServer* BlocklyServer = nullptr;
@@ -45,9 +47,14 @@ public:
     static QString printLocalIpAddresses();
 
 public:
-    SocketConnectionManager(const QString& address = "127.0.0.1", int port = 12345, QObject* parent = nullptr);
+    SocketConnectionManager(const QString& address = "127.0.0.1", int port = 12345,
+                            QObject* parent = nullptr, quint16 webPort = 5000,
+                            const QString& webAddress = {});
     bool Connect(QString address = "127.0.0.1", int port = 8844);
     void setIndexFileName(const QString &fileName);
+    QUrl controlUrl() const { return m_controlUrl; }
+    // Call on the socket thread. Only the latest unredeemed link remains valid.
+    QUrl issueControlPairingLink();
 
 private:
     QString resolveIndexFile(const QString &fileName) const;
@@ -69,6 +76,7 @@ public slots:
     void sendImageToExternalScript(cv::Mat input);
     void sendVisionFrame(VisionFrame frame);
     void updateLatestGscript(const QString& script);
+    void completeControlRequest(quint64 ticket, const QJsonObject& response);
 
 signals:
     void variableChanged(const QString& varName, const QVariant& value);
@@ -87,6 +95,9 @@ signals:
     void gcodeReceived(QString gcode);
     void gscriptEditorReceived(QString gcode);
     void eventReceived(QString type, QString name, QString action);
+    void controlRequest(quint64 ticket, const QJsonObject& request, qint64 deadlineNs, const QString& session);
+    void controlSessionEnded(const QString& session);
+    void controlPairingRedeemed();
 
 private:
     void sendImageAsJson(cv::Mat mat);
@@ -104,6 +115,14 @@ private:
     QPointer<QTcpSocket> primaryExternalVisionClient;
     QElapsedTimer externalVisionClock;
     QHash<QString, qint64> pendingVisionFrames;
+    QUrl m_controlUrl;
+    QElapsedTimer m_webClock;
+    QString m_pairingCode;
+    qint64 m_pairingExpiry = 0;
+    QHash<QString, qint64> m_webSessions;
+    int m_webClients = 0;
+    quint64 m_webTicket = 0;
+    QHash<quint64, QPointer<QTcpSocket>> m_webRequests;
 };
 
 #endif // SOCKETCONNECTIONMANAGER_H

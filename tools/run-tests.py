@@ -25,6 +25,7 @@ class TestProject:
 
 
 TEST_PROJECTS = (
+    TestProject("cell_scene", "tst_cell_scene", "tests/cell_scene/cell_scene.pro"),
     TestProject("mouse_jog", "tst_mouse_jog", "tests/mouse_jog/mouse_jog.pro"),
     TestProject("phone_camera", "tst_phone_camera", "tests/phone_camera/phone_camera.pro"),
     TestProject("drawing", "tst_drawing", "tests/drawing/drawing.pro"),

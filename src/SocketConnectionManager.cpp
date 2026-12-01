@@ -1,8 +1,12 @@
 #include "SocketConnectionManager.h"
 #include <QCoreApplication>
 #include <QDir>
+#include <QDeadlineTimer>
 #include <QFileInfo>
 #include <QSettings>
+#include <QTimer>
+#include <QUuid>
+#include <memory>
 #include <QtMath>
 #include <cctype>
 #include <cmath>
@@ -102,7 +106,8 @@ QString SocketConnectionManager::printLocalIpAddresses() {
     return QStringLiteral("127.0.0.1");
 }
 
-SocketConnectionManager::SocketConnectionManager(const QString &address, int port, QObject *parent)
+SocketConnectionManager::SocketConnectionManager(const QString &address, int port, QObject *parent,
+                                                 quint16 webPort, const QString& webAddress)
     : QObject(parent), hostAddress(address), port(port) {
 
     externalVisionClock.start();
@@ -123,7 +128,16 @@ SocketConnectionManager::SocketConnectionManager(const QString &address, int por
     Connect(hostAddress, port);
 
     WebServer = new QTcpServer(this);
-    bool result = WebServer->listen(QHostAddress(hostAddress), 5000);
+    const QString listenAddress = webAddress.isEmpty() ? hostAddress : webAddress;
+    bool result = WebServer->listen(QHostAddress(listenAddress), webPort);
+    if (!result && webPort != 0) result = WebServer->listen(QHostAddress(listenAddress), 0);
+    m_webClock.start();
+    if (result) {
+        m_controlUrl.setScheme(QStringLiteral("http"));
+        m_controlUrl.setHost(listenAddress);
+        m_controlUrl.setPort(WebServer->serverPort());
+        m_controlUrl.setPath(QStringLiteral("/"));
+    }
     qDebug() << "Create web server: " << result;
     connect(WebServer, &QTcpServer::newConnection, this, &SocketConnectionManager::newWebClientConnected);
 
@@ -302,114 +316,192 @@ void SocketConnectionManager::reportExternalVisionError(QTcpSocket* socket,
     writeFramedJson(socket, error);
 }
 
+namespace {
+constexpr int sessionLifetimeSeconds = 1800;
+constexpr int maxWebSessions = 8;
+
+QString webNonce()
+{
+    return QString::fromLatin1(QUuid::createUuid().toRfc4122().toHex());
+}
+
+void sendHttp(QTcpSocket* socket, const QByteArray& status, const QByteArray& mime, const QByteArray& body,
+              const QByteArray& extraHeaders = {})
+{
+    socket->write("HTTP/1.1 " + status + "\r\nContent-Type: " + mime +
+                  "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
+                  "X-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n" + extraHeaders +
+                  "Connection: close\r\nContent-Length: " +
+                  QByteArray::number(body.size()) + "\r\n\r\n" + body);
+    socket->disconnectFromHost();
+}
+
+void httpError(QTcpSocket* socket, const QByteArray& status, const QString& code, const QString& message)
+{
+    const QJsonObject response{{"version", 1}, {"ok", false},
+                               {"error", QJsonObject{{"code", code}, {"message", message}}}};
+    sendHttp(socket, status, "application/json", QJsonDocument(response).toJson(QJsonDocument::Compact));
+}
+}
+
+QUrl SocketConnectionManager::issueControlPairingLink()
+{
+    auto link = m_controlUrl;
+    if (!link.isEmpty()) {
+        m_pairingCode = webNonce();
+        m_pairingExpiry = m_webClock.elapsed() + ControlPairingLifetimeMs;
+        link.setFragment(QStringLiteral("pair=") + m_pairingCode);
+    }
+    return link;
+}
+
 void SocketConnectionManager::newWebClientConnected()
 {
-    QTcpSocket *socket = WebServer->nextPendingConnection();
-    connect(socket, &QTcpSocket::readyRead, [this, socket]() {
-        QByteArray requestData = socket->readAll();
-        QString request = QString::fromUtf8(requestData);
-        
-        qDebug() << "Web client request:" << request;
-        
-        // Check if it's a POST request
-        if (request.startsWith("POST")) {
-            // Extract the body from POST request
-            int bodyStart = request.indexOf("\r\n\r\n");
-            if (bodyStart != -1) {
-                QString body = request.mid(bodyStart + 4);
-                qDebug() << "POST body:" << body;
-                
-                // Process the POST data like a regular TCP client
-                processWebPostData(body);
-                
-                // Send HTTP response
-                QString httpResponse = "HTTP/1.1 200 OK\r\n";
-                httpResponse += "Content-Type: text/plain\r\n";
-                httpResponse += "Access-Control-Allow-Origin: *\r\n";
-                httpResponse += "Access-Control-Allow-Methods: POST, GET, OPTIONS\r\n";
-                httpResponse += "Access-Control-Allow-Headers: Content-Type\r\n";
-                httpResponse += "Content-Length: 2\r\n";
-                httpResponse += "\r\n";
-                httpResponse += "OK";
-                
-                socket->write(httpResponse.toUtf8());
-                socket->flush();
-                socket->waitForBytesWritten();
+    while (WebServer->hasPendingConnections()) {
+        auto* socket = WebServer->nextPendingConnection();
+        connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        if (m_webClients >= 32) {
+            httpError(socket, "503 Service Unavailable", "busy", "Too many HTTP connections.");
+            continue;
+        }
+        ++m_webClients;
+        socket->setReadBufferSize(16384);
+        connect(socket, &QObject::destroyed, this, [this] { --m_webClients; });
+        QTimer::singleShot(3000, socket, [socket] { socket->abort(); });
+        auto buffer = std::make_shared<QByteArray>();
+        connect(socket, &QTcpSocket::readyRead, this, [this, socket, buffer] {
+            if (socket->property("webRequestDone").toBool()) { socket->readAll(); return; }
+            *buffer += socket->readAll();
+            const int end = buffer->indexOf("\r\n\r\n");
+            if (buffer->size() > 16384 || end > 8192 || (end < 0 && buffer->size() > 8192)) {
+                socket->setProperty("webRequestDone", true);
+                httpError(socket, "413 Payload Too Large", "too_large", "HTTP request is too large.");
+                return;
             }
-            socket->disconnectFromHost();
-        }
-        // Handle CORS preflight request
-        else if (request.startsWith("OPTIONS")) {
-            QString httpResponse = "HTTP/1.1 200 OK\r\n";
-            httpResponse += "Access-Control-Allow-Origin: *\r\n";
-            httpResponse += "Access-Control-Allow-Methods: POST, GET, OPTIONS\r\n";
-            httpResponse += "Access-Control-Allow-Headers: Content-Type\r\n";
-            httpResponse += "Content-Length: 0\r\n";
-            httpResponse += "\r\n";
-            
-            socket->write(httpResponse.toUtf8());
-            socket->flush();
-            socket->waitForBytesWritten();
-            socket->disconnectFromHost();
-        }
-        else {
-            QString requestLine = request.section("\r\n", 0, 0);
-            QString targetPath = "/";
-            if (requestLine.startsWith("GET")) {
-                const QStringList tokens = requestLine.split(' ');
-                if (tokens.size() >= 2) {
-                    targetPath = tokens.at(1);
+            if (end < 0) return;
+            const auto lines = buffer->left(end).split('\n');
+            const auto start = lines.value(0).trimmed().split(' ');
+            QHash<QByteArray, QByteArray> headers;
+            bool malformed = start.size() != 3 || (start.value(2) != "HTTP/1.1" && start.value(2) != "HTTP/1.0");
+            for (int i = 1; i < lines.size(); ++i) {
+                const int colon = lines[i].indexOf(':');
+                const auto key = lines[i].left(colon).trimmed().toLower();
+                if (colon <= 0 || headers.contains(key)) { malformed = true; break; }
+                headers.insert(key, lines[i].mid(colon + 1).trimmed());
+            }
+            bool validLength = false;
+            const int length = headers.value("content-length", "0").toInt(&validLength);
+            if (malformed || !validLength || length < 0 || headers.contains("transfer-encoding")) {
+                socket->setProperty("webRequestDone", true);
+                httpError(socket, "400 Bad Request", "bad_request", "Malformed HTTP request.");
+                return;
+            }
+            if (length > 8192) {
+                socket->setProperty("webRequestDone", true);
+                httpError(socket, "413 Payload Too Large", "too_large", "HTTP body is too large.");
+                return;
+            }
+            if (buffer->size() < end + 4 + length) return;
+            socket->setProperty("webRequestDone", true);
+            const auto method = start.at(0);
+            const auto path = start.at(1).split('?').value(0);
+            if (method == "POST" && (path == "/api/v1/control" || path == "/api/v1/pair" ||
+                                      path == "/api/v1/session/end")) {
+                const auto origin = headers.value("origin");
+                const auto authority = m_controlUrl.authority(QUrl::FullyEncoded).toLatin1();
+                if (headers.value("host").toLower() != authority.toLower() ||
+                    (!origin.isEmpty() && origin != "http://" + authority)) {
+                    httpError(socket, "403 Forbidden", "bad_origin", "Use the installed Web Control page.");
+                    return;
+                }
+                if (headers.value("content-type").split(';').value(0).trimmed().toLower() != "application/json") {
+                    httpError(socket, "415 Unsupported Media Type", "content_type", "Use application/json.");
+                    return;
+                }
+                QJsonParseError error;
+                const auto request = QJsonDocument::fromJson(buffer->mid(end + 4, length), &error);
+                if (error.error != QJsonParseError::NoError || !request.isObject()) {
+                    httpError(socket, "400 Bad Request", "invalid_json", "Send a JSON object.");
+                    return;
+                }
+                const auto now = m_webClock.elapsed();
+                for (auto it = m_webSessions.begin(); it != m_webSessions.end();) {
+                    if (it.value() <= now) {
+                        const auto ended = it.key();
+                        it = m_webSessions.erase(it);
+                        emit controlSessionEnded(ended);
+                    } else {
+                        ++it;
+                    }
+                }
+                // Cookies do not isolate ports. Name each project's cookie by port.
+                const auto cookie = "DeltaWeb_" + QByteArray::number(m_controlUrl.port()) + '=';
+                const QByteArray cookieFlags = "; Path=/api/v1/; HttpOnly; SameSite=Strict; Max-Age=";
+                const QByteArray success = R"({"version":1,"ok":true,"result":{}})";
+                if (path == "/api/v1/pair") {
+                    if (m_pairingCode.isEmpty() || now >= m_pairingExpiry ||
+                        request.object().value("code").toString() != m_pairingCode) {
+                        httpError(socket, "401 Unauthorized", "pairing_expired",
+                                  "This QR has expired or was already used. Scan a new QR.");
+                        return;
+                    }
+                    if (m_webSessions.size() >= maxWebSessions) {
+                        httpError(socket, "503 Service Unavailable", "too_many_sessions",
+                                  "Disconnect another phone before pairing.");
+                        return;
+                    }
+                    m_pairingCode.clear();
+                    const auto session = webNonce();
+                    m_webSessions.insert(session, now + sessionLifetimeSeconds * 1000);
+                    sendHttp(socket, "200 OK", "application/json", success,
+                             "Set-Cookie: " + cookie + session.toLatin1() + cookieFlags +
+                             QByteArray::number(sessionLifetimeSeconds) + "\r\n");
+                    emit controlPairingRedeemed();
+                    return;
+                }
+                QString session;
+                for (const auto& part : headers.value("cookie").split(';')) {
+                    const auto field = part.trimmed();
+                    if (field.startsWith(cookie)) { session = QString::fromLatin1(field.mid(cookie.size())); break; }
+                }
+                if (path == "/api/v1/session/end") {
+                    if (m_webSessions.remove(session)) emit controlSessionEnded(session);
+                    sendHttp(socket, "200 OK", "application/json", success,
+                             "Set-Cookie: " + cookie + cookieFlags + "0\r\n");
+                    return;
+                }
+                if (!m_webSessions.contains(session)) {
+                    httpError(socket, "401 Unauthorized", "session_required", "Pair by scanning a new QR in Delta X Software.");
+                    return;
+                }
+                const auto ticket = ++m_webTicket;
+                m_webRequests.insert(ticket, socket);
+                connect(socket, &QObject::destroyed, this, [this, ticket] { m_webRequests.remove(ticket); });
+                emit controlRequest(ticket, request.object(), QDeadlineTimer(350, Qt::PreciseTimer).deadlineNSecs(), session);
+                return;
+            }
+            const bool legacyLocal = socket->peerAddress().isLoopback() &&
+                QSettings().value(QStringLiteral("PluginSystem/EnableLegacyBlocklyServer"), false).toBool();
+            if (method == "GET" && path == "/gscript" && legacyLocal) {
+                sendHttp(socket, "200 OK", "text/plain; charset=utf-8", latestGscript.toUtf8());
+                return;
+            }
+            if (method == "GET" && (path == "/" || (path == "/blockly" && legacyLocal))) {
+                QFile file(path == "/" ? indexPath : resolveIndexFile(QStringLiteral("script-example/blockly/blockly.html")));
+                if (file.open(QIODevice::ReadOnly)) {
+                    sendHttp(socket, "200 OK", "text/html; charset=utf-8", file.readAll());
+                    return;
                 }
             }
-            int queryIndex = targetPath.indexOf('?');
-            if (queryIndex != -1) {
-                targetPath = targetPath.left(queryIndex);
-            }
+            httpError(socket, "404 Not Found", "not_found", "Endpoint not found.");
+        });
+    }
+}
 
-            if (targetPath == "/gscript") {
-                QString script = latestGscript;
-                QByteArray body = script.toUtf8();
-                QString response = QString("HTTP/1.1 200 OK\r\n"
-                                           "Content-Type: text/plain; charset=utf-8\r\n"
-                                           "Access-Control-Allow-Origin: *\r\n"
-                                           "Content-Length: %1\r\n"
-                                           "\r\n").arg(body.size());
-                socket->write(response.toUtf8());
-                socket->write(body);
-                socket->flush();
-                socket->waitForBytesWritten();
-                socket->disconnectFromHost();
-                return;
-            }
-
-            QString fileToServe = indexPath;
-            if (targetPath.startsWith("/blockly")) {
-                fileToServe = resolveIndexFile(QStringLiteral("script-example/blockly/blockly.html"));
-            }
-
-            QFile file(fileToServe);
-            if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                qDebug() << "Could not open HTML file:" << fileToServe;
-                QString response = "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n\r\nFile not found";
-                socket->write(response.toUtf8());
-                socket->flush();
-                socket->waitForBytesWritten();
-                socket->disconnectFromHost();
-                return;
-            }
-
-            QTextStream in(&file);
-            QString htmlContent = in.readAll();
-            file.close();
-
-            QString response = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n" + htmlContent;
-            response.replace("127.0.0.1", hostAddress);
-            socket->write(response.toUtf8());
-            socket->flush();
-            socket->waitForBytesWritten();
-            socket->disconnectFromHost();
-        }
-    });
+void SocketConnectionManager::completeControlRequest(quint64 ticket, const QJsonObject& response)
+{
+    if (auto socket = m_webRequests.take(ticket); socket && socket->state() == QAbstractSocket::ConnectedState)
+        sendHttp(socket, "200 OK", "application/json", QJsonDocument(response).toJson(QJsonDocument::Compact));
 }
 
 void SocketConnectionManager::newBlocklyClientConnected()
@@ -767,8 +859,9 @@ bool SocketConnectionManager::processDetectionJson(QTcpSocket* socket, const QBy
     bool requestOk = false;
     const quint64 frameId = jsonUInt64(root, "frameId", &frameOk);
     const quint64 requestId = jsonUInt64(root, "requestId", &requestOk);
-    const int trackingId = root.value("trackingId").toInt(-1);
-    if (requireFrameMetadata && frameOk && frameId != 0 && requestOk && trackingId >= 0) {
+    const int trackingId = root.value("trackingId").toInt(-2);
+    if (requireFrameMetadata && frameOk && frameId != 0 && requestOk &&
+        (trackingId >= 0 || (trackingId == -1 && requestId == 0))) {
         VisionDetections detections;
         detections.frameId = frameId;
         detections.requestId = requestId;

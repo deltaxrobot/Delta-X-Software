@@ -1,4 +1,5 @@
 #include "encoder.h"
+#include "DeviceReplies.h"
 
 Encoder::Encoder(QString COM, int baudrate, bool is_open, QObject *parent) : Device(COM, baudrate, "M316 0", "Ok", is_open, parent)
 {
@@ -25,18 +26,8 @@ void Encoder::SetLinkedConveyor(int conveyorId)
 
 void Encoder::ProcessResponse(QString id, QString response)
 {
-    if (response.contains("P"))
-    {
-        float value;
-        if (response.contains(":"))
-        {
-            value = response.mid(3).toFloat();
-        }
-        else
-        {
-            value = response.mid(1).toFloat();
-        }
-
+    float value;
+    if (DeviceReplies::encoder(response, &value) || DeviceReplies::number(response, &value)) {
         position.store(value, std::memory_order_release);
 
         emit GotPosition(ID(), value);

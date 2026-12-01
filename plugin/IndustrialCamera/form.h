@@ -47,6 +47,7 @@ public:
     void GetMessageFromOtherModule(QString cmd);
     bool HasAvailableBackend() const;
     QString BackendStatus() const;
+    bool SelectCameraByName(const QString& name);
 
     // ---- Camera variables -----
 
@@ -67,6 +68,8 @@ public slots:
     void GetImageToDisplay(QPixmap pixmap);
     void GetCameraList(QStringList list);
 signals:
+    void cameraConnectionChanged(bool connected, QString name);
+    void cameraListChanged(QStringList names);
     void EmitEventFromUI(QString cmd);
     void CapturedImage(cv::Mat mat);
     void RequestConnectCamera(int id);
@@ -104,6 +107,7 @@ private:
 
     bool isStream = false;
     QString cameraName = "None";
+    QString pendingCameraName;
     bool autoPlay = false;
 };
 

@@ -1,17 +1,28 @@
 #include "CameraSelectionDialog.h"
+#include "CropOverlay.h"
+#include "ColorSampleView.h"
+#include "FilterWindow.h"
+#include "VariableManager.h"
+#include "HomographyImageView.h"
+#include "UsbCameraDiscovery.h"
+#include "DeviceInventoryRow.h"
 #include "DrawingExporter.h"
 #include "GcodeHighlighter.h"
 #include "ModernDialog.h"
 #include "PhoneCameraDialog.h"
 #include "PhoneCameraServer.h"
+#include "RobotJogControls.h"
 #include "RobotPanelLayout.h"
+#include "ProgramStartPage.h"
 #include "SettingsPanel.h"
+#include "TwoPointCalibrationDialog.h"
 #include "UiTheme.h"
 #include <QSslSocket>
 #include <QtTest>
 #include <QtWidgets>
 #include <cmath>
 #include <opencv2/core/version.hpp>
+#include <opencv2/imgproc.hpp>
 #if CV_VERSION_MAJOR > 4 || (CV_VERSION_MAJOR == 4 && \
     (CV_VERSION_MINOR > 5 || (CV_VERSION_MINOR == 5 && CV_VERSION_REVISION >= 5)))
 #include <opencv2/objdetect.hpp>
@@ -62,6 +73,119 @@ class UiThemeTest : public QObject
              {QString("Sans Serif"), QString("MS Shell Dlg 2"), QString(".AppleSystemUIFont")})
             QFont::insertSubstitution(family, "Segoe UI");
 #endif
+    }
+    void deviceRowReadability()
+    {
+        QTreeWidget list;
+        list.setHeaderHidden(true);
+        list.setRootIsDecorated(false);
+        list.setItemDelegate(new DeviceInventoryRow(&list));
+        auto* online = new QTreeWidgetItem(&list, {"Robot 1 · Delta X 3"});
+        online->setData(0, Qt::UserRole, "robot0");
+        online->setData(0, DeviceInventoryRow::Reachable, true);
+        online->setData(0, DeviceInventoryRow::Status, "Connected");
+        online->setData(0, DeviceInventoryRow::Action, "Open controls");
+        auto* offline = new QTreeWidgetItem(&list, {"Encoder 1"});
+        offline->setData(0, Qt::UserRole, "encoder0");
+        offline->setData(0, DeviceInventoryRow::Status, "Offline");
+        offline->setData(0, DeviceInventoryRow::Action, "Set up");
+        list.show();
+        for (const QString& theme : {QString("Dark"), QString("Light")}) {
+            UiTheme::apply(*qApp, theme);
+            for (int w : {280, 380, 640}) {
+                list.resize(w, 230);
+                QApplication::processEvents();
+                const QRect r = list.visualItemRect(online);
+                QVERIFY(r.height() >= 65);
+                QVERIFY(list.visualItemRect(offline).top() > r.bottom());
+                QCOMPARE(list.itemAt(r.center()), online);
+                const QImage img = list.viewport()->grab().toImage();
+                // The primary action must remain visible and readable at every width.
+                const QColor accent = qApp->palette().color(QPalette::Highlight);
+                const QRect crop = r.intersected(img.rect());
+                int fill = 0;
+                for (int y = crop.center().y(); y <= crop.bottom(); ++y)
+                    for (int x = crop.left(); x <= crop.right(); ++x)
+                        fill += img.pixelColor(x, y) == accent;
+                QVERIFY(fill > 100);
+                snapshot(list, QString("device-rows-%1-%2").arg(theme).arg(w));
+            }
+        }
+    }
+    void firstProgramEntry()
+    {
+        QMainWindow window;
+        Ui::RobotWindow ui;
+        ui.setupUi(&window);
+        QVERIFY(ui.pteGcodeArea->toPlainText().isEmpty());
+        ProgramStartPage page;
+        QSignalSpy open(&page, &ProgramStartPage::openRequested);
+        QSignalSpy example(&page, &ProgramStartPage::exampleRequested);
+        QSignalSpy blank(&page, &ProgramStartPage::blankRequested);
+        for (auto* button : page.findChildren<QPushButton*>()) button->click();
+        QCOMPARE(open.count(), 1);
+        QCOMPARE(example.count(), 1);
+        QCOMPARE(blank.count(), 1);
+        QTemporaryDir dir;
+        const QString project = QUuid::createUuid().toString();
+        QVERIFY(ProgramStartPage::lastFile(project).isEmpty());
+        QFile file(dir.filePath("parts.gcode"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.close();
+        ProgramStartPage::rememberFile(project, file.fileName());
+        QCOMPARE(ProgramStartPage::lastFile(project), QFileInfo(file).absoluteFilePath());
+        QVERIFY(ProgramStartPage::lastFile(project + "other").isEmpty());
+        QVERIFY(file.remove());
+        QVERIFY(ProgramStartPage::lastFile(project).isEmpty());
+        QSettings().remove("ProgramEditor/LastFile/" + project);
+    }
+    void cropOverlayKeepsContrastAndOnlyShadesTheOutside_data()
+    {
+        QTest::addColumn<QColor>("color");
+        QTest::newRow("bright") << QColor("#ffffff");
+        QTest::newRow("dark") << QColor("#181818");
+        QTest::newRow("saturated") << QColor("#f008c4");
+    }
+    void cropOverlayKeepsContrastAndOnlyShadesTheOutside()
+    {
+        QFETCH(QColor, color);
+        const QRectF bounds(0, 0, 200, 140);
+        const QRectF area(48, 34, 106, 72);
+        const QColor canvas("#365065");
+        for (double zoom : {.5, 1., 2.}) {
+            QImage screen(440, 320, QImage::Format_RGB32);
+            screen.fill(canvas);
+            QPainter painter(&screen);
+            painter.translate(12, 10);
+            painter.scale(zoom, zoom);
+            const auto mapping = painter.worldTransform();
+            painter.fillRect(bounds, color);
+            CropOverlay::paint(painter, bounds, area);
+            QCOMPARE(painter.worldTransform(), mapping);
+            painter.end();
+            const auto sample = [&](QPointF point) { return screen.pixelColor(mapping.map(point).toPoint()); };
+            QCOMPARE(sample(area.center()), color);
+            QCOMPARE(screen.pixelColor(2, 2), canvas);
+            const auto shade = sample({16, 20});
+            for (int channel : {0, 1, 2}) {
+                const int original = channel == 0 ? color.red() : channel == 1 ? color.green() : color.blue();
+                const int dimmed = channel == 0 ? shade.red() : channel == 1 ? shade.green() : shade.blue();
+                QVERIFY(qAbs(dimmed - qRound(original * .73)) <= 2);
+            }
+            const auto edge = mapping.mapRect(area);
+            int light = 0, dark = 0;
+            for (int x = qCeil(edge.left()) + 8; x < qFloor(edge.right()) - 8; ++x) {
+                for (int y = qRound(edge.top()) - 2; y <= qRound(edge.top()) + 1; ++y) {
+                    const QColor pixel = screen.pixelColor(x, y);
+                    light += pixel.red() >= 180 && pixel.green() >= 180 && pixel.blue() >= 180;
+                    dark += pixel.red() <= 48 && pixel.green() <= 48 && pixel.blue() <= 48;
+                }
+            }
+            QVERIFY(light > 4);
+            QVERIFY(dark > 4);
+            QCOMPARE(sample(area.topLeft()), QColor(Qt::white));
+            QCOMPARE(sample(area.bottomRight()), QColor(Qt::white));
+        }
     }
     void themes_data()
     {
@@ -264,6 +388,132 @@ class UiThemeTest : public QObject
             }
         }
     }
+    void usbCameraIdentityMatchesAcrossWindowsBackends()
+    {
+        using namespace UsbCameraDiscovery;
+#ifdef Q_OS_WIN
+        const QString stem = QStringLiteral("usb#vid_1234&pid_5678&mi_00#instance-a");
+        const QString mediaFoundation = stem + QStringLiteral("#{capture-category-a}\\global");
+        const QString directShow = QStringLiteral("@device:pnp:") + stem.toUpper() +
+                                   QStringLiteral("#{capture-category-b}\\global");
+        QVERIFY(sameIdentity(mediaFoundation, directShow));
+        QVERIFY(matchesSaved(QStringLiteral("webcam:") + directShow, 3, mediaFoundation));
+        QVERIFY(!matchesSaved(QStringLiteral("webcam:") + directShow, 3,
+                              QStringLiteral("usb#vid_1234&pid_5678&mi_00#instance-b#{category}")));
+        QVERIFY(!sameIdentity(QStringLiteral("virtual#{one}"), QStringLiteral("virtual#{two}")));
+#endif
+        QVERIFY(matchesSaved(QStringLiteral("webcam-index:2"), 2, {}));
+        QVERIFY(!matchesSaved(QStringLiteral("webcam-index:2"), 1, {}));
+        QVERIFY(!matchesSaved(QStringLiteral("webcam-index:2"), 2, QStringLiteral("different-camera")));
+    }
+
+    void homographyImagePicksSourcePixelsAndKeepsVerificationSeparate()
+    {
+        HomographyImageView view;
+        view.resize(510, 330);
+        QPixmap source(1280, 720);
+        source.setDevicePixelRatio(2.);
+        source.fill(Qt::darkGray);
+        view.setFrame(source);
+        view.show();
+        QCoreApplication::processEvents();
+        view.fitFrame();
+        QCOMPARE(view.frameSize(), QSize(1280, 720));
+
+        QSignalSpy references(&view, &HomographyImageView::referencePicked);
+        QSignalSpy verification(&view, &HomographyImageView::verificationPicked);
+        const auto position = view.mapFromScene(QPointF(350, 260));
+        QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, position);
+        QCOMPARE(references.size(), 1);
+        QCOMPARE(references.first().at(0).toInt(), 0);
+        const auto picked = references.first().at(1).toPointF();
+        QVERIFY(QLineF(picked, QPointF(350, 260)).length() < 3.0);
+        QVERIFY(view.reference(0).has_value());
+
+        view.scale(2, 2);
+        view.centerOn(QPointF(800, 450));
+        view.selectReference(1);
+        const auto zoomed = view.mapFromScene(QPointF(800, 450));
+        QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, zoomed);
+        QCOMPARE(references.size(), 2);
+        QCOMPARE(references.last().at(0).toInt(), 1);
+        QVERIFY(QLineF(references.last().at(1).toPointF(), QPointF(800, 450)).length() < 2.0);
+
+        view.setVerificationMode(true);
+        QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::NoModifier,
+                          view.mapFromScene(QPointF(860, 490)));
+        QCOMPARE(verification.size(), 1);
+        QCOMPARE(references.size(), 2);
+        QCOMPARE(view.reference(0).value(), picked);
+
+        view.setPickingEnabled(false);
+        QTest::mouseClick(view.viewport(), Qt::LeftButton, Qt::NoModifier, zoomed);
+        QCOMPARE(verification.size(), 1);
+        view.setFrame(source);
+        QVERIFY(!view.reference(0).has_value());
+        QVERIFY(!view.reference(1).has_value());
+    }
+
+    void twoPointCalibrationEditsOnImageAndVerifiesTheDraft()
+    {
+        TwoPointCalibrationDialog dialog("Test camera", true);
+        dialog.setLocale(QLocale(QLocale::German));
+        dialog.show();
+        QCoreApplication::processEvents();
+        auto* view = dialog.findChild<HomographyImageView*>("twoPointImage");
+        auto* x1 = dialog.findChild<QLineEdit*>("twoPoint1X");
+        auto* y1 = dialog.findChild<QLineEdit*>("twoPoint1Y");
+        auto* x2 = dialog.findChild<QLineEdit*>("twoPoint2X");
+        auto* y2 = dialog.findChild<QLineEdit*>("twoPoint2Y");
+        auto* verify = dialog.findChild<QToolButton*>("twoPointVerify");
+        auto* apply = dialog.findChild<QPushButton*>("twoPointApply");
+        auto* status = dialog.findChild<QLabel*>("twoPointStatus");
+        QVERIFY(view && x1 && y1 && x2 && y2 && verify && apply && status);
+        QVERIFY(!apply->isEnabled());
+
+        QPixmap frame(640, 480);
+        frame.fill(Qt::darkGray);
+        dialog.beginCapture();
+        dialog.setFrame(frame);
+        const auto click = [view](QPointF p) {
+            QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, view->mapFromScene(p));
+        };
+        click({120, 90});
+        QVERIFY(x1->isVisible() && y1->isVisible());
+        QVERIFY(x1->hasFocus());
+        QVERIFY(!x2->isVisible());
+        QTest::keyClicks(x1, "-10,5");
+        QTest::keyClick(x1, Qt::Key_Return);
+        QVERIFY(y1->hasFocus());
+        QTest::keyClicks(y1, "20.25");
+        QTest::keyClick(y1, Qt::Key_Return);
+        QVERIFY(view->reference(0).has_value());
+        click({510, 370});
+        QVERIFY(x2->hasFocus());
+        x2->setText("-10,5");
+        y2->setText("20.25");
+        QVERIFY(!apply->isEnabled()); // Reject coincident robot points.
+        x2->setText("184,5");
+        y2->setText("-119.75");
+        QVERIFY(apply->isEnabled() && verify->isEnabled());
+        QVERIFY(!x1->parentWidget()->geometry().intersects(x2->parentWidget()->geometry()));
+        const auto p1 = view->reference(0).value();
+        QVERIFY(QLineF(dialog.solution().transform.map(p1), QPointF(-10.5, 20.25)).length() < .001);
+
+        verify->click();
+        QVERIFY(!x1->isVisible()); // Verification can use pixels behind the editors.
+        click({300, 232});
+        QVERIFY(status->text().startsWith("Robot X"));
+        QCOMPARE(view->reference(0).value(), p1);
+        verify->click();
+        QVERIFY(x1->isVisible());
+        dialog.setCaptureAvailable(false);
+        QVERIFY(!apply->isEnabled());
+        dialog.setCaptureAvailable(true);
+        apply->click();
+        QCOMPARE(dialog.result(), int(QDialog::Accepted));
+    }
+
     void cameraSelectionIdentifiesDevices_data()
     {
         themes_data();
@@ -328,7 +578,7 @@ class UiThemeTest : public QObject
         QMainWindow window;
         Ui::RobotWindow ui;
         ui.setupUi(&window);
-        const QSize jogMaximum = ui.pbContinuousBackward->maximumSize();
+        const QSize jogMaximum = ui.tbHoldYMinus->maximumSize();
         UiTheme::prepareForm(
             &window, {ui.wConveyorCanvas, ui.ImageFrame, ui.lbImageForDrawing, ui.lbDrawingArea});
         for (QAbstractButton* button : window.findChildren<QAbstractButton*>())
@@ -341,7 +591,7 @@ class UiThemeTest : public QObject
                          button->property("preserveIconColors").toBool(),
                      qPrintable(button->objectName() + " has an unmanaged fixed-color icon"));
         }
-        QCOMPARE(ui.pbContinuousBackward->maximumSize(), jogMaximum);
+        QCOMPARE(ui.tbHoldYMinus->maximumSize(), jogMaximum);
         DrawingExporter drawing(&window);
         drawing.SetDrawingParameterPointer(
             ui.lbImageForDrawing, ui.lbImageWidth, ui.lbImageHeight, ui.leHeightScale,
@@ -394,6 +644,72 @@ class UiThemeTest : public QObject
     {
         themes_data();
     }
+    void jogStepSelection()
+    {
+        QMainWindow form;
+        Ui::RobotWindow ui;
+        ui.setupUi(&form);
+        RobotPanelLayout::setup(ui);
+        float configured = 10.0f;
+        QList<QPair<QChar, float>> holds, steps;
+        bool restoredAtStepDispatch = false;
+        RobotJogControls::bind(ui, [&] { return configured; },
+            [&](float step) { configured = step; },
+            [&](QChar axis, float step) {
+                restoredAtStepDispatch = ui.rb100->isChecked();
+                steps.append({axis, step});
+            },
+            [&](QChar axis, float step) { holds.append({axis, step}); });
+
+        QToolButton* const stepButtons[] = {ui.tbStepXMinus, ui.tbStepXPlus, ui.tbStepYMinus,
+            ui.tbStepYPlus, ui.tbStepZMinus, ui.tbStepZPlus};
+        const QStringList names = {"tbStepXMinus", "tbStepXPlus", "tbStepYMinus", "tbStepYPlus",
+                                   "tbStepZMinus", "tbStepZPlus"};
+        QToolButton* const holdButtons[] = {ui.tbHoldXMinus, ui.tbHoldXPlus, ui.tbHoldYMinus,
+            ui.tbHoldYPlus, ui.tbHoldZMinus, ui.tbHoldZPlus};
+        for (int i = 0; i < 6; ++i) {
+            QCOMPARE(stepButtons[i]->objectName(), names[i]);
+            // Signal receiver is a recorder; no hardware is connected.
+            auto* hold = holdButtons[i];
+            QVERIFY(QMetaObject::invokeMethod(hold, "pressed"));
+            QVERIFY(ui.rb10->isChecked());
+            QCOMPARE(configured, 10.0f);
+            QCOMPARE(holds.last().first, QChar::fromLatin1("XYZ"[i / 2]));
+            QCOMPARE(holds.last().second, i % 2 ? 1.0f : -1.0f);
+            QVERIFY(QMetaObject::invokeMethod(hold, "released"));
+            QCOMPARE(holds.last().second, 0.0f);
+            QVERIFY(ui.rb10->isChecked());
+            stepButtons[i]->click();
+            QVERIFY(ui.rb100->isChecked());
+            QVERIFY(restoredAtStepDispatch);
+            QCOMPARE(steps.last().first, QChar::fromLatin1("XYZ"[i / 2]));
+            QCOMPARE(steps.last().second, i % 2 ? 10.0f : -10.0f);
+        }
+        ui.tbHoldXMinus->click();
+        ui.tbHoldYPlus->click();
+        ui.tbHoldZPlus->click();
+        QVERIFY(ui.rb10->isChecked());
+        ui.tbStepXMinus->click();
+        QVERIFY(restoredAtStepDispatch);
+        QCOMPARE(steps.last().second, -10.0f);
+
+        ui.tbHoldXMinus->click();
+        ui.rb10->click(); // Explicitly choose the temporarily displayed value.
+        QCOMPARE(configured, 1.0f);
+        ui.tbStepZPlus->click();
+        QCOMPARE(steps.last().second, 1.0f);
+        ui.rb05->click();
+        ui.tbHoldZMinus->click();
+        ui.tbStepYMinus->click();
+        QVERIFY(ui.rb05->isChecked());
+        QCOMPARE(steps.last().second, -0.5f);
+
+        configured = 2.5f; // A custom step supplied by external control.
+        ui.tbHoldXMinus->click();
+        ui.tbStepXPlus->click();
+        QVERIFY(!ui.rb10->isChecked());
+        QCOMPARE(steps.last().second, 2.5f);
+    }
     void robotWorkspace_data()
     {
         themes_data();
@@ -409,11 +725,23 @@ class UiThemeTest : public QObject
         QObject* inputParent = ui.pbReadI0X3->parent();
         QObject* inputOptionParent = ui.cbToggle0X3->parent();
         QSignalSpy homeCommands(ui.pbHome, &QToolButton::clicked);
-        QSignalSpy jogCommands(ui.pbForward, &QToolButton::pressed);
+        QSignalSpy jogCommands(ui.tbStepYPlus, &QToolButton::pressed);
         QSignalSpy outputCommands(ui.pbPumpX3, &QPushButton::clicked);
         QSignalSpy dofCommands(ui.cbRobotDOF, qOverload<int>(&QComboBox::currentIndexChanged));
         RobotPanelLayout::setup(ui);
         RobotPanelLayout::setup(ui); // Idempotent; no duplicated pages/bindings.
+        const QList<QPair<QToolButton*, QString>> holdControls = {
+            {ui.tbHoldXMinus, "X−"}, {ui.tbHoldXPlus, "X+"},
+            {ui.tbHoldYMinus, "Y−"}, {ui.tbHoldYPlus, "Y+"},
+            {ui.tbHoldZMinus, "Z−"}, {ui.tbHoldZPlus, "Z+"},
+        };
+        for (const auto& control : holdControls) {
+            const QString name = QStringLiteral("Hold to move %1").arg(control.second);
+            QCOMPARE(control.first->accessibleName(), name);
+            QCOMPARE(control.first->accessibleDescription(), QStringLiteral("Release the button to stop."));
+            QCOMPARE(control.first->toolTip(), name + QStringLiteral(". Release the button to stop."));
+            QVERIFY(control.first->text().isEmpty());
+        }
         QCOMPARE(homeCommands.count(), 0);
         QCOMPARE(jogCommands.count(), 0);
         QCOMPARE(outputCommands.count(), 0);
@@ -424,6 +752,19 @@ class UiThemeTest : public QObject
         auto* tabs = ui.tRobot->findChild<QTabWidget*>("robotControlTabs");
         QVERIFY(tabs);
         QCOMPARE(tabs->count(), 3);
+        QCOMPARE(tabs->tabText(0), QStringLiteral("Manual control"));
+        // Exercise the complete dock: a wider, inactive device page must
+        // not push Robot's controls beyond the right edge of the splitter.
+        ui.DeviceTabManagerWidget->setParent(nullptr);
+        QScopedPointer<QWidget> dock(ui.DeviceTabManagerWidget);
+        dock->resize(420, 850);
+        dock->show();
+        QCoreApplication::processEvents();
+        QCOMPARE(dock->width(), 420);
+        for (QWidget* control : QList<QWidget*>{ui.pbConnectRobot, ui.tbStepZPlus, ui.tbStepXPlus, ui.leZ}) {
+            QVERIFY2(dock->rect().contains(QRect(control->mapTo(dock.data(), QPoint()), control->size())),
+                     qPrintable(control->objectName() + " clipped in the full device dock"));
+        }
         ui.tRobot->setParent(nullptr);
         QScopedPointer<QWidget> panel(ui.tRobot);
         ui.pbConnectRobot->setText("Disconnect");
@@ -432,7 +773,7 @@ class UiThemeTest : public QObject
         for (int dof : {0, 3})
         {
             ui.cbRobotDOF->setCurrentIndex(dof); // Isolated form: no device/controller.
-            for (int width : {380, 480, 720})
+            for (int width : {380, 420, 480, 720})
             {
                 panel->resize(width, 850);
                 QTest::qWait(20);
@@ -456,6 +797,8 @@ class UiThemeTest : public QObject
                         {
                             if (!button->isVisible())
                                 continue;
+                            if (button->property("jogStep").toBool())
+                                QCOMPARE(button->size(), QSize(48, 48));
                             QVERIFY2(ui.frame_31->rect().contains(QRect(
                                          button->mapTo(ui.frame_31, QPoint()), button->size())),
                                      qPrintable(button->objectName() + " escapes jogging panel"));
@@ -467,9 +810,9 @@ class UiThemeTest : public QObject
                 }
             }
         }
-        QCOMPARE(ui.pbForward->size(), QSize(48, 48));
-        QCOMPARE(ui.pbContinuousForward->height(), 10);
-        QCOMPARE(ui.pbContinuousLeft->width(), 10);
+        QCOMPARE(ui.tbStepYPlus->size(), QSize(48, 48));
+        QCOMPARE(ui.tbHoldYPlus->height(), 10);
+        QCOMPARE(ui.tbHoldXMinus->width(), 10);
         QVERIFY(ui.leW->isEnabled());
         QVERIFY(ui.pbPlusPitch->isEnabled());
         QCOMPARE(homeCommands.count(), 0);
@@ -587,6 +930,69 @@ class UiThemeTest : public QObject
     void filterFormLayout_data()
     {
         themes_data();
+    }
+    void colorFilterSamplesFromImageAndDoesNotApplyUntilConfirmed()
+    {
+        const QString project = QStringLiteral("filter-test-") + QUuid::createUuid().toString();
+        FilterWindow dialog(nullptr, project);
+        dialog.SetProfile("detect2");
+        cv::Mat source(210, 330, CV_8UC3, cv::Scalar(75,105,66));
+        cv::circle(source, {90,100}, 35, cv::Scalar(19,26,205), cv::FILLED);
+        cv::circle(source, {245,102}, 27, cv::Scalar(24,34,184), cv::FILLED);
+        cv::circle(source, {216,169}, 12, cv::Scalar(19,26,205), cv::FILLED);
+        dialog.SetImage(source);
+        dialog.show();
+        QCoreApplication::processEvents();
+        auto* view = dialog.findChild<ColorSampleView*>("colorFilterSource");
+        auto* mask = dialog.findChild<ColorSampleView*>("colorFilterMask");
+        auto* state = dialog.findChild<QLabel*>("colorFilterStatus");
+        auto* apply = dialog.findChild<QPushButton*>("colorFilterApply");
+        auto* matchSize = dialog.findChild<QCheckBox*>("objectFilterMatchSize");
+        auto* dimensions = dialog.findChild<QLabel*>("objectFilterSizeSummary");
+        QVERIFY(view && mask && state && apply && matchSize && dimensions);
+        const auto point = [](ColorSampleView* frame, QPointF px) {
+            const auto area = frame->imageRect();
+            return (area.topLeft() + QPointF(px.x()*area.width()/330., px.y()*area.height()/210.)).toPoint();
+        };
+        QSignalSpy boxes(view, &ColorSampleView::boxSelected);
+        QSignalSpy changes(&dialog, &FilterWindow::filterChanged);
+        // Test reverse drag and a letterboxed image displayed at view scale.
+        QTest::mousePress(view, Qt::LeftButton, Qt::NoModifier, point(view, {141,151}));
+        QTest::mouseMove(view, point(view, {39,49}));
+        QTest::mouseRelease(view, Qt::LeftButton, Qt::NoModifier, point(view, {39,49}));
+        QCOMPARE(boxes.size(), 1);
+        const auto box = boxes.first().at(0).toRect();
+        QVERIFY(QLineF(box.center(), QPointF(90,100)).length() < 3.);
+        QTRY_VERIFY(state->text().startsWith("Sampled color"));
+        QTRY_VERIFY(apply->isEnabled());
+        auto preview = mask->grab().toImage();
+        QCOMPARE(preview.pixelColor(point(mask,{90,100})), QColor(Qt::white));
+        QCOMPARE(preview.pixelColor(point(mask,{245,102})), QColor(Qt::white));
+        QCOMPARE(preview.pixelColor(point(mask,{216,169})), QColor(Qt::black));
+        QCOMPARE(preview.pixelColor(point(mask,{159,155})), QColor(Qt::black));
+        QVERIFY(matchSize->isChecked());
+        QVERIFY(dimensions->text().endsWith("px"));
+        matchSize->setChecked(false);
+        QTRY_VERIFY(apply->isEnabled());
+        QCOMPARE(mask->grab().toImage().pixelColor(point(mask,{216,169})), QColor(Qt::white));
+        matchSize->setChecked(true);
+        QTRY_VERIFY(apply->isEnabled());
+        QCOMPARE(changes.size(), 0);
+        auto& variables = VariableManager::instance();
+        QVERIFY(!variables.containsFullKeyScoped(project, "detect2.filter0.hsvV"));
+        QTest::mouseClick(apply, Qt::LeftButton);
+        QCOMPARE(dialog.result(), int(QDialog::Accepted));
+        dialog.Commit();
+        QCOMPARE(changes.size(), 1);
+        QCOMPARE(changes.first().at(0).value<QList<int>>().size(), 6);
+        QVERIFY(changes.first().at(3).value<ColorMask::ObjectSize>().isValid());
+        QCOMPARE(variables.getVarScoped(project, "detect2.filter0.hsvV").toList().size(), 6);
+        QCOMPARE(variables.getVarScoped(project, "detect2.filter0.objectSize").toList().size(), 4);
+        QVERIFY(!variables.containsFullKeyScoped(project, "detect0.filter0.hsvV"));
+        dialog.SetProfile("detect0");
+        QVERIFY(!changes.last().at(3).value<ColorMask::ObjectSize>().isValid());
+        dialog.SetProfile("detect2");
+        QVERIFY(changes.last().at(3).value<ColorMask::ObjectSize>().isValid());
     }
     void filterFormLayout()
     {

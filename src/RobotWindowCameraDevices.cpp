@@ -1,0 +1,765 @@
+#include "CameraCalibration.h"
+#include "CameraSelectionDialog.h"
+#include "CellCalibration.h"
+#include "CellScene.h"
+#include "PhoneCameraDialog.h"
+#include "RobotWindow.h"
+#include "UiTheme.h"
+#include "ui_RobotWindow.h"
+
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QScopedValueRollback>
+#include <QScrollArea>
+#include <QSignalBlocker>
+#include <utility>
+
+namespace
+{
+const QString images = QStringLiteral("media");
+const QString industrialSetup = QStringLiteral("industrialSetup");
+const QString usb = QStringLiteral("Webcam");
+const QString phone = QStringLiteral("Phone Camera");
+const QString industrial = QStringLiteral("Industrial Camera");
+QString usbIdentity(int index, const QString& nativeId)
+{
+    return nativeId.isEmpty() ? QStringLiteral("webcam-index:%1").arg(index)
+                              : QStringLiteral("webcam:") + nativeId;
+}
+
+void setFieldVisible(QFormLayout* layout, QWidget* field, bool show)
+{
+    field->setVisible(show);
+    if (auto* label = layout->labelForField(field))
+        label->setVisible(show);
+}
+} // namespace
+
+bool RobotWindow::cameraEditsAllowed() const
+{
+    return !m_cellSupervisor || m_cellSupervisor->activeOwners().isEmpty();
+}
+
+QString RobotWindow::detectorInput() const
+{
+    return m_detectorCamera ? m_detectorCamera->currentData().toString() : QString();
+}
+
+int RobotWindow::detectorTrackingTarget() const
+{
+    bool valid = false;
+    const int id = ui->cbTrackingThreadForCamera->currentData().toInt(&valid);
+    return valid && TrackingManagerInstance && id >= 0 &&
+                   id < TrackingManagerInstance->Trackings.size() ? id : -1;
+}
+
+bool RobotWindow::detectorHasLiveInput() const
+{
+    return detectorInput().startsWith("camera") && m_detectorBackend != "Offline" &&
+           !m_detectorBackend.isEmpty();
+}
+
+void RobotWindow::refreshDetectorTrackingTargets()
+{
+    if (!m_detectorStatus || !TrackingManagerInstance)
+        return;
+    auto* target = ui->cbTrackingThreadForCamera;
+    const QSignalBlocker blocker(target);
+    const int saved = VariableManager::instance().getVarScoped(ProjectName,
+        ui->cbSelectedDetecting->currentText() + ".TrackingTarget", 0).toInt();
+    target->clear();
+    target->addItem(tr("None"), -1);
+    for (auto* tracking : TrackingManagerInstance->Trackings)
+        target->addItem(tr("Tracking %1").arg(tracking->ID + 1), tracking->ID);
+    target->setCurrentIndex(qMax(0, target->findData(saved)));
+    if (const int id = detectorTrackingTarget(); id >= 0)
+        ui->leDetectingObjectListName->setText(TrackingManagerInstance->Trackings[id]->GetListName());
+    else
+        ui->leDetectingObjectListName->clear();
+    refreshDetectorControls();
+}
+
+void RobotWindow::refreshDetectorControls()
+{
+    if (!m_detectorStatus)
+        return;
+    QString blocked;
+    const bool live = detectorHasLiveInput();
+    const bool ready = m_detectorBackend != "Offline" && !m_detectorBackend.isEmpty();
+    const int target = detectorTrackingTarget();
+    if (!live)
+        blocked = ready && detectorInput() == images ? tr("Test media is preview only")
+                                                     : tr("Connect your camera in Devices");
+    else if (target < 0)
+        blocked = tr("Select a tracking target");
+    else if (!m_imagePipelineController->hasValidMapping())
+        blocked = tr("Calibrate the camera before tracking");
+    else if (!cameraEditsAllowed())
+        blocked = tr("A program is controlling the cell");
+    m_detectorTrackingButton->setEnabled(m_detectorTracking || blocked.isEmpty());
+    m_detectorTrackingButton->setToolTip(blocked.isEmpty()
+        ? tr("Send detections to the selected tracking list.") : blocked);
+    m_detectorTrackingButton->setText(m_detectorTracking ? tr("Stop tracking") : tr("Start tracking"));
+    ui->cbTrackingThreadForCamera->setEnabled(!m_detectorTracking && cameraEditsAllowed());
+    ui->pbClearDetectObjects->setEnabled(target >= 0 && !m_detectorTracking && cameraEditsAllowed());
+    ui->cbDetectingAlgorithm->setEnabled(!m_detectorTracking && cameraEditsAllowed());
+    for (auto* widget : {static_cast<QWidget*>(ui->tbAutoResizeImage), static_cast<QWidget*>(ui->leImageWidth),
+         static_cast<QWidget*>(ui->leImageHeight), static_cast<QWidget*>(ui->pbWarpTool),
+         static_cast<QWidget*>(ui->pbCropTool)})
+        widget->setEnabled(!m_detectorTracking && cameraEditsAllowed());
+    ui->pbFilterTool->setEnabled(ready && !m_detectorTracking && cameraEditsAllowed() &&
+        ui->cbDetectingAlgorithm->currentText() != QStringLiteral("External Script"));
+    ui->pbGetSizeTool->setEnabled(ready && !m_detectorTracking && cameraEditsAllowed());
+    ui->pbCalibrateImageMapping->setEnabled(ready && !m_detectorTracking && cameraEditsAllowed());
+    const bool preview = !m_detectorTracking && CameraTimer.isActive();
+    ui->pbStartAcquisition->setText(preview ? tr("Pause preview") : tr("Preview"));
+    ui->pbStartAcquisition->setChecked(preview);
+    ui->pbStartAcquisition->setEnabled(ready);
+    ui->pbStartAcquisition->setToolTip(tr("Show detections without reading the encoder or updating tracking."));
+    const bool trackingReady = m_detectorTracking && m_detectorTrackingHealth == "READY";
+    QString status = m_detectorTracking
+                    ? (trackingReady ? tr("Tracking active · %1")
+                                    : tr("Tracking · Waiting for detections and encoder"))
+                    : preview ? tr("Preview · Not tracking")
+                    : live ? tr("Paused") : tr("Offline");
+    if (trackingReady)
+        status = status.arg(ui->cbTrackingThreadForCamera->currentText());
+    if (!live && ready && detectorInput() == images && !preview)
+        status = tr("Test media · Paused");
+    if (!m_detectorFault.isEmpty())
+        status += QStringLiteral(" · ") + m_detectorFault;
+    else if (!blocked.isEmpty() && !m_detectorTracking)
+        status += QStringLiteral(" · ") + blocked;
+    m_detectorStatus->setText(status);
+    UiTheme::setStatusRole(m_detectorStatus, trackingReady && m_detectorFault.isEmpty()
+        ? QStringLiteral("success")
+        : !m_detectorFault.isEmpty() || m_detectorTracking ? QStringLiteral("warning") : QStringLiteral("muted"));
+    refreshHomographyEditor();
+}
+
+void RobotWindow::startDetectorTracking(bool start)
+{
+    if (!start) {
+        stopDetectorTracking();
+        return;
+    }
+    const int target = detectorTrackingTarget();
+    if (!cameraEditsAllowed() || !detectorHasLiveInput() || target < 0 ||
+        !m_imagePipelineController->hasValidMapping())
+        return;
+    CameraTimer.stop();
+    CameraInstance->cancelPeriodicCaptures();
+    m_imagePipelineController->resetFrameJobs(tr("Tracking started"));
+    m_detectorFault.clear();
+    m_detectorTrackingHealth.clear();
+    m_detectorTracking = true;
+    m_runningDetectorTrackingId = target;
+    CameraTimer.start(qBound(10, ui->leCaptureInterval->text().toInt(), 10000));
+    VariableManager::instance().updateVarScoped(ProjectName,
+        ui->cbSelectedDetecting->currentText() + ".IsOpen", true, VariableManager::Persistence::Runtime);
+    refreshDetectorControls();
+}
+
+void RobotWindow::stopDetectorTracking()
+{
+    if (!m_detectorTracking)
+        return;
+    m_detectorTracking = false;
+    m_detectorTrackingHealth.clear();
+    const int target = std::exchange(m_runningDetectorTrackingId, -1);
+    CameraTimer.stop();
+    CameraInstance->cancelPeriodicCaptures();
+    m_imagePipelineController->resetFrameJobs(tr("Tracking stopped"));
+    if (target >= 0 && TrackingManagerInstance && target < TrackingManagerInstance->Trackings.size())
+        QMetaObject::invokeMethod(TrackingManagerInstance->Trackings[target],
+                                  &Tracking::CancelPeriodicVisionFrames, Qt::QueuedConnection);
+    const QString profile = m_chosenDetectorInput.section('.', 0, 0);
+    if (!profile.isEmpty())
+        VariableManager::instance().updateVarScoped(ProjectName, profile + ".IsOpen", false,
+                                                     VariableManager::Persistence::Runtime);
+    refreshDetectorControls();
+}
+
+void RobotWindow::detectorCaptureTick()
+{
+    if (m_imagePipelineController && !m_imagePipelineController->busy())
+        CameraInstance->queuePeriodicCapture(m_detectorTracking ? m_runningDetectorTrackingId : -1,
+                                             m_cameraInputEpoch);
+}
+
+QString RobotWindow::cameraBackend(const QString& id) const
+{
+    const auto identity = CellScene::cameraIdentity(ProjectName, id);
+    if (identity.startsWith("phone:"))
+        return phone;
+    if (identity.startsWith("industrial:"))
+        return industrial;
+    if (identity.startsWith("webcam:") || identity.startsWith("webcam-index:"))
+        return usb;
+    return {};
+}
+
+QString RobotWindow::calibrationLensKey() const
+{
+    return detectorInput().isEmpty() || detectorInput() == images ? QString()
+                                                                  : detectorInput() + ".Intrinsic";
+}
+
+void RobotWindow::setupCameraDevices(QMenu* menu)
+{
+    menu->addSeparator();
+    menu->addAction(
+        tr("USB camera"), this,
+        [this]
+        {
+            if (!cameraEditsAllowed())
+                return;
+            if (cameraBackend(m_liveVisionCamera) == usb || isCameraOpenPending)
+            {
+                statusBar()->showMessage(tr("Disconnect the active USB camera before scanning."),
+                                         5000);
+                return;
+            }
+            bool accepted = false;
+            QString identity, name;
+            const int index = CameraSelectionDialog::getCameraID(this, &accepted, &identity, &name,
+                                                                 nullptr, {}, true);
+            if (!accepted || index < 0)
+                return;
+            const QString id =
+                CellScene::rememberCamera(ProjectName, usbIdentity(index, identity), name);
+            refreshDeviceInventory();
+            selectInventoryDevice(id);
+        });
+    menu->addAction(tr("GigE / USB3 Vision camera"), this,
+                    [this] { showCameraDevice(industrialSetup); });
+    menu->addAction(tr("Phone camera"), this,
+                    [this]
+                    {
+                        if (!cameraEditsAllowed())
+                            return;
+                        const auto id = CellScene::rememberCamera(ProjectName, "phone:station",
+                                                                  tr("Phone camera"));
+                        refreshDeviceInventory();
+                        selectInventoryDevice(id);
+                    });
+
+    m_cameraDevicePage = new QWidget(m_deviceNavigation);
+    m_cameraDevicePage->setObjectName("cameraDevicePage");
+    auto* root = new QVBoxLayout(m_cameraDevicePage);
+    root->setContentsMargins(10, 6, 10, 8);
+    auto* back = new QToolButton(m_cameraDevicePage);
+    back->setText(tr("All devices"));
+    back->setArrowType(Qt::LeftArrow);
+    back->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    root->addWidget(back, 0, Qt::AlignLeft);
+    connect(back, &QToolButton::clicked, this, [this] { m_deviceNavigation->setCurrentIndex(0); });
+    m_cameraDeviceTitle = new QLabel(m_cameraDevicePage);
+    m_cameraDeviceTitle->setProperty("robotSectionTitle", true);
+    m_cameraDeviceTitle->setWordWrap(true);
+    root->addWidget(m_cameraDeviceTitle);
+    m_cameraDeviceState = new QLabel(m_cameraDevicePage);
+    m_cameraDeviceState->setWordWrap(true);
+    root->addWidget(m_cameraDeviceState);
+
+    auto* form = new QFormLayout;
+    form->setObjectName("cameraCaptureForm");
+    m_cameraWidth = new QSpinBox(m_cameraDevicePage);
+    m_cameraHeight = new QSpinBox(m_cameraDevicePage);
+    m_cameraWidth->setObjectName("cameraCaptureWidth");
+    m_cameraHeight->setObjectName("cameraCaptureHeight");
+    for (auto* size : {m_cameraWidth, m_cameraHeight})
+    {
+        size->setRange(0, 16384);
+        size->setSpecialValueText(tr("Auto"));
+        size->setKeyboardTracking(false);
+        connect(size, &QSpinBox::editingFinished, this, &RobotWindow::updateCameraProfile);
+    }
+    auto* resolution = new QWidget(m_cameraDevicePage);
+    auto* dims = new QHBoxLayout(resolution);
+    dims->setContentsMargins(0, 0, 0, 0);
+    dims->addWidget(m_cameraWidth);
+    dims->addWidget(new QLabel(QStringLiteral("×"), resolution));
+    dims->addWidget(m_cameraHeight);
+    form->addRow(tr("Capture size"), resolution);
+    m_cameraFps = new QDoubleSpinBox(m_cameraDevicePage);
+    m_cameraFps->setObjectName("cameraCaptureFps");
+    m_cameraFps->setRange(.1, 100);
+    m_cameraFps->setDecimals(1);
+    m_cameraFps->setSuffix(tr(" FPS"));
+    m_cameraFps->setKeyboardTracking(false);
+    m_cameraFps->setToolTip(
+        tr("Requested acquisition rate; actual FPS depends on the camera and backend."));
+    connect(m_cameraFps, &QDoubleSpinBox::editingFinished, this, &RobotWindow::updateCameraProfile);
+    form->addRow(tr("Target rate"), m_cameraFps);
+    root->addLayout(form);
+    m_cameraDeviceAction = new QPushButton(tr("Connect"), m_cameraDevicePage);
+    m_cameraDeviceAction->setObjectName("cameraDeviceConnect");
+    UiTheme::setControlRole(m_cameraDeviceAction, QStringLiteral("primary"));
+    m_cameraUseInDetector = new QPushButton(tr("Use in Detector"), m_cameraDevicePage);
+    connect(m_cameraDeviceAction, &QPushButton::clicked, this, &RobotWindow::connectCameraDevice);
+    connect(m_cameraUseInDetector, &QPushButton::clicked, this,
+            [this]
+            {
+                if (!cameraEditsAllowed())
+                    return;
+                const int item = m_detectorCamera->findData(m_cameraDeviceId);
+                if (item >= 0)
+                {
+                    m_detectorCamera->setCurrentIndex(item);
+                    ui->twModule->setCurrentWidget(ui->tObjectDetecting);
+                    if (m_detectorBackend != "Offline" && !CameraTimer.isActive())
+                    {
+                        ui->pbStartAcquisition->setChecked(true);
+                        StartContinuousCapture(true);
+                    }
+                }
+            });
+    auto* actions = new QHBoxLayout;
+    actions->addWidget(m_cameraDeviceAction);
+    actions->addWidget(m_cameraUseInDetector);
+    actions->addStretch();
+    root->addLayout(actions);
+    if (m_industrialCameraPanel)
+    {
+        auto* scroll = new QScrollArea(m_cameraDevicePage);
+        scroll->setObjectName("industrialCameraControls");
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidget(m_industrialCameraPanel);
+        root->addWidget(scroll, 1);
+    }
+    root->addStretch();
+
+    ui->gbImageProvider->setTitle(tr("Detector input"));
+    ui->cbSourceForImageProvider->hide();
+    ui->fWebcamSource->hide();
+    ui->leCaptureInterval->hide();
+    ui->label_73->hide();
+    ui->label_128->hide();
+    ui->tbAutoResizeImage->setToolTip(tr("Resize the processing image, not the camera capture."));
+    m_detectorCamera = new QComboBox(ui->fImageProvider);
+    m_detectorCamera->setObjectName("detectorCamera");
+    m_detectorCamera->setAccessibleName(tr("Detector camera"));
+    m_detectorCamera->setToolTip(tr("Add and connect cameras in Devices, then select one here."));
+    m_detectorCamera->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_detectorCamera->setMinimumContentsLength(14);
+    ui->horizontalLayout_10->insertWidget(1, m_detectorCamera, 1);
+    ui->label_191->setText(tr("Detector profile"));
+    ui->label_6->setText(tr("Send to"));
+    ui->cbTrackingThreadForCamera->setToolTip(tr("Tracking list fed only while tracking is active."));
+    ui->frame_13->hide();
+    ui->label_126->setText(tr("Algorithm"));
+    ui->horizontalLayout_17->insertWidget(2, ui->label_126);
+    ui->horizontalLayout_17->insertWidget(3, ui->cbDetectingAlgorithm);
+    ui->label_126->show();
+    ui->cbDetectingAlgorithm->show();
+    ui->pbStartAcquisition->setIcon(QIcon());
+    ui->pbStartAcquisition->setMinimumWidth(105);
+    ui->pbCapture->setToolTip(tr("Capture one preview frame without updating tracking."));
+    auto* runControls = new QWidget(ui->gbImageProvider);
+    auto* runRow = new QHBoxLayout(runControls);
+    runRow->setContentsMargins(0, 0, 0, 0);
+    m_detectorTrackingButton = new QPushButton(tr("Start tracking"), runControls);
+    m_detectorTrackingButton->setObjectName("detectorTrackingAction");
+    m_detectorStatus = new QLabel(runControls);
+    m_detectorStatus->setObjectName("detectorRunStatus");
+    m_detectorStatus->setWordWrap(true);
+    runRow->addWidget(ui->pbStartAcquisition);
+    runRow->addWidget(ui->pbCapture);
+    runRow->addWidget(m_detectorTrackingButton);
+    runRow->addWidget(m_detectorStatus, 1);
+    ui->verticalLayout_39->addWidget(runControls);
+    connect(m_detectorTrackingButton, &QPushButton::clicked, this, [this] {
+        startDetectorTracking(!m_detectorTracking);
+    });
+    connect(ui->cbTrackingThreadForCamera, &QComboBox::currentIndexChanged, this, [this] {
+        if (!cameraEditsAllowed() || m_detectorTracking)
+            return;
+        auto& vars = VariableManager::instance();
+        vars.updateVarScoped(ProjectName, ui->cbSelectedDetecting->currentText() + ".TrackingTarget",
+                             detectorTrackingTarget());
+        vars.scheduleSave();
+        refreshDetectorTrackingTargets();
+    });
+    auto* calibrationRow = new QHBoxLayout;
+    m_calibrationCamera = new QLabel(ui->fPointTool);
+    m_calibrationCamera->setObjectName("calibrationCamera");
+    calibrationRow->addWidget(m_calibrationCamera, 1);
+    calibrationRow->addWidget(ui->pbIntrinsicCalibration);
+    ui->pbIntrinsicCalibration->setText(tr("Lens calibration"));
+    qobject_cast<QVBoxLayout*>(ui->fPointTool->layout())->insertLayout(1, calibrationRow);
+    connect(m_detectorCamera, &QComboBox::currentIndexChanged, this,
+            [this]
+            {
+                if (!cameraEditsAllowed())
+                {
+                    refreshCameraDevices();
+                    return;
+                }
+                auto& vars = VariableManager::instance();
+                vars.updateVarScoped(ProjectName,
+                                     ui->cbSelectedDetecting->currentText() + ".CameraSourceId",
+                                     detectorInput());
+                vars.scheduleSave();
+                refreshCameraDevices();
+                refreshDetectorCameraRouting();
+            });
+    connect(ui->cbSelectedDetecting, &QComboBox::currentTextChanged, this,
+            [this]
+            {
+                refreshCameraDevices();
+                refreshDetectorTrackingTargets();
+                {
+                    QScopedValueRollback<bool> restoring(m_restoringCameraMapping, true);
+                    LoadObjectDetectorSetting();
+                }
+                refreshDetectorCameraRouting();
+            });
+    connect(m_cellSupervisor, &CellSupervisor::ActiveOwnersChanged, this,
+            [this] { refreshCameraDevices(); refreshDetectorControls(); });
+    refreshDetectorTrackingTargets();
+}
+
+void RobotWindow::showCameraDevice(const QString& id)
+{
+    m_cameraDeviceId = id;
+    m_deviceNavigation->setCurrentWidget(m_cameraDevicePage);
+    refreshCameraDevices();
+    if (cameraBackend(id) == industrial && m_industrialCameraPanel &&
+        m_liveIndustrialCamera.isEmpty())
+    {
+        const auto name =
+            VariableManager::instance().getVarScoped(ProjectName, id + ".DisplayName").toString();
+        if (industrialCameraPlugin->metaObject()->indexOfMethod("SelectCameraByName(QString)") >= 0)
+            QMetaObject::invokeMethod(industrialCameraPlugin, "SelectCameraByName",
+                                      Q_ARG(QString, name));
+    }
+}
+
+void RobotWindow::refreshCameraDevices()
+{
+    if (!m_detectorCamera)
+        return;
+    const QSignalBlocker block(m_detectorCamera);
+    auto& vars = VariableManager::instance();
+    const auto profile = ui->cbSelectedDetecting->currentText();
+    auto saved = vars.getVarScoped(ProjectName, profile + ".CameraSourceId");
+    if (!saved.isValid())
+    {
+        const auto source = vars.getVarScoped(ProjectName, profile + ".ImageSource").toString();
+        if (source == "Images")
+            saved = images;
+        else
+        {
+            const int legacyIndex = ui->cbSourceForImageProvider->findText(source);
+            if (legacyIndex >= 0)
+            {
+                const auto old =
+                    vars.getVarScoped(ProjectName, QStringLiteral("Cell.Vision.%1.%2.LastCamera")
+                                                       .arg(profile)
+                                                       .arg(legacyIndex))
+                        .toString();
+                if (!cameraBackend(old).isEmpty())
+                    saved = old;
+            }
+        }
+    }
+    const auto selected = saved.toString();
+    const auto devices =
+        CellScene::cameras(ProjectName, {m_liveVisionCamera, m_liveIndustrialCamera});
+    m_detectorCamera->clear();
+    m_detectorCamera->addItem(tr("No camera"), QString());
+    for (const auto& camera : devices)
+        m_detectorCamera->addItem(
+            camera.name + (camera.status == tr("Connected") ? QString() : tr(" (offline)")),
+            camera.id);
+    m_detectorCamera->addItem(tr("Images / video file"), images);
+    m_detectorCamera->setCurrentIndex(qMax(0, m_detectorCamera->findData(selected)));
+    m_detectorCamera->setEnabled(cameraEditsAllowed());
+    ui->cbSelectedDetecting->setEnabled(cameraEditsAllowed());
+    if (m_industrialCameraPanel)
+        m_industrialCameraPanel->setEnabled(cameraEditsAllowed());
+    m_calibrationCamera->setText(tr("Source: %1").arg(m_detectorCamera->currentText()));
+    ui->pbIntrinsicCalibration->setEnabled(
+        cameraEditsAllowed() && !calibrationLensKey().isEmpty() &&
+        (detectorInput() == m_liveVisionCamera || detectorInput() == m_liveIndustrialCamera));
+    if (m_cameraDeviceId.isEmpty())
+        return;
+    const QString id = m_cameraDeviceId;
+    const auto backend = cameraBackend(id);
+    const bool vendor = backend == industrial || id == industrialSetup;
+    const bool local = !vendor;
+    const bool connected = id == m_liveVisionCamera || id == m_liveIndustrialCamera;
+    QString name;
+    for (const auto& camera : devices)
+        if (camera.id == id)
+            name = camera.name;
+    m_cameraDeviceTitle->setText(name.isEmpty() ? tr("GigE / USB3 Vision") : name);
+    const bool busy = local && ((isCameraOpenPending && id != m_pendingCameraDevice) ||
+                                (!m_liveVisionCamera.isEmpty() && !connected));
+    if (vendor && !industrialCameraBackendAvailable)
+        m_cameraDeviceState->setText(industrialCameraBackendStatus);
+    else if (vendor && !m_liveIndustrialCamera.isEmpty() && id != m_liveIndustrialCamera &&
+             id != industrialSetup)
+        m_cameraDeviceState->setText(tr("Another industrial camera is connected."));
+    else
+    {
+        const int w = vars.getVarScoped(ProjectName, id + ".Capture.ActualWidth").toInt();
+        const int h = vars.getVarScoped(ProjectName, id + ".Capture.ActualHeight").toInt();
+        m_cameraDeviceState->setText(
+            connected ? (w > 0 && h > 0 ? tr("Connected · %1 × %2").arg(w).arg(h) : tr("Connected"))
+            : busy    ? tr("Disconnect the other USB or phone camera first.")
+            : (isCameraOpenPending && id == m_pendingCameraDevice) ? tr("Connecting…")
+                                                                   : tr("Offline"));
+    }
+    if (auto* params = m_cameraDevicePage->findChild<QFormLayout*>("cameraCaptureForm"))
+    {
+        setFieldVisible(params, m_cameraWidth->parentWidget(), backend == usb);
+        setFieldVisible(params, m_cameraFps, local || (vendor && id != industrialSetup));
+    }
+    const QSignalBlocker bw(m_cameraWidth), bh(m_cameraHeight), bf(m_cameraFps);
+    m_cameraWidth->setValue(vars.getVarScoped(ProjectName, id + ".Capture.Width", 0).toInt());
+    m_cameraHeight->setValue(vars.getVarScoped(ProjectName, id + ".Capture.Height", 0).toInt());
+    m_cameraFps->setValue(vars.getVarScoped(ProjectName, id + ".Capture.Fps", 2.).toDouble());
+    for (auto* field : {static_cast<QWidget*>(m_cameraWidth), static_cast<QWidget*>(m_cameraHeight),
+                        static_cast<QWidget*>(m_cameraFps)})
+        field->setEnabled(cameraEditsAllowed() && !isCameraOpenPending);
+    m_cameraDeviceAction->setText(connected ? tr("Disconnect") : tr("Connect"));
+    m_cameraDeviceAction->setVisible(local);
+    m_cameraDeviceAction->setEnabled(cameraEditsAllowed() && !busy && !isCameraOpenPending);
+    m_cameraUseInDetector->setVisible(id != industrialSetup);
+    m_cameraUseInDetector->setEnabled(cameraEditsAllowed() && connected);
+    if (connected && detectorInput() != id)
+        m_cameraDeviceState->setText(m_cameraDeviceState->text() + tr(" · Not selected in Detector"));
+    if (auto* panel = m_cameraDevicePage->findChild<QScrollArea*>("industrialCameraControls"))
+        panel->setVisible(vendor);
+}
+
+void RobotWindow::refreshDetectorCameraRouting()
+{
+    if (!m_detectorCamera)
+        return;
+    const QString id = detectorInput();
+    const QString backend =
+        id == images ? (m_detectorUsesVideo ? QStringLiteral("Video") : QStringLiteral("Images"))
+        : (id.isEmpty())                                             ? QStringLiteral("Offline")
+        : (id == m_liveVisionCamera || id == m_liveIndustrialCamera) ? cameraBackend(id)
+                                                                     : QStringLiteral("Offline");
+    const QString binding = ui->cbSelectedDetecting->currentText() + "." + id;
+    const bool changed = binding != m_chosenDetectorInput || backend != m_detectorBackend;
+    if (!changed)
+        return;
+    const bool wasOn = CameraTimer.isActive() && !m_detectorTracking;
+    stopDetectorTracking();
+    CameraTimer.stop();
+    CameraInstance->cancelPeriodicCaptures();
+    m_detectorFault.clear();
+    m_chosenDetectorInput = binding;
+    m_detectorBackend = backend;
+    m_sceneImageSize = QSize();
+    m_calibrationFrame.release();
+    clearHomographyImage();
+    ui->gvImageViewer->SetImage(QPixmap());
+    ui->gvImageViewer->DrawObjects(QList<QPolygonF>());
+    ui->fImageSource->setVisible(id == images);
+    ui->pbCapture->setEnabled(backend != "Offline");
+    ui->pbStartAcquisition->setEnabled(backend != "Offline");
+    const auto epoch = ++m_cameraInputEpoch;
+    m_imagePipelineController->setInputEpoch(epoch);
+    QMetaObject::invokeMethod(
+        CameraInstance, [camera = CameraInstance, backend, epoch]
+        { camera->SetDetectorInput(backend, epoch); }, Qt::QueuedConnection);
+
+    auto& vars = VariableManager::instance();
+    {
+        QScopedValueRollback<bool> restoring(m_restoringCameraMapping, true);
+        CameraCalibration::Profile lens;
+        const auto lensKey = calibrationLensKey();
+        if (!lensKey.isEmpty() && CameraCalibration::loadFromVariables(ProjectName, lensKey, lens))
+            m_imagePipelineController->setIntrinsicCalibration(lens);
+        else
+            m_imagePipelineController->clearIntrinsicCalibration();
+        const auto key = sceneVisionKey();
+        const bool perspectiveOk = restorePerspectiveTool();
+        if (!key.isEmpty())
+            migrateDetectorCalibration(key, id);
+        if (!perspectiveOk) {
+            m_imagePipelineController->invalidateMapping(tr("Reapply or turn off Perspective before calibrating."));
+        } else if (!key.isEmpty() && vars.getVarScoped(ProjectName, key + ".MappingValid").toBool()) {
+            const auto kind = vars.getVarScoped(ProjectName, key + ".MappingKind").toString();
+            if (kind == "projective" || kind == "similarity") {
+                const auto size = vars.getVarScoped(ProjectName, key + ".Size").toList();
+                const auto matrix = vars.getVarScoped(ProjectName,
+                    key + (kind == "similarity" ? ".Mapping" : ".ProjectiveMapping")).value<QTransform>();
+                if (size.size() != 2 || !m_imagePipelineController->setProjectiveMapping(matrix,
+                        vars.getVarScoped(ProjectName, key + ".NegativeY", false).toBool(),
+                        QSize(size[0].toInt(), size[1].toInt())))
+                    m_imagePipelineController->invalidateMapping(tr("Stored camera mapping is invalid"));
+            } else {
+                m_imagePipelineController->inputMappingMatrix(
+                    vars.getVarScoped(ProjectName, key + ".Mapping").value<QMatrix>());
+            }
+        } else
+            m_imagePipelineController->invalidateMapping(
+                tr("Calibrate the selected camera input."));
+    }
+    const int interval =
+        id == images
+            ? qBound(10, ui->leCaptureInterval->text().toInt(), 10000)
+            : qRound(1000. /
+                     qBound(.1, vars.getVarScoped(ProjectName, id + ".Capture.Fps", 2.).toDouble(),
+                            100.));
+    ui->leCaptureInterval->setText(QString::number(interval));
+    ui->pbStartAcquisition->setChecked(wasOn && backend != "Offline");
+    if (wasOn && backend != "Offline")
+        CameraTimer.start(interval);
+    vars.updateVarScoped(ProjectName, "Camera.Connected",
+                         !id.isEmpty() && id != images && backend != "Offline",
+                         VariableManager::Persistence::Runtime);
+    refreshSceneVision();
+    refreshDetectorControls();
+}
+
+void RobotWindow::migrateDetectorCalibration(const QString& key, const QString& id)
+{
+    auto& vars = VariableManager::instance();
+    if (vars.containsFullKeyScoped(ProjectName, key + ".Valid"))
+        return;
+    const QString profile = ui->cbSelectedDetecting->currentText();
+    const QString type = id == images ? QStringLiteral("Images") : cameraBackend(id);
+    const int legacyIndex = ui->cbSourceForImageProvider->findText(type);
+    if (legacyIndex < 0)
+        return;
+    const QString old = QStringLiteral("Cell.Vision.%1.%2.%3")
+                            .arg(profile)
+                            .arg(legacyIndex)
+                            .arg(id == images ? QStringLiteral("frame") : id);
+    if (!vars.getVarScoped(ProjectName, old + ".Valid").toBool())
+        return;
+    const auto points = vars.getVarScoped(ProjectName, old + ".Points");
+    const auto dims = vars.getVarScoped(ProjectName, old + ".Size").toList();
+    if (dims.size() != 2 || points.value<QPolygonF>().size() != 4)
+        return;
+    QHash<QString, QVariant> migrated{
+        {key + ".Valid", true},
+        {key + ".Points", points},
+        {key + ".Size", dims},
+        {key + ".Method", vars.getVarScoped(ProjectName, old + ".Method")}};
+    const auto matrix = vars.getVarScoped(ProjectName, profile + ".ImageToRealWorldMatrix");
+    if (matrix.isValid())
+    {
+        const auto projection = CellCalibration::footprint(
+            matrix.value<QMatrix>(), QSize(dims[0].toInt(), dims[1].toInt()), true);
+        // The old transform was shared by every input. Only migrate it when
+        // its projection proves that it belongs to this exact camera's record.
+        const auto polygon = points.value<QPolygonF>();
+        bool matches = projection.size() == polygon.size();
+        for (int i = 0; matches && i < projection.size(); ++i)
+            matches = QLineF(projection[i], polygon[i]).length() < .001;
+        if (matches)
+        {
+            migrated.insert(key + ".Mapping", matrix);
+            migrated.insert(key + ".MappingValid", true);
+        }
+    }
+    vars.updateBatchScoped(ProjectName, migrated);
+    vars.scheduleSave();
+}
+
+void RobotWindow::updateCameraProfile()
+{
+    if (!cameraEditsAllowed() || cameraBackend(m_cameraDeviceId).isEmpty())
+        return;
+    auto& vars = VariableManager::instance();
+    const auto id = m_cameraDeviceId;
+    const int width = m_cameraWidth->value(), height = m_cameraHeight->value();
+    const bool resized =
+        width != vars.getVarScoped(ProjectName, id + ".Capture.Width", 0).toInt() ||
+        height != vars.getVarScoped(ProjectName, id + ".Capture.Height", 0).toInt();
+    const double fps = m_cameraFps->value();
+    vars.updateBatchScoped(ProjectName, {{id + ".Capture.Width", width},
+                                         {id + ".Capture.Height", height},
+                                         {id + ".Capture.Fps", fps}});
+    vars.scheduleSave();
+    if (id == detectorInput())
+    {
+        const int interval = qRound(1000. / fps);
+        ui->leCaptureInterval->setText(QString::number(interval));
+        if (CameraTimer.isActive())
+            CameraTimer.setInterval(interval);
+    }
+    if (resized && id == m_liveVisionCamera && cameraBackend(id) == usb)
+    {
+        QMetaObject::invokeMethod(CameraInstance, "ApplyUsbResolution", Qt::QueuedConnection,
+                                  Q_ARG(int, width), Q_ARG(int, height));
+        if (id == detectorInput())
+        {
+            m_imagePipelineController->invalidateMapping(
+                tr("Camera capture size changed. Recalibrate the detector input."));
+            m_detectorBackend.clear();
+            refreshDetectorCameraRouting();
+        }
+    }
+}
+
+void RobotWindow::connectCameraDevice()
+{
+    if (!cameraEditsAllowed() || isCameraOpenPending)
+        return;
+    const auto id = m_cameraDeviceId;
+    if (id == m_liveVisionCamera)
+    {
+        disconnectLocalCamera();
+        return;
+    }
+    if (!m_liveVisionCamera.isEmpty())
+        return;
+    const auto backend = cameraBackend(id);
+    if (backend == phone)
+    {
+        PhoneCameraDialog dialog(CameraInstance->phoneServer, this);
+        if (dialog.exec() != QDialog::Accepted)
+            return;
+        m_pendingCameraDevice = id;
+        isCameraOpenPending = true;
+        UpdateCameraConnectedState(true, ++cameraOpenRequestId);
+    }
+    else if (backend == usb)
+    {
+        bool ok = false;
+        QString native;
+        int captureBackend = cv::CAP_ANY;
+        const QString saved = CellScene::cameraIdentity(ProjectName, id);
+        const int index = CameraSelectionDialog::getCameraID(this, &ok, &native, nullptr,
+                                                              &captureBackend, saved);
+        if (!ok || index < 0)
+            return;
+        m_pendingCameraDevice = id;
+        isCameraOpenPending = true;
+        ++cameraOpenRequestId;
+        OpenLoadingPopup();
+        CameraOpenTimeoutTimer.start(8000);
+        QMetaObject::invokeMethod(CameraInstance, "OpenVerifiedUsbCamera", Qt::QueuedConnection,
+                                  Q_ARG(int, index), Q_ARG(int, captureBackend),
+                                  Q_ARG(QString, native), Q_ARG(int, m_cameraWidth->value()),
+                                  Q_ARG(int, m_cameraHeight->value()),
+                                  Q_ARG(int, cameraOpenRequestId));
+    }
+    refreshCameraDevices();
+}
+
+void RobotWindow::disconnectLocalCamera()
+{
+    const auto id = m_liveVisionCamera;
+    m_liveVisionCamera.clear();
+    isCameraLoaded = false;
+    if (id == detectorInput())
+        refreshDetectorCameraRouting();
+    QMetaObject::invokeMethod(CameraInstance, "ReleaseLocalDevices", Qt::QueuedConnection);
+    auto& vars = VariableManager::instance();
+    if (!id.isEmpty())
+        vars.updateVarScoped(ProjectName, id + ".Connected", false,
+                             VariableManager::Persistence::Runtime);
+    refreshDeviceInventory();
+}

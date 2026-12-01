@@ -11,7 +11,7 @@ one-time setup per phone, not something a QR code can grant automatically.
 
 1. Connect the phone and computer to the same private Wi-Fi/LAN. Guest Wi-Fi
    isolation may prevent them from communicating.
-2. In Image Provider select **Phone Camera**, then **Load Camera**.
+2. Open **Devices → Add device → Phone camera**. Select its row and click **Connect**.
 3. Select the network interface that the phone can reach. Expand **HTTPS Setup**.
 4. If your organization already provides trusted certificates, select the PEM
    server certificate/chain and matching unencrypted RSA or EC private key. The
@@ -34,12 +34,14 @@ local CA from the phone's trust store revokes trust for this local setup.
 
 ## Daily use
 
-Select Phone Camera → Load Camera → Start pairing → scan QR → Start camera.
+In **Devices**, open the saved phone camera and choose **Connect → Start pairing**.
+Scan the QR and tap **Start camera** on the phone.
 The pairing window closes when the phone has granted camera access and paired.
+Choose **Use in Detector** or select the phone under **Detector input**.
 The normal Capture / Acquisition controls and capture requests from G-Script
 then use the phone. Choose rear/front camera and resolution on the phone before
 starting. Stop sharing and pair again to change these controls. Keep the page in the foreground;
-hiding it releases the camera. Stop Camera in Delta X closes the local server.
+hiding it releases the camera. **Disconnect** in Devices closes the local server.
 
 Each session has a new secret QR link and accepts one phone. A second phone is
 rejected while the first is paired. Copy link is available if QR scanning is
@@ -71,7 +73,7 @@ Recalibrate image mapping after changing phone position, camera or resolution.
 - Page cannot open: check the chosen IP, same LAN, guest isolation and firewall.
 - Camera permission unavailable: verify HTTPS trust; reopen in the full browser,
   not an embedded QR-reader browser. The permission must be granted on the phone.
-- Pairing expired: reopen Load Camera and scan the current QR. Reloading the
+- Pairing expired: reopen **Connect** in Devices and scan the current QR. Reloading the
   page intentionally drops the secret from its address; scan again.
 - Phone disconnected: keep its screen awake and the browser visible; pair again.
 - TLS unavailable: install/deploy a Qt TLS backend. Other camera sources remain usable.

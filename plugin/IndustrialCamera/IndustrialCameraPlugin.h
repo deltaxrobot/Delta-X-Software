@@ -39,10 +39,14 @@ public:
                         QVariantMap* result,
                         QString* error) override;
 
+signals:
+    void sceneConnectionChanged(bool connected, QString name);
+    void sceneCameraListChanged(QStringList names);
 public slots:
     void ProcessCommand(QString cmd);
     void TranferEmit(QString msg);
     void StopCapture();
+    bool SelectCameraByName(QString name);
 private:
     Form* pluginForm = nullptr;  // Initialize to prevent undefined behavior
 

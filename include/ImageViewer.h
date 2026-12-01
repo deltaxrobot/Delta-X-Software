@@ -660,208 +660,40 @@ private:
     QGraphicsSimpleTextItem* blackTextItems[4];
 };
 
-class CameraAreaItem : public QObject
+class CameraAreaItem
 {
-    Q_OBJECT
 public:
-    CameraAreaItem(QRectF rect = QRectF(0, 0, 0, 0))
-    {
-        size = POINT_SIZE;
-
-        this->rect = rect;
-
-        for (int i = 0; i < 3; i++)
-        {
-            whiteRectItems[i] = new QGraphicsRectItem;
-            blackRectItems[i] = new QGraphicsRectItem;
-
-            whiteRectItems[i]->setPen(QPen(Qt::white, 2));
-            blackRectItems[i]->setPen(QPen(Qt::black, 1));
-
-            whiteRectItems[i]->setZValue(1);
-            blackRectItems[i]->setZValue(1.1f);
-        }
-
-        rectToLine();
-
-        updateVisual();
-    }
-
-    ~CameraAreaItem()
-    {
-        delete whiteRectItems[0];
-        delete blackRectItems[0];
-
-        delete whiteRectItems[1];
-        delete blackRectItems[1];
-    }
-
-    void SetValue(QRectF r)
-    {
-        rect = r;
-
-        rectToLine();
-        updateVisual();
-    }
-
-    void SetPoint1(QPointF p)
-    {
-        diagonalLine.setP1(p);
-        lineToRect();
-        updateVisual();
-    }
-
-    void SetPoint2(QPointF p)
-    {
-        diagonalLine.setP2(p);
-        lineToRect();
-        updateVisual();
-    }
-
-    QRectF GetValue()
-    {
-        return rect;
-    }
+    void SetValue(QRectF value) { rect = value; }
+    QRectF GetValue() const { return rect; }
 
     void Scale(float scale)
     {
-        SetTopLeft(TopLeft() * scale);
-        SetBottomRight(BottomRight() * scale);
+        SetTopLeft(rect.topLeft() * scale);
+        SetBottomRight(rect.bottomRight() * scale);
     }
 
-    int OverPoint(QPointF mousePos)
+    int OverPoint(QPointF mousePos) const
     {
-        if (abs(rect.topLeft().x() - mousePos.x()) < size && abs(rect.topLeft().y() - mousePos.y()) < size)
-        {
+        const auto near = [&](QPointF point) {
+            return qAbs(point.x() - mousePos.x()) < size && qAbs(point.y() - mousePos.y()) < size;
+        };
+        if (near(rect.topLeft()))
             return 1;
-        }
-
-        if (abs(rect.bottomRight().x() - mousePos.x()) < size && abs(rect.bottomRight().y() - mousePos.y()) < size)
-        {
+        if (near(rect.bottomRight()))
             return 2;
-        }
-
         return -1;
     }
 
-    void SetTopLeft(QPointF p)
-    {
-
-        rect.setTopLeft(p);
-        rectToLine();
-        updateVisual();
-    }
-
-    void SetBottomRight(QPointF p)
-    {
-        rect.setBottomRight(p);
-        rectToLine();
-        updateVisual();
-    }
-
-    QPointF TopLeft()
-    {
-        return rect.topLeft();
-    }
-
-    QPointF BottomRight()
-    {
-        return rect.bottomRight();
-    }
-
-    bool IsOverPoint(QPointF mousePos)
-    {
-        if (abs(rect.topLeft().x() - mousePos.x()) < size && abs(rect.topLeft().y() - mousePos.y()) < size)
-        {
-            return true;
-        }
-
-        if (abs(rect.bottomRight().x() - mousePos.x()) < size && abs(rect.bottomRight().y() - mousePos.y()) < size)
-        {
-            return true;
-        }
-
-        return false;
-    }
-
-    void SetThin(float value)
-    {
-        size = POINT_SIZE * value;
-
-        for (int i = 0; i < 3; i++)
-        {
-            whiteRectItems[i]->setPen(QPen(Qt::white, value * 2));
-            blackRectItems[i]->setPen(QPen(Qt::black, value));
-        }
-
-        updateVisual();
-    }
-
-    void SetScene(QGraphicsScene* scene)
-    {
-        for (int i = 0; i < 3; i++)
-        {
-            scene->addItem(blackRectItems[i]);
-            scene->addItem(whiteRectItems[i]);
-        }
-    }
-
-    void SetVisible(bool value)
-    {
-        for (int i = 0; i < 3; i++)
-        {
-            whiteRectItems[i]->setVisible(value);
-            blackRectItems[i]->setVisible(value);
-        }
-    }
+    void SetTopLeft(QPointF point) { rect.setTopLeft(point); }
+    void SetBottomRight(QPointF point) { rect.setBottomRight(point); }
+    void SetThin(float value) { size = POINT_SIZE * value; }
+    void SetVisible(bool value) { visible = value; }
+    bool IsVisible() const { return visible; }
 
 private:
-    void updateVisual()
-    {
-        QRectF rect1;
-        QRectF rect2;
-
-        rect1.setTopLeft(rect.topLeft() - QPointF(size/2, size/2));
-        rect1.setBottomRight(rect.topLeft() + QPointF(size/2, size/2));
-
-        rect2.setTopLeft(rect.bottomRight() - QPointF(size/2, size/2));
-        rect2.setBottomRight(rect.bottomRight() + QPointF(size/2, size/2));
-
-
-        whiteRectItems[0]->setRect(rect1);
-        blackRectItems[0]->setRect(rect1);
-
-        whiteRectItems[1]->setRect(rect2);
-        blackRectItems[1]->setRect(rect2);
-
-        whiteRectItems[2]->setRect(rect);
-        blackRectItems[2]->setRect(rect);
-    }
-
-    void lineToRect()
-    {
-        QPointF p1 = diagonalLine.p1();
-        QPointF p2 = diagonalLine.p2();
-
-        rect.setTop(p1.y() < p2.y()? p1.y() : p2.y());
-        rect.setBottom(p1.y() > p2.y()? p1.y() : p2.y());
-        rect.setLeft(p1.x() < p2.x()? p1.x() : p2.x());
-        rect.setRight(p1.x() > p2.x()? p1.x() : p2.x());
-    }
-
-    void rectToLine()
-    {
-
-        diagonalLine.setP1(rect.topLeft());
-        diagonalLine.setP2(rect.bottomRight());
-    }
-
-    float size;
-
     QRectF rect;
-    QLineF diagonalLine;
-    QGraphicsRectItem* whiteRectItems[3];
-    QGraphicsRectItem* blackRectItems[3];
+    float size = POINT_SIZE;
+    bool visible = false;
 };
 
 #define MAX_DRAWING_OBJECT_NUMBER 400
@@ -946,6 +778,7 @@ signals:
 
 protected:
     void wheelEvent(QWheelEvent *) override;
+    void drawForeground(QPainter* painter, const QRectF& exposed) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;

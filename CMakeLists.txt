@@ -63,6 +63,13 @@ file(GLOB DELTA_X_FORMS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/*.ui"
 )
 
+option(DELTA_X_CELL_SCENE_SMOKE "Build an isolated Cell 3D integration test entry point" OFF)
+if(DELTA_X_CELL_SCENE_SMOKE)
+    find_package(Qt6 6.2 REQUIRED COMPONENTS Test)
+    list(REMOVE_ITEM DELTA_X_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp")
+    list(APPEND DELTA_X_SOURCES tests/cell_scene/CellSceneSmoke.cpp)
+endif()
+
 qt_add_executable(DeltaRobotSoftware
     WIN32
     MACOSX_BUNDLE
@@ -99,8 +106,15 @@ target_link_libraries(DeltaRobotSoftware PRIVATE
     DeltaX::OpenCV
 )
 
+if(DELTA_X_CELL_SCENE_SMOKE)
+    target_link_libraries(DeltaRobotSoftware PRIVATE Qt6::Test)
+    set_target_properties(DeltaRobotSoftware PROPERTIES
+        OUTPUT_NAME DeltaXCellSceneSmoke
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/diagnostics")
+endif()
+
 if(WIN32)
-    target_link_libraries(DeltaRobotSoftware PRIVATE strmiids ole32 oleaut32 user32)
+    target_link_libraries(DeltaRobotSoftware PRIVATE strmiids mfuuid ole32 oleaut32 user32)
 endif()
 
 if(MSVC)

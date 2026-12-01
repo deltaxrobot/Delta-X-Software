@@ -14,6 +14,7 @@
 #include "GScriptSyntax.h"
 #include "PluginExtensionRegistry.h"
 #include "SoftwareManager.h"
+#include "TrackingManager.h"
 #include "VariableManager.h"
 #include "DeltaXGScriptProvider.h"
 
@@ -72,6 +73,10 @@ private slots:
     void commandTour_data();
     void commandTour();
     void commandTourCoverage();
+    void movingPickExample_data();
+    void movingPickExample();
+    void trackingListPickExample_data();
+    void trackingListPickExample();
     void globalScriptCounterIsAtomic();
     void pluginPrimitiveIsAnalyzedExecutedAndStored();
     void inlineCommentsRespectQuotedSemicolons();
@@ -114,6 +119,241 @@ void GScriptRuntimeTest::cleanup()
 {
     PluginExtensionRegistry::instance().clearForTests();
     VariableManager::instance().removeVarScoped(scope, QString());
+}
+
+void GScriptRuntimeTest::trackingListPickExample_data()
+{
+    QTest::addColumn<bool>("runRobot");
+    QTest::newRow("simulation") << false;
+    QTest::newRow("timed-pick") << true;
+}
+
+void GScriptRuntimeTest::trackingListPickExample()
+{
+    QFETCH(bool, runRobot);
+    QFile fixture(QFINDTESTDATA("../../script-example/vision-moving-pick/track-list-pick-test.gcode"));
+    QVERIFY(fixture.open(QIODevice::ReadOnly));
+    QString source = QString::fromUtf8(fixture.readAll());
+    if (runRobot) {
+        const QHash<QString, QString> settings = {
+            {"RunRobot", "1"},
+            {"ClearZ", "-260"}, {"PickZ", "-300"}, {"DropZ", "-290"}, {"DropX", "60"},
+            {"Feed", "100"}, {"ToolDelayMs", "1"},
+            {"VacuumOn", "\"M03\""}, {"VacuumOff", "\"M05\""}
+        };
+        for (auto it = settings.cbegin(); it != settings.cend(); ++it) {
+            const QRegularExpression line("(?m)^#ListPick\\." + it.key() + " = [^\\r\\n]*");
+            QVERIFY2(line.match(source).hasMatch(), qPrintable(it.key()));
+            source.replace(line, "#ListPick." + it.key() + " = " + it.value());
+        }
+    }
+    QVERIFY(!GScriptAnalyzer::analyze(source).hasErrors());
+
+    Tracking tracking;
+    tracking.ProjectName = scope;
+    tracking.SetListName("PickTestParts");
+    tracking.SetEncoderSourceType("Virtual Encoder");
+    tracking.SetVirtualEncoderVelocity(0);
+    tracking.VelocityVector = QVector3D(1, 0, 0);
+    tracking.ConfigureRealtime(0, 120000, 2000, 3000, 8, 24);
+    TrackingManager manager;
+    manager.ProjectName = scope;
+    manager.Trackings.append(&tracking);
+    for (const float x : {10.0f, 30.0f, 20.0f, 210.0f})
+        manager.AddObjectToTracking("PickTestParts", ObjectInfo(-1, 0, QVector3D(x, 5, 0), 20, 40, 0));
+    QTRY_COMPARE(tracking.getTrackedObjectsCopy().size(), 4);
+
+    GcodeScript script;
+    script.ProjectName = scope;
+    script.ID = "tracking_list_pick_example";
+    connect(&script, &GcodeScript::UpdateTrackingCorrelatedRequest, &manager, &TrackingManager::UpdateTrackingCorrelated);
+    connect(&script, &GcodeScript::ClaimObjectCorrelatedRequest, &manager, &TrackingManager::ClaimObjectCorrelated);
+    connect(&script, &GcodeScript::CompleteObjectCorrelatedRequest, &manager, &TrackingManager::CompleteObjectCorrelated);
+    connect(&manager, &TrackingManager::TrackingResponse, &script, &GcodeScript::GetTrackingResponse);
+    QSignalSpy capture(&script, &GcodeScript::CaptureAndDetectRequest);
+    QSignalSpy pauseCamera(&script, &GcodeScript::PauseCamera);
+    QList<int> order;
+    connect(&manager, &TrackingManager::TrackingResponse, &script,
+            [&](quint64, const QString&, const QString&, const QVariantMap& result) {
+        if (result.value("Found").toBool())
+            order.append(result.value("UID").toInt());
+    });
+    QStringList commands;
+    connect(&script, &GcodeScript::SendGcodeToDevice, &script, [&](const QString& device, const QString& command) {
+        QCOMPARE(device, "robot0");
+        commands.append(command);
+        QTimer::singleShot(1, &script, [&, device] { script.GetResponse(device, "Ok"); });
+    });
+
+    const auto& vars = VariableManager::instance();
+    script.ExecuteGcode(source, GcodeScript::BEGIN);
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::Completed);
+    QCOMPARE(order, (QList<int>{1, 2, 0}));
+    QCOMPARE(vars.getVarScoped(scope, "ListPick.Completed").toInt(), 3);
+    QCOMPARE(capture.size(), 0);
+    QCOMPARE(pauseCamera.size(), 0);
+    const auto snapshot = tracking.getTrackedObjectsCopy();
+    QVERIFY(snapshot.at(0).isPicked && snapshot.at(1).isPicked && snapshot.at(2).isPicked);
+    QVERIFY(!snapshot.at(3).isPicked);
+    QCOMPARE(commands.size(), runRobot ? 27 : 0);
+    QCOMPARE(commands.count("M03"), runRobot ? 3 : 0);
+    QCOMPARE(commands.count("M05"), runRobot ? 3 : 0);
+
+    commands.clear();
+    order.clear();
+    script.ExecuteGcode(source, GcodeScript::BEGIN);
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::Completed);
+    QVERIFY(order.isEmpty());
+    QVERIFY(commands.isEmpty());
+    QCOMPARE(vars.getVarScoped(scope, "ListPick.Completed").toInt(), 0);
+}
+
+void GScriptRuntimeTest::movingPickExample_data()
+{
+    QTest::addColumn<int>("mode");
+    QTest::addColumn<QString>("scenario");
+    QTest::addColumn<bool>("compact");
+    QTest::newRow("unconfigured-plan") << 0 << "default" << false;
+    QTest::newRow("plan") << 0 << "tracked" << false;
+    QTest::newRow("raised-approach") << 1 << "tracked" << false;
+    QTest::newRow("timed-intercept") << 2 << "tracked" << false;
+    QTest::newRow("part-lost") << 2 << "lost" << false;
+    QTest::newRow("excess-slip") << 2 << "slip" << false;
+    QTest::newRow("compact-default") << 0 << "default" << true;
+    QTest::newRow("compact-plan") << 0 << "tracked" << true;
+    QTest::newRow("compact-raised-approach") << 1 << "tracked" << true;
+    QTest::newRow("compact-timed-intercept") << 2 << "tracked" << true;
+    QTest::newRow("compact-part-lost") << 2 << "lost" << true;
+    QTest::newRow("compact-uid-changed") << 2 << "changed-uid" << true;
+    QTest::newRow("compact-excess-slip") << 2 << "slip" << true;
+}
+
+void GScriptRuntimeTest::movingPickExample()
+{
+    QFETCH(int, mode);
+    QFETCH(QString, scenario);
+    QFETCH(bool, compact);
+    QFile file(compact ? QFINDTESTDATA("../../script-example/vision-moving-pick/delta-x2-compact-pick.gcode")
+                       : QFINDTESTDATA("../../script-example/vision-moving-pick/delta-x2-moving-pick.gcode"));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QString source = QString::fromUtf8(file.readAll());
+    QString setup;
+    if (compact) {
+        QFile setupFile(QFINDTESTDATA("../../script-example/vision-moving-pick/delta-x2-compact-setup.gcode"));
+        QVERIFY(setupFile.open(QIODevice::ReadOnly));
+        setup = QString::fromUtf8(setupFile.readAll());
+    }
+    const QHash<QString, QString> fixtureSettings = {
+        {"Mode", QString::number(mode)}, {"GeometryVerified", "1"}, {"TimedGripVerified", "1"},
+        {"Vx", "50"}, {"HoverLeadMs", "150"}, {"ContactLeadMs", "100"},
+        {"XMin", "-50"}, {"XMax", "50"}, {"YMin", "-50"}, {"YMax", "50"},
+        {"ZMin", "-310"}, {"SafeZ", "-260"}, {"ZC", "-300"}, {"ZA", "0.1"},
+        {"DropX", "80"}, {"DropY", "-30"}, {"DropZ", "-290"},
+        {"TravelF", "150"}, {"PickF", "100"}, {"SampleGapMs", "1"},
+        {"VacuumOn", "\"M03\""}, {"VacuumOff", "\"M05\""},
+        {"GripMs", "1"}, {"ReleaseMs", "1"}, {"ContactToClearMs", "80"},
+        {"MaxSlipMm", scenario == "slip" ? "1" : "5"}
+    };
+    if (scenario != "default") {
+        const QHash<QString, QString> compactKeys = {
+            {"GeometryVerified", "HoverVerified"}, {"TimedGripVerified", "GripVerified"},
+            {"ZMin", "MinZ"}, {"SafeZ", "ClearZ"}
+        };
+        for (auto it = fixtureSettings.cbegin(); it != fixtureSettings.cend(); ++it) {
+            if (compact && it.key() == "SampleGapMs")
+                continue;
+            const QString key = compact ? compactKeys.value(it.key(), it.key()) : it.key();
+            const QString prefix = compact ? "CP" : "MP";
+            QString& destination = compact && key != "Mode" ? setup : source;
+            const QRegularExpression line("(?m)^#" + prefix + "\\." + key + " = [^\\r\\n]*");
+            QVERIFY2(line.match(destination).hasMatch(), qPrintable(key));
+            destination.replace(line, "#" + prefix + "." + key + " = " + it.value());
+        }
+    }
+    QVERIFY(!GScriptAnalyzer::analyze(source).hasErrors());
+
+    auto& vars = VariableManager::instance();
+    vars.updateVarScoped(scope, "Tracking.0.LastCommittedFrameId", 0, VariableManager::Persistence::Runtime);
+    GcodeScript script;
+    script.ProjectName = scope;
+    script.ID = "moving_pick_example";
+    QStringList commands;
+    int captures = 0;
+    const int finalFrame = compact ? 2 : 3;
+    connect(&script, &GcodeScript::SendGcodeToDevice, &script,
+            [&](const QString& device, const QString& command) {
+        QCOMPARE(device, "robot0");
+        commands.append(command);
+        QTimer::singleShot(1, &script, [&, device] { script.GetResponse(device, "Ok"); });
+    });
+    connect(&script, &GcodeScript::CaptureAndDetectRequest, &script, [&](quint64 request, int tracking) {
+        QCOMPARE(tracking, 0);
+        const int frame = ++captures;
+        script.GetResponse("vision0", QString("FrameReady:%1:%2").arg(request).arg(frame));
+        // The runtime can receive FrameReady before the tracking monitor publishes variables.
+        QTimer::singleShot(1, &script, [&, frame] {
+            vars.updateBatchScoped(scope,
+                {{"Tracking.0.LastCommittedFrameId", frame}, {"Tracking.0.State", "READY"},
+                 {"Tracking.0.LastCommitLatencyMs", 20}, {"Tracking.0.VisionAgeMs", 0},
+                 {"MovingParts.Count", scenario == "lost" && frame == finalFrame ? 0 : 1},
+                 {"MovingParts.0.State", "CONFIRMED"},
+                 {"MovingParts.0.Confirmed", true}, {"MovingParts.0.MissedFrames", 0},
+                 {"MovingParts.0.UID", scenario == "changed-uid" && frame == finalFrame ? 43 : 42},
+                 {"MovingParts.0.X", 10 + 2 * frame}, {"MovingParts.0.Y", 5}},
+                VariableManager::Persistence::Runtime);
+        });
+    });
+    if (compact) {
+        QVERIFY(!GScriptAnalyzer::analyze(setup).hasErrors());
+        script.ExecuteGcode(setup, GcodeScript::BEGIN);
+        QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::Completed);
+        QCOMPARE(captures, 0);
+        QVERIFY(commands.isEmpty());
+    }
+    script.ExecuteGcode(source, GcodeScript::BEGIN);
+    if (scenario == "slip") {
+        QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::Faulted);
+        QCOMPARE(captures, 0);
+        QVERIFY(commands.isEmpty());
+        return;
+    }
+    if (scenario == "lost" || scenario == "changed-uid") {
+        QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::Faulted);
+        QCOMPARE(captures, finalFrame);
+        QCOMPARE(commands.filter(QRegularExpression("^G01\\b")).size(), 1);
+        QVERIFY(!commands.contains("M03"));
+        return;
+    }
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::Completed);
+    QVERIFY2(captures == (mode == 2 ? finalFrame : finalFrame - 1), qPrintable(QString("captures=%1 sample=%2 confirmed=%3 state=%4 fresh=%5")
+        .arg(captures).arg(vars.getVarScoped(scope, "MP.SampleStatus").toString(),
+                           vars.getVarScoped(scope, "MovingParts.0.Confirmed").toString(),
+                           vars.getVarScoped(scope, "Tracking.0.State").toString(),
+                           vars.getVarScoped(scope, "MP.Fresh").toString())));
+    const QString result = vars.getVarScoped(scope, compact ? "CP.Result" : "MP.Result").toString();
+    if (mode == 0) {
+        QVERIFY(commands.isEmpty());
+        if (compact) {
+            QCOMPARE(result, "PREVIEW_ONLY");
+            // The fixture position is already compensated by tracking; do not add frame age again.
+            QCOMPARE(vars.getVarScoped(scope, "CP.X").toDouble(), scenario == "default" ? 12.0 : 17.0);
+        } else {
+            QCOMPARE(result, "PLAN_ONLY");
+            QCOMPARE(vars.getVarScoped(scope, "MP.NextX").toDouble(), scenario == "default" ? 14.0 : 20.0);
+            QCOMPARE(vars.getVarScoped(scope, "MP.PredictionValid").toInt(), scenario == "default" ? 0 : 1);
+        }
+    } else if (mode == 1) {
+        QCOMPARE(result, "HOVER_COMPLETE");
+        QCOMPARE(commands.size(), 2);
+        QVERIFY(commands.last().contains(compact ? "X19.5" : "X22.5"));
+    } else {
+        QCOMPARE(result, "TIMED_CYCLE_UNVERIFIED");
+        QCOMPARE(commands.size(), 9);
+        QVERIFY(commands.at(2).contains(compact ? "X19 " : "X22 "));
+        QVERIFY(commands.at(2).contains(compact ? "Z-298.1" : "Z-297.8"));
+        QCOMPARE(commands.at(3), "M03");
+        QCOMPARE(commands.at(7), "M05");
+    }
 }
 
 void GScriptRuntimeTest::legacyReturnRestoresCallerBlocks_data()

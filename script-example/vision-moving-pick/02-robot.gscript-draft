@@ -1,0 +1,61 @@
+; DESIGN DRAFT — not runnable by the current G-Script interpreter.
+; Run as a separate worker from 01-vision so vision continues during robot moves.
+; Default profile mode: PLAN_ONLY. All P-prefixed calls except Passert are proposals.
+
+ON Program.Started CALL CheckProfile
+ON Tracking.FrameReady(0) CALL TryPick
+
+FUNCTION CheckProfile(event)
+    ; Validate the profile, permitted mode and required machine state before arming.
+    M98 PvalidateMovingPickProfile("robot0")
+ENDFUNCTION
+
+FUNCTION TryPick(event)
+    LOCAL #target
+    LOCAL #approach
+    LOCAL #pickup
+    LOCAL #place
+
+    ; Select from the latest committed track state, not a queued event's old pose.
+    ; PLAN_ONLY returns a candidate without claiming it. LIVE atomically claims it.
+    M98 PselectMovingTarget(0, "robot0", #MovingPick.Mode, #target)
+    IF #target.Found == 0
+        RETURN 0
+    ENDIF
+
+    ; Check the intercept, reachable interval, raised path and taught drop pose.
+    M98 PplanApproach(#target, #approach, #place)
+    IF #MovingPick.Mode == "PLAN_ONLY"
+        M98 PpreviewMovingPick(#target, #approach, #place)
+        RETURN 0
+    ENDIF
+    M98 Passert(#MovingPick.Mode == "LIVE", "Moving pick: invalid run mode")
+
+    IF #approach.Valid == 0
+        M98 PabandonMovingPick(0, #target.UID, "robot0", #approach.Reason)
+        RETURN 0
+    ENDIF
+
+    ; Move above the predicted intercept, without descending toward the part.
+    M98 PmoveRaisedApproach("robot0", #approach)
+
+    ; Re-check the same claimed UID using the latest capture and actual robot pose.
+    ; Reject stale/ambiguous tracks or an intercept that no longer fits the window.
+    M98 PplanFinalPickup(0, "robot0", #target.UID, #pickup)
+    IF #pickup.Valid == 0
+        M98 PabandonMovingPick(0, #target.UID, "robot0", #pickup.Reason)
+        RETURN 0
+    ENDIF
+
+    ; Execute one bounded phase: follow the part during descent, vacuum build
+    ; and initial lift. This must keep moving with the part while contact persists.
+    M98 PexecuteMovingPickup("robot0", #pickup)
+
+    ; Accept only after grip feedback and clearance above the moving workpiece.
+    M98 PmarkSecured(0, #target.UID, "robot0")
+    M98 PmoveToDropPose("robot0", #place)
+    M98 PreleaseAtDropPose("robot0", #place)
+    M98 PreturnToClearance("robot0")
+    M98 PrecordPlacement(0, #target.UID, "robot0")
+    RETURN 1
+ENDFUNCTION

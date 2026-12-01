@@ -42,6 +42,10 @@ same component geometry and only replace these tokens.
 - Jogging is a separate component: step buttons are 48 x 48 and continuous
   motion strips keep their narrow hit regions. Do not apply toolbar padding to
   `Func=Jogging` controls or change their motion signal bindings during styling.
+  Name a continuous control **Hold to move X−** (using its axis and sign);
+  its tooltip adds **Release the button to stop.**
+  All six XYZ hold controls temporarily show and use 1 mm, in their respective
+  directions. A step button restores the operator's chosen step before moving.
 - Navigation artwork is monochrome and follows the palette, including selected
   and disabled states. Preserve colors in domain-specific camera/robot artwork.
 - Checkboxes, mixed-state checkboxes, radio buttons, combo arrows, and spin-box
@@ -55,6 +59,25 @@ same component geometry and only replace these tokens.
   by scrolling when the workspace is narrow.
 - Prefer `isHidden()` for explicit panel visibility state. `isVisible()` also
   reflects hidden ancestors and can misreport panels in an inactive project tab.
+- On wide windows the main divider starts at 35% Device (left) and 65%
+  Workspace (right). Drag the divider to remember a different proportion across
+  launches. Its arrow hides or reopens Device without changing that preference;
+  double-click the divider outside the arrow to restore the default. In compact
+  windows Device starts collapsed and can be reopened from the same divider.
+- The **Devices** list shows individual project devices, not unused controller
+  slots. Each row is one target: its title groups the name with its model;
+  the connection state and action sit together below. Click anywhere on a
+  row, or use the arrow keys and Enter. **Open controls** opens a
+  connected device; **Set up** opens an offline device without connecting.
+  On a robot, use **Manual control → Move robot**. **All devices**
+  returns to the same row. **+ Add device** opens a new device's controls
+  without connecting it. Right-click a row to copy its stable
+  G-Script ID (for example, **Robot 1** is `robot0`). Linked and virtual devices
+  are identified separately from devices with a direct connection.
+- Program opens the last readable file opened or saved in this project.
+  Otherwise **Open program**, **Try an example**, and **New program** are
+  available. The example only calculates a value. Opening or restoring a
+  program never runs it; unsaved edits are not restored from disk.
 - Collapsible groups use `collapsibleSection=true` and explicit right/down
   chevrons. An unchecked native group indicator can be invisible under a custom
   stylesheet; do not rely on native indicator rendering.

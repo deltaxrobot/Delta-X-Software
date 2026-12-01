@@ -1,4 +1,5 @@
 #include "conveyor.h"
+#include "DeviceReplies.h"
 
 Conveyor::Conveyor(QString COM, int baudrate, bool is_open, QObject *parent) : Device(COM, baudrate, "M310 1", "Ok", is_open, parent)
 {
@@ -36,17 +37,12 @@ QString Conveyor::GetInfo()
     return jsonString;
 }
 
-void Conveyor::ProcessResponse(QString idName, QString response)
+void Conveyor::ProcessResponse(QString, QString response)
 {
-    if (response.contains("P"))
-    {
-        int id = response.mid(1,1).toInt() - 1;
-        if (id < 0)
-            id = 0;
-        float value = response.mid(3).toFloat();
-
+    int channel;
+    float value;
+    if (DeviceReplies::encoder(response, &value, &channel)) {
         position.store(value, std::memory_order_release);
-
-        emit GotEncoderPosition(id, value);
+        emit GotEncoderPosition(ID(), channel, value);
     }
 }

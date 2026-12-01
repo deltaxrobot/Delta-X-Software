@@ -109,13 +109,18 @@ bool encodeForSettings(const QVariant& input, QVariant& output, QString& typeTag
     }
     if (typeId == qMetaTypeId<QTransform>()) {
         const QTransform value = input.value<QTransform>();
-        output = QStringLiteral("%1,%2,%3,%4,%5,%6")
-                     .arg(value.m11(), 0, 'g', 16)
-                     .arg(value.m12(), 0, 'g', 16)
-                     .arg(value.m21(), 0, 'g', 16)
-                     .arg(value.m22(), 0, 'g', 16)
-                     .arg(value.dx(), 0, 'g', 16)
-                     .arg(value.dy(), 0, 'g', 16);
+        QStringList coefficients;
+        if (value.isAffine() && value.m33() == 1.0) {
+            for (const auto coefficient : {value.m11(), value.m12(), value.m21(),
+                                           value.m22(), value.m31(), value.m32()})
+                coefficients << QString::number(coefficient, 'g', 17);
+        } else {
+            for (const auto coefficient : {value.m11(), value.m12(), value.m13(),
+                                           value.m21(), value.m22(), value.m23(),
+                                           value.m31(), value.m32(), value.m33()})
+                coefficients << QString::number(coefficient, 'g', 17);
+        }
+        output = coefficients.join(',');
         typeTag = QStringLiteral("QTransform");
         return true;
     }
@@ -222,6 +227,18 @@ QVariant decodeTypedValue(const QVariant& raw, const QString& typeTag)
     }
     if (typeTag == QStringLiteral("QTransform") || typeTag == QStringLiteral("QMatrix")) {
         const QStringList values = raw.toString().split(',');
+        if (typeTag == QStringLiteral("QTransform") && values.size() == 9) {
+            double coefficient[9];
+            for (int i = 0; i < 9; ++i) {
+                bool ok = false;
+                coefficient[i] = values[i].toDouble(&ok);
+                if (!ok || !qIsFinite(coefficient[i]))
+                    return {};
+            }
+            return QVariant::fromValue(QTransform(coefficient[0],coefficient[1],coefficient[2],
+                                                  coefficient[3],coefficient[4],coefficient[5],
+                                                  coefficient[6],coefficient[7],coefficient[8]));
+        }
         if (values.size() == 6) {
             const double m11 = values[0].toDouble();
             const double m12 = values[1].toDouble();

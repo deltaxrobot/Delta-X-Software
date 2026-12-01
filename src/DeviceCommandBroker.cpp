@@ -1,4 +1,5 @@
 #include "DeviceCommandBroker.h"
+#include "DeviceReplies.h"
 
 #include <QDateTime>
 #include <QRegularExpression>
@@ -16,11 +17,51 @@ bool isRobotHomeCommand(const QString& deviceId, const QString& command)
     return homePattern.match(command.simplified()).hasMatch();
 }
 
-bool isRobotPositionResponse(const QString& response)
+bool matchesResponse(const QString& device, const QString& command, const QString& response)
 {
-    // Delta firmware reports Position as a comma-separated axis vector.
-    // Requiring at least three values also matches the G-Script homing gate.
-    return response.count(QLatin1Char(',')) >= 2;
+    const auto words = command.simplified().toUpper().split(' ');
+    const QString code = words.value(0);
+    const QString reply = response.trimmed().toUpper();
+    const bool ack = reply == QStringLiteral("OK");
+    if (device.startsWith(QStringLiteral("robot"))) {
+        if (code == "POSITION" || code == "POSITIONOFFSET" || code == "ANGLE" ||
+            code == "G93" || code == "M114" || code == "M85")
+            return DeviceReplies::position(reply);
+        static const QRegularExpression io(QStringLiteral("^([IA]\\d+)\\s+V[-+]?[0-9]+(?:\\.[0-9]+)?$"));
+        const auto ioMatch = io.match(reply);
+        if (code == "M07" || code == "M7")
+            return ioMatch.hasMatch() && words.mid(1).contains(ioMatch.captured(1));
+        static const QRegularExpression gcode(QStringLiteral("^G\\d+$"));
+        if (gcode.match(code).hasMatch())
+            return ack;
+        if (code == "ISDELTA")
+            return reply == "YESDELTA";
+        if (code == "ROBOTMODEL")
+            return reply.startsWith("MODEL:");
+        if (code == "FIRMWAREVERSION")
+            return reply.startsWith("FIRMWAREVERSION:");
+        static const QRegularExpression ackCommand(
+            QStringLiteral("^M0*(?:3|4|5|6|8|9|84|203|204|205|206|207|210|360|361|500|501|502)$"));
+        if (ackCommand.match(code).hasMatch())
+            return ack;
+        // Keep legacy queries and custom replies, but never retire them on
+        // unsolicited I/O or a position from another operation.
+        return !ioMatch.hasMatch() && !DeviceReplies::position(reply);
+    }
+    if (device.startsWith(QStringLiteral("conveyor"))) {
+        int channel = -1;
+        if (code == "M422")
+            return DeviceReplies::encoder(reply, nullptr, &channel) &&
+                   words.contains(QStringLiteral("C%1").arg(channel + 1));
+        return !DeviceReplies::encoder(reply, nullptr, &channel);
+    }
+    if (device.startsWith(QStringLiteral("encoder"))) {
+        if (code == "M317")
+            return DeviceReplies::encoder(reply) || DeviceReplies::number(reply) ||
+                   (words.size() > 1 && ack);
+        return !DeviceReplies::encoder(reply);
+    }
+    return true;
 }
 
 bool isDeviceErrorResponse(const QString& response)
@@ -54,7 +95,8 @@ QString DeviceCommandBroker::cellState() const
 int DeviceCommandBroker::pendingCommandCount(const QString& deviceId) const
 {
     if (!deviceId.trimmed().isEmpty()) {
-        const QString device = normalizeDevice(deviceId);
+        const QString id = normalizeDevice(deviceId);
+        const QString device = m_deviceRoutes.value(id, id);
         return m_queues.value(device).size() + m_motionCommands.value(device).size() +
                (m_activeCommands.contains(device) ? 1 : 0);
     }
@@ -69,7 +111,8 @@ int DeviceCommandBroker::pendingCommandCount(const QString& deviceId) const
 
 bool DeviceCommandBroker::hasActiveCommand(const QString& deviceId) const
 {
-    const QString device = normalizeDevice(deviceId);
+    const QString id = normalizeDevice(deviceId);
+    const QString device = m_deviceRoutes.value(id, id);
     return m_activeCommands.contains(device) || !m_motionCommands.value(device).isEmpty();
 }
 
@@ -100,6 +143,7 @@ bool DeviceCommandBroker::isStopCommand(const QString& deviceId,
 bool DeviceCommandBroker::canSubmit(const PendingCommand& command,
                                     QString& reason) const
 {
+    const auto& transport = command.transportId;
     if (command.deviceId.isEmpty() || command.command.trimmed().isEmpty()) {
         reason = QStringLiteral("Device and command are required");
         return false;
@@ -108,18 +152,18 @@ bool DeviceCommandBroker::canSubmit(const PendingCommand& command,
     if (command.origin == Origin::Safety)
         return true;
 
-    if (m_protocolFaults.contains(command.deviceId)) {
+    if (m_protocolFaults.contains(transport)) {
         reason = QStringLiteral("Device response correlation was lost. Stop/reset the controller, "
                                 "then disconnect and reconnect the device before resuming.");
         return false;
     }
 
-    if (m_motionFaults.contains(command.deviceId) || !m_motionCommands.value(command.deviceId).isEmpty()) {
+    if (m_motionFaults.contains(transport) || !m_motionCommands.value(transport).isEmpty()) {
         reason = QStringLiteral("Device has pending streamed motion or an unresolved stream fault");
         return false;
     }
 
-    const QString controller = m_manualControllers.value(command.deviceId);
+    const QString controller = m_manualControllers.value(transport);
     if (!controller.isEmpty() && controller != command.owner) {
         reason = QStringLiteral("Device is reserved by mouse control");
         return false;
@@ -140,8 +184,7 @@ bool DeviceCommandBroker::canSubmit(const PendingCommand& command,
     }
 
     if ((command.origin == Origin::Manual || command.origin == Origin::Remote) &&
-        (m_activeCommands.contains(command.deviceId) ||
-         !m_queues.value(command.deviceId).isEmpty())) {
+        (m_activeCommands.contains(transport) || !m_queues.value(transport).isEmpty())) {
         reason = QStringLiteral("Device is reserved by an automation command");
         return false;
     }
@@ -175,6 +218,7 @@ quint64 DeviceCommandBroker::SubmitMotion(const QString& owner, const QString& d
     pending.requestId = m_nextRequestId++;
     pending.owner = owner;
     pending.deviceId = device;
+    pending.transportId = device;
     pending.command = command;
     pending.deadlineMs = QDateTime::currentMSecsSinceEpoch() + qBound(10, timeoutMs, 120000);
     static const QRegularExpression move(QStringLiteral("^G01(?: [XYZFAJSE]-?[0-9]+(?:\\.[0-9]+)?)+$"));
@@ -212,7 +256,8 @@ void DeviceCommandBroker::faultMotion(const QString& device, const QString& reas
 bool DeviceCommandBroker::ResetDeviceCommunication(const QString& deviceId)
 {
     const QString device = normalizeDevice(deviceId);
-    if (device.isEmpty() || pendingCommandCount(device) != 0)
+    if (device.isEmpty() || m_activeCommands.contains(device) ||
+        !m_queues.value(device).isEmpty() || !m_motionCommands.value(device).isEmpty())
         return false;
     m_protocolFaults.remove(device);
     m_motionFaults.remove(device);
@@ -237,7 +282,13 @@ quint64 DeviceCommandBroker::Submit(const QString& owner, const QString& deviceI
     pending.requestId = m_nextRequestId++;
     pending.owner = owner.trimmed();
     pending.deviceId = normalizeDevice(deviceId);
+    pending.transportId = m_deviceRoutes.value(pending.deviceId, pending.deviceId);
     pending.command = command.trimmed();
+    const int channel = m_encoderChannels.value(pending.deviceId);
+    const QString code = pending.command.simplified().section(' ', 0, 0).toUpper();
+    if (channel > 0 && (pending.command.compare("M317", Qt::CaseInsensitive) == 0 || code == "M422")) {
+        pending.command = QStringLiteral("M422 C%1").arg(channel);
+    }
     pending.origin = origin;
     pending.waitForResponse = waitForResponse;
     pending.deadlineMs = QDateTime::currentMSecsSinceEpoch() + qBound(10, timeoutMs, 86400000);
@@ -259,21 +310,21 @@ quint64 DeviceCommandBroker::Submit(const QString& owner, const QString& deviceI
         return 0;
     }
 
-    m_knownDevices.insert(pending.deviceId);
+    m_knownDevices.insert(pending.transportId);
     if (pending.origin == Origin::Safety) {
         submitSafetyCommand(pending);
         return pending.requestId;
     }
 
-    m_queues[pending.deviceId].enqueue(pending);
-    emit QueueDepthChanged(pending.deviceId, pendingCommandCount(pending.deviceId));
-    dispatchNext(pending.deviceId);
+    m_queues[pending.transportId].enqueue(pending);
+    emit QueueDepthChanged(pending.transportId, pendingCommandCount(pending.transportId));
+    dispatchNext(pending.transportId);
     return pending.requestId;
 }
 
 void DeviceCommandBroker::submitSafetyCommand(PendingCommand command)
 {
-    const QString device = command.deviceId;
+    const QString device = command.transportId;
     quarantineDevice(device, QStringLiteral("Cancelled by safety stop"));
     faultMotion(device, QStringLiteral("preempted by safety stop"));
     if (m_activeCommands.contains(device)) {
@@ -352,15 +403,27 @@ void DeviceCommandBroker::HandleDeviceResponse(const QString& deviceId,
     // Position and publishes the resulting axis vector. Keep the request and
     // device lease active across the acknowledgement so the position cannot
     // become an unsolicited response or race with the next queued command.
-    if (isRobotHomeCommand(device, active->command) &&
-        !isRobotPositionResponse(response) &&
-        !isDeviceErrorResponse(response)) {
-        return;
+    if (!isDeviceErrorResponse(response)) {
+        const auto code = active->command.simplified().section(' ', 0, 0);
+        const bool home = isRobotHomeCommand(device, active->command);
+        const bool twoStage = home || (device.startsWith("robot") && code.compare("M85", Qt::CaseInsensitive) == 0);
+        if (twoStage && !active->homeAcknowledged) {
+            if (response.trimmed().compare("Ok", Qt::CaseInsensitive) == 0)
+                active->homeAcknowledged = true;
+            else
+                emit UnsolicitedResponse(device, response);
+            return;
+        }
+        if (!(twoStage ? DeviceReplies::position(response)
+                       : matchesResponse(device, active->command, response))) {
+            emit UnsolicitedResponse(device, response);
+            return;
+        }
     }
 
     const PendingCommand completed = active.value();
     m_activeCommands.erase(active);
-    emit ResponseForOwner(completed.owner, device, response, completed.requestId);
+    emit ResponseForOwner(completed.owner, completed.deviceId, response, completed.requestId);
     dispatchNext(device);
 }
 
@@ -379,7 +442,7 @@ void DeviceCommandBroker::HandleDeviceUnavailable(const QString& deviceId,
     const PendingCommand failed = active.value();
     m_activeCommands.erase(active);
     rejectCommand(failed, rejection);
-    emit ResponseForOwner(failed.owner, device,
+    emit ResponseForOwner(failed.owner, failed.deviceId,
                           QStringLiteral("error: %1").arg(rejection),
                           failed.requestId);
 
@@ -446,6 +509,23 @@ void DeviceCommandBroker::RegisterDevice(const QString& deviceId)
     const QString device = normalizeDevice(deviceId);
     if (!device.isEmpty())
         m_knownDevices.insert(device);
+}
+
+void DeviceCommandBroker::SetDeviceRoute(const QString& deviceId, const QString& transportId, int channel)
+{
+    const QString device = normalizeDevice(deviceId);
+    const QString transport = normalizeDevice(transportId);
+    if (transport.isEmpty() || transport == device)
+        m_deviceRoutes.remove(device);
+    else
+        m_deviceRoutes.insert(device, transport);
+    m_encoderChannels.remove(device);
+    if (device.startsWith("encoder") && transport.startsWith("conveyor")) {
+        bool valid = false;
+        const int index = device.mid(7).toInt(&valid);
+        if (channel > 0 || (valid && index >= 0 && index < 3))
+            m_encoderChannels.insert(device, channel > 0 ? channel : index + 1);
+    }
 }
 
 QStringList DeviceCommandBroker::safeStopCommands(const QString& deviceId) const

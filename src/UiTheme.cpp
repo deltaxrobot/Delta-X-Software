@@ -223,6 +223,11 @@ QPalette buildPalette(const ThemeTokens& token)
     return palette;
 }
 
+QString successText(const ThemeTokens& token)
+{
+    return QColor(token.window).lightness() < 128 ? QStringLiteral("#78D9A2") : token.success;
+}
+
 QString buildStyleSheet(const ThemeTokens& token)
 {
     QString style = QStringLiteral(R"QSS(
@@ -233,6 +238,7 @@ QLabel { color: @text; background: transparent; }
 QLabel:disabled { color: @disabled; }
 QLabel[robotHint="true"] { color: @muted; }
 QLabel[robotSectionTitle="true"] { font-weight: 600; font-size: 13px; }
+QLabel#deviceOverviewHeading { font-weight: 600; font-size: 18px; }
 QLabel[settingsLabel="true"] { color: @muted; }
 QLabel[previewField="true"] { color: @muted; background-color: @input; border: 1px solid @border; border-radius: 4px; padding: 5px; }
 QLabel#loadingPopup { background-color: @surface; border: 1px solid @borderStrong; border-radius: 6px; }
@@ -388,6 +394,10 @@ QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 
 QSplitter::handle { background-color: @border; }
 QSplitter::handle:hover { background-color: @accent; }
+QSplitter#splitter_2::handle:horizontal { background-color: @surface; }
+QSplitter#splitter_2::handle:horizontal:hover { background-color: @border; }
+QToolButton#deviceDockToggle { padding: 0; background-color: @raised; border-color: @borderStrong; }
+QToolButton#deviceDockToggle:hover, QToolButton#deviceDockToggle:focus { border-color: @accent; }
 QProgressBar { background-color: @input; color: @text; border: 1px solid @border; border-radius: 4px; text-align: center; min-height: 18px; }
 QProgressBar::chunk { background-color: @accent; border-radius: 3px; }
 QSlider::groove:horizontal { background: @border; height: 5px; border-radius: 2px; }
@@ -417,6 +427,7 @@ QDialog[deltaDialog="true"] QLabel#statusLabel { color: @muted; }
 QDialog[deltaDialog="true"] QPushButton#okButton:enabled { background-color: @accent; color: @selectionText; font-weight: 600; }
 
 QFrame#pointToolOverview { background-color: @surface; border: 1px solid @border; border-radius: 7px; }
+QFrame[calibrationOverlay="true"] { background-color: @raised; border: 1px solid @borderStrong; border-radius: 6px; }
 QLabel#pointToolTitle { color: @text; font-size: 18px; font-weight: 600; }
 QLabel[pointToolRole="subtitle"], QLabel[pointToolRole="description"] { color: @muted; }
 QLabel[pointToolRole="chip"] { color: @text; background-color: @raised; border: 1px solid @borderStrong; border-radius: 10px; padding: 3px 9px; }
@@ -452,8 +463,7 @@ QPushButton#pointToolOpenButton { background-color: @accent; border-color: @acce
     const bool dark = QColor(token.window).lightness() < 128;
     style.replace(QStringLiteral("@glyph"),
                   dark ? QStringLiteral("light") : QStringLiteral("dark"));
-    style.replace(QStringLiteral("@statusSuccess"),
-                  dark ? QStringLiteral("#78D9A2") : token.success);
+    style.replace(QStringLiteral("@statusSuccess"), successText(token));
     style.replace(QStringLiteral("@statusWarning"),
                   dark ? QStringLiteral("#F2C46D") : token.warning);
     style.replace(QStringLiteral("@statusDanger"), dark ? QStringLiteral("#FF9292") : token.danger);
@@ -499,6 +509,7 @@ void UiTheme::apply(QApplication& application, const QString& requestedTheme)
     application.setPalette(buildPalette(token));
     application.setStyleSheet(buildStyleSheet(token));
     application.setProperty("deltaTheme", theme);
+    application.setProperty("statusSuccessColor", QColor(successText(token)));
 }
 
 void UiTheme::setStatusRole(QWidget* widget, const QString& role)

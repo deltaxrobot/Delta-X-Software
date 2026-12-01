@@ -22,6 +22,7 @@ SOURCES += \
     $$PWD/../../src/GScriptAnalyzer.cpp \
     $$PWD/../../src/PluginExtensionRegistry.cpp \
     $$PWD/../../src/CloudPointMapper.cpp \
+    $$PWD/../../src/TrackingManager.cpp \
     $$PWD/../../src/VariableManager.cpp
 
 HEADERS += \
@@ -29,6 +30,7 @@ HEADERS += \
     $$PWD/../../include/GScriptAnalyzer.h \
     $$PWD/../../include/PluginExtensionRegistry.h \
     $$PWD/../../include/CloudPointMapper.h \
+    $$PWD/../../include/TrackingManager.h \
     $$PWD/../../include/VariableManager.h
 
 FORMS += $$PWD/../../ui/GcodeReference.ui

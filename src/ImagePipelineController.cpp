@@ -1,16 +1,35 @@
 #include "ImagePipelineController.h"
-
+#include "DetectorMapping.h"
 #include "ImageProcessing.h"
 #include "SocketConnectionManager.h"
 #include "TaskNode.h"
 
-#include <QObject>
-#include <QtMath>
-#include "QtMatrixCompat.h"
+#include <QRegularExpression>
+#include <QPointer>
+#include <utility>
+
+namespace {
+void enqueueFrame(TaskNode* node, VisionFrame frame)
+{
+    if (node)
+        QMetaObject::invokeMethod(node, [node, frame = std::move(frame)]() mutable {
+            node->InputFrame(std::move(frame));
+        }, Qt::QueuedConnection);
+}
+
+int typeId(const QString& type)
+{
+    bool ok = false;
+    const int index = type.trimmed().toInt(&ok);
+    if (ok)
+        return index;
+    const auto match = QRegularExpression(QStringLiteral("(\\d+)\\s*$")).match(type);
+    return match.hasMatch() ? match.captured(1).toInt() : 0;
+}
+}
 
 ImagePipelineController::ImagePipelineController(ImageProcessing* processing, QObject* parent)
-    : QObject(parent),
-      m_processing(processing)
+    : QObject(parent), m_processing(processing)
 {
     if (!m_processing)
         return;
@@ -26,37 +45,20 @@ ImagePipelineController::ImagePipelineController(ImageProcessing* processing, QO
     m_getObjectsNode = node("GetObjectsNode");
     m_findCirclesNode = node("FindCirclesNode");
     m_mappingMatrixNode = node("MappingMatrixNode");
-    m_displayImageNode = node("DisplayImageNode");
     m_getImageNode = node("GetImageNode");
 
+    configureWarpCrop(false, false);
+    configureAutoResize(false);
     connectPipeline();
 
     m_frameTimeout.setSingleShot(true);
     m_frameTimeout.setInterval(4000);
     connect(&m_frameTimeout, &QTimer::timeout, this, [this]() {
-        if (!m_frameInFlight)
-            return;
-        emit frameRejected(m_activeFrame.trackingId, m_activeFrame.frameId,
-                           m_activeFrame.requestId,
-                           QStringLiteral("Vision pipeline timed out"));
-        finishActiveFrame();
+        if (m_frameInFlight) {
+            rejectFrame(m_activeFrame, tr("Vision pipeline timed out"));
+            finishActiveFrame();
+        }
     });
-
-    connect(m_processing, &ImageProcessing::mappedDetectedObjects,
-            this, &ImagePipelineController::handleMappedDetections);
-
-    if (m_mappingMatrixNode)
-    {
-        // Keep a single connection; UniqueConnection with functor triggers assert in Qt6
-        auto matrixSignal = static_cast<void (TaskNode::*)(QMatrix)>(&TaskNode::HadOutput);
-        QObject::disconnect(m_mappingMatrixNode, matrixSignal, this, nullptr);
-        connect(m_mappingMatrixNode,
-                matrixSignal,
-                this,
-                [this](QMatrix matrix) {
-                    inputMappingMatrix(matrix);
-                });
-    }
 }
 
 TaskNode* ImagePipelineController::node(const QString& name) const
@@ -64,213 +66,279 @@ TaskNode* ImagePipelineController::node(const QString& name) const
     return m_processing ? m_processing->GetNode(name) : nullptr;
 }
 
+void ImagePipelineController::connectPipeline()
+{
+    const QList<TaskNode*> nodes{m_getImageNode, m_resizeImageNode, m_warpImageNode,
+        m_cropImageNode, m_colorFilterNode, m_getObjectsNode, m_findCirclesNode};
+    if (nodes.contains(nullptr))
+        return;
+
+    // Value-only legacy signals are not permitted to advance a frame job.
+    for (auto* receiver : nodes) {
+        receiver->ClearInputConnections();
+        connect(receiver, &TaskNode::FrameStageFailed, this,
+                [this](const VisionFrame& frame, const QString& reason) {
+            if (!isActive(frame))
+                return;
+            rejectFrame(frame, reason);
+            finishActiveFrame();
+        });
+    }
+    auto* perspective = node("GetPerspectiveNode");
+    auto* warp = m_warpImageNode;
+    if (perspective)
+        connect(perspective, qOverload<cv::Mat>(&TaskNode::HadOutput), warp, &TaskNode::Input2,
+                Qt::QueuedConnection);
+
+    connect(m_getImageNode, &TaskNode::FrameImage, this, [this](VisionFrame frame) {
+        if (isActive(frame))
+            enqueueFrame(m_resizeImageNode, std::move(frame));
+    });
+    const QPointer<TaskNode> guardedWarp(warp);
+    connect(m_resizeImageNode, &TaskNode::FrameImage, this, [this, perspective, guardedWarp](VisionFrame frame) {
+        if (!isActive(frame))
+            return;
+        const QSize rawSize(m_frameSnapshot.width, m_frameSnapshot.height);
+        m_perspectiveFrame = {frame.image, rawSize, m_intrinsicCalibration.calibratedAt};
+        emit perspectiveFrameReady();
+        if (!isActive(frame))
+            return;
+        if (m_warpEnabled && m_rectification.isValid()) {
+            const auto settings = m_rectification.settings;
+            if (QSize(frame.image.cols, frame.image.rows) != settings.inputSize ||
+                settings.rawSize != rawSize || settings.lensRevision != m_perspectiveFrame.lensRevision) {
+                rejectFrame(frame, tr("Image geometry changed. Reapply or turn off Perspective."));
+                finishActiveFrame();
+                return;
+            }
+            const auto rectification = m_rectification;
+            if (auto* worker = guardedWarp.data())
+                QMetaObject::invokeMethod(worker, [worker, rectification, frame = std::move(frame)]() mutable {
+                    cv::Mat result;
+                    if (ImageRectification::warp(frame.image, rectification, result)) {
+                        frame.image = std::move(result);
+                        emit worker->FrameImage(std::move(frame));
+                    } else {
+                        emit worker->FrameStageFailed(std::move(frame), tr("Perspective correction failed"));
+                    }
+                }, Qt::QueuedConnection);
+            return;
+        }
+        // Order each frame after any queued update to the perspective matrix.
+        if (perspective)
+            QMetaObject::invokeMethod(perspective, [guardedWarp, frame = std::move(frame)]() mutable {
+                enqueueFrame(guardedWarp.data(), std::move(frame));
+            }, Qt::QueuedConnection);
+        else
+            enqueueFrame(guardedWarp.data(), std::move(frame));
+    });
+    connect(warp, &TaskNode::FrameImage, this, [this](VisionFrame frame) {
+        if (isActive(frame))
+            enqueueFrame(m_cropImageNode, std::move(frame));
+    });
+    connect(m_cropImageNode, &TaskNode::FrameImage, this, &ImagePipelineController::acceptProcessedImage);
+    connect(m_colorFilterNode, &TaskNode::FrameImage, this, [this](VisionFrame frame) {
+        if (isActive(frame))
+            enqueueFrame(m_algorithmName == "Find Circles" ? m_findCirclesNode : m_getObjectsNode,
+                         std::move(frame));
+    });
+    connect(m_getObjectsNode, &TaskNode::FrameObjects, this, &ImagePipelineController::acceptLocalObjects);
+    connect(m_findCirclesNode, &TaskNode::FrameObjects, this, &ImagePipelineController::acceptLocalObjects);
+    if (m_mappingMatrixNode)
+        connect(m_mappingMatrixNode, qOverload<QMatrix>(&TaskNode::HadOutput),
+                this, &ImagePipelineController::inputMappingMatrix);
+}
+
 void ImagePipelineController::configureWarpCrop(bool warpEnabled, bool cropEnabled)
 {
-    if (!m_warpImageNode || !m_cropImageNode)
+    setPassThrough(m_warpImageNode, !warpEnabled);
+    setPassThrough(m_cropImageNode, !cropEnabled);
+    if (m_warpEnabled == warpEnabled && m_cropEnabled == cropEnabled)
         return;
-
-    // Mirror old logic in RobotWindow::EditImage
-    if (!warpEnabled && cropEnabled)
-    {
-        setPassThrough(m_warpImageNode, true);
-        setPassThrough(m_cropImageNode, false);
-    }
-    else if (warpEnabled && cropEnabled)
-    {
-        setPassThrough(m_warpImageNode, false);
-        setPassThrough(m_cropImageNode, false);
-    }
-    else if (!warpEnabled && !cropEnabled)
-    {
-        setPassThrough(m_warpImageNode, true);
-        setPassThrough(m_cropImageNode, true);
-    }
-    else if (warpEnabled && !cropEnabled)
-    {
-        setPassThrough(m_warpImageNode, false);
-        setPassThrough(m_cropImageNode, true);
-    }
-    invalidateMapping(QStringLiteral("Warp/crop configuration changed"));
+    m_warpEnabled = warpEnabled;
+    m_cropEnabled = cropEnabled;
+    invalidateMapping(tr("Warp/crop configuration changed"));
 }
 
-void ImagePipelineController::configureAutoResize(bool autoResizeEnabled)
+void ImagePipelineController::setRectification(const ImageRectification::Transform& transform)
 {
-    if (!m_resizeImageNode)
+    if (m_rectification.isValid() == transform.isValid() &&
+        m_rectification.settings.corners == transform.settings.corners &&
+        m_rectification.settings.aspect == transform.settings.aspect &&
+        m_rectification.settings.inputSize == transform.settings.inputSize &&
+        m_rectification.settings.rawSize == transform.settings.rawSize &&
+        m_rectification.settings.lensRevision == transform.settings.lensRevision &&
+        m_rectification.settings.framing == transform.settings.framing)
         return;
-
-    // Auto resize checked => Resize node runs (IsPass = false)
-    setPassThrough(m_resizeImageNode, !autoResizeEnabled);
-    invalidateMapping(QStringLiteral("Resize configuration changed"));
+    m_rectification = transform;
+    if (m_warpEnabled)
+        invalidateMapping(tr("Perspective changed. Recalibrate the detector input."));
 }
 
-void ImagePipelineController::configureAlgorithm(const QString& algorithmName, SocketConnectionManager* connectionManager)
+void ImagePipelineController::configureAutoResize(bool enabled)
 {
-    TaskNode* visibleObjectsNode = node("VisibleObjectsNode");
-    if (!m_colorFilterNode || !m_getObjectsNode || !m_findCirclesNode || !m_cropImageNode || !visibleObjectsNode)
-        return;
-
-    m_algorithmName = algorithmName;
-
-    // Clear previous dynamic connections
-    QObject::disconnect(m_colorFilterNode, SIGNAL(HadOutput(cv::Mat)), m_getObjectsNode, SLOT(Input(cv::Mat)));
-    QObject::disconnect(m_colorFilterNode, SIGNAL(HadOutput(cv::Mat)), m_findCirclesNode, SLOT(Input(cv::Mat)));
-    QObject::disconnect(m_getObjectsNode, SIGNAL(HadOutput(QVector<Object>)), visibleObjectsNode, SLOT(Input(QVector<Object>)));
-    QObject::disconnect(m_findCirclesNode, SIGNAL(HadOutput(QVector<Object>)), visibleObjectsNode, SLOT(Input(QVector<Object>)));
-    if (connectionManager)
-    {
-        QObject::disconnect(m_cropImageNode, SIGNAL(HadOutput(cv::Mat)),
-                            this, SLOT(forwardExternalImage(cv::Mat)));
-        QObject::disconnect(connectionManager, SIGNAL(externalDetectionsReceived(VisionDetections)),
-                            this, SLOT(inputExternalDetections(VisionDetections)));
-        QObject::disconnect(connectionManager,
-                            SIGNAL(externalVisionFrameFailed(int,quint64,quint64,QString)),
-                            this,
-                            SLOT(inputExternalFailure(int,quint64,quint64,QString)));
-        QObject::disconnect(connectionManager,
-                            SIGNAL(externalVisionStatusChanged(bool,QString)),
-                            this, SLOT(inputExternalStatus(bool,QString)));
-    }
-
-    if (algorithmName == "Find Blobs")
-    {
-        QObject::connect(m_colorFilterNode, SIGNAL(HadOutput(cv::Mat)), m_getObjectsNode, SLOT(Input(cv::Mat)), Qt::UniqueConnection);
-        QObject::connect(m_getObjectsNode, SIGNAL(HadOutput(QVector<Object>)), visibleObjectsNode, SLOT(Input(QVector<Object>)), Qt::UniqueConnection);
-    }
-    else if (algorithmName == "Find Circles")
-    {
-        QObject::connect(m_colorFilterNode, SIGNAL(HadOutput(cv::Mat)), m_findCirclesNode, SLOT(Input(cv::Mat)), Qt::UniqueConnection);
-        QObject::connect(m_findCirclesNode, SIGNAL(HadOutput(QVector<Object>)), visibleObjectsNode, SLOT(Input(QVector<Object>)), Qt::UniqueConnection);
-    }
-    else if (algorithmName == "External Script" && connectionManager)
-    {
-        QObject::connect(m_cropImageNode, SIGNAL(HadOutput(cv::Mat)),
-                         this, SLOT(forwardExternalImage(cv::Mat)), Qt::UniqueConnection);
-        QObject::connect(connectionManager, SIGNAL(externalDetectionsReceived(VisionDetections)),
-                         this, SLOT(inputExternalDetections(VisionDetections)), Qt::UniqueConnection);
-        QObject::connect(connectionManager,
-                         SIGNAL(externalVisionFrameFailed(int,quint64,quint64,QString)),
-                         this,
-                         SLOT(inputExternalFailure(int,quint64,quint64,QString)),
-                         Qt::UniqueConnection);
-        QObject::connect(connectionManager,
-                         SIGNAL(externalVisionStatusChanged(bool,QString)),
-                         this, SLOT(inputExternalStatus(bool,QString)),
-                         Qt::UniqueConnection);
-        // Keep getObjects path for external script outputs (e.g., from socket)
-        QObject::connect(m_getObjectsNode, SIGNAL(HadOutput(QVector<Object>)), visibleObjectsNode, SLOT(Input(QVector<Object>)), Qt::UniqueConnection);
+    setPassThrough(m_resizeImageNode, !enabled);
+    if (m_resizeEnabled != enabled) {
+        m_resizeEnabled = enabled;
+        m_perspectiveFrame = {};
+        invalidateMapping(tr("Resize configuration changed"));
     }
 }
 
-void ImagePipelineController::setDisplayTarget(QObject* displayReceiver)
+void ImagePipelineController::configureAlgorithm(const QString& name, SocketConnectionManager* manager)
 {
-    if (!m_displayImageNode || !displayReceiver)
-        return;
-
-    // connect DisplayImageNode output to receiver slot SetImage(QPixmap)
-    QObject::connect(m_displayImageNode, SIGNAL(HadOutput(QPixmap)),
-                     displayReceiver, SLOT(SetImage(QPixmap)),
-                     Qt::UniqueConnection);
+    if (name != m_algorithmName)
+        resetFrameJobs(tr("Detector algorithm changed"));
+    m_algorithmName = name;
+    disconnect(m_externalDetections);
+    disconnect(m_externalFailure);
+    disconnect(m_externalStatus);
+    if (name == "External Script" && manager) {
+        m_externalDetections = connect(manager, &SocketConnectionManager::externalDetectionsReceived,
+                                       this, &ImagePipelineController::inputExternalDetections);
+        m_externalFailure = connect(manager, &SocketConnectionManager::externalVisionFrameFailed,
+                                    this, &ImagePipelineController::inputExternalFailure);
+        m_externalStatus = connect(manager, &SocketConnectionManager::externalVisionStatusChanged,
+                                   this, &ImagePipelineController::inputExternalStatus);
+    }
 }
 
-void ImagePipelineController::setOverlayTarget(QObject* overlayReceiver)
+void ImagePipelineController::setDisplayTarget(QObject* receiver)
 {
-    if (!overlayReceiver)
-        return;
+    connect(this, SIGNAL(detectorImageReady(QPixmap)), receiver, SLOT(SetImage(QPixmap)), Qt::UniqueConnection);
+}
 
-    // Draw polygons from blob detection
-    if (m_getObjectsNode)
-    {
-        QObject::connect(m_getObjectsNode, SIGNAL(HadOutput(QList<QPolygonF>)),
-                         overlayReceiver, SLOT(DrawObjects(QList<QPolygonF>)),
-                         Qt::UniqueConnection);
-    }
-
-    // Draw polygons from circle detection
-    if (m_findCirclesNode)
-    {
-        QObject::connect(m_findCirclesNode, SIGNAL(HadOutput(QList<QPolygonF>)),
-                         overlayReceiver, SLOT(DrawObjects(QList<QPolygonF>)),
-                         Qt::UniqueConnection);
-    }
+void ImagePipelineController::setOverlayTarget(QObject* receiver)
+{
+    connect(this, SIGNAL(detectorOverlayReady(QList<QPolygonF>)), receiver,
+            SLOT(DrawObjects(QList<QPolygonF>)), Qt::UniqueConnection);
 }
 
 void ImagePipelineController::inputResize(cv::Size size)
 {
+    if (m_resizeTargetSet && size == m_resizeTarget)
+        return;
+    m_resizeTarget = size;
+    m_resizeTargetSet = true;
     if (m_resizeImageNode)
-    {
-        QMetaObject::invokeMethod(m_resizeImageNode, [node = m_resizeImageNode, size]() {
+        QMetaObject::invokeMethod(m_resizeImageNode, [node = m_resizeImageNode, size] {
             node->Input(size);
         }, Qt::QueuedConnection);
+    if (m_resizeEnabled) {
+        m_perspectiveFrame = {};
+        invalidateMapping(tr("Image resize changed"));
     }
-    invalidateMapping(QStringLiteral("Image resize changed"));
 }
 
 void ImagePipelineController::inputCropArea(QRectF rect)
 {
+    if (m_cropRect == rect)
+        return;
+    m_cropRect = rect;
     if (m_cropImageNode)
-    {
-        QMetaObject::invokeMethod(m_cropImageNode, [node = m_cropImageNode, rect]() {
+        QMetaObject::invokeMethod(m_cropImageNode, [node = m_cropImageNode, rect] {
             node->Input(rect);
         }, Qt::QueuedConnection);
-    }
-    invalidateMapping(QStringLiteral("Crop area changed"));
+    if (m_cropEnabled)
+        invalidateMapping(tr("Crop area changed"));
 }
 
 void ImagePipelineController::inputPerspectiveQuadrangle(QPolygonF quad)
 {
-    TaskNode* perspective = node("GetPerspectiveNode");
-    if (perspective)
-    {
-        QMetaObject::invokeMethod(perspective, [perspective, quad]() {
-            perspective->Input(quad);
-        }, Qt::QueuedConnection);
-    }
-    invalidateMapping(QStringLiteral("Perspective transform changed"));
+    if (m_perspectiveQuad == quad)
+        return;
+    m_perspectiveQuad = quad;
+    if (auto* perspective = node("GetPerspectiveNode"))
+        QMetaObject::invokeMethod(perspective, [perspective, quad] { perspective->Input(quad); },
+                                  Qt::QueuedConnection);
+    if (m_warpEnabled && !m_rectification.isValid())
+        invalidateMapping(tr("Perspective transform changed"));
 }
 
 void ImagePipelineController::inputMappingPolygon(QPolygonF poly)
 {
     if (m_mappingMatrixNode)
-    {
-        QMetaObject::invokeMethod(m_mappingMatrixNode, [node = m_mappingMatrixNode, poly]() {
+        QMetaObject::invokeMethod(m_mappingMatrixNode, [node = m_mappingMatrixNode, poly] {
             node->Input(poly);
         }, Qt::QueuedConnection);
-    }
 }
 
 void ImagePipelineController::inputMappingMatrix(QMatrix matrix)
 {
-    if (!isFiniteInvertibleMatrix(matrix)) {
-        invalidateMapping(QStringLiteral("Mapping matrix is singular or contains invalid values"));
+    const QTransform transform(matrix);
+    if (!transform.isAffine() || CellCalibration::footprint(transform, QSize(2, 2), true).isEmpty()) {
+        invalidateMapping(tr("Mapping matrix is singular or contains invalid values"));
         return;
     }
-
+    resetFrameJobs(tr("Camera mapping changed"));
     m_latestMappingMatrix = matrix;
+    m_pickTransform = transform;
+    m_mappingNegativeY = true;
     m_mappingValid = true;
     m_mappingInvalidReason.clear();
-    TaskNode* visibleObjectsNode = node("VisibleObjectsNode");
-    if (visibleObjectsNode) {
-        QMetaObject::invokeMethod(visibleObjectsNode, [visibleObjectsNode, matrix]() {
-            visibleObjectsNode->Input(matrix);
-        }, Qt::QueuedConnection);
-    }
     emit mappingMatrixUpdated(matrix);
-    emit mappingValidityChanged(true, QString());
+    emit mappingValidityChanged(true, {});
+}
+
+bool ImagePipelineController::setProjectiveMapping(const QTransform& matrix, bool negativeY, QSize imageSize)
+{
+    if (CellCalibration::footprint(matrix, imageSize, negativeY).isEmpty())
+        return false;
+    resetFrameJobs(tr("Camera mapping changed"));
+    m_pickTransform = matrix;
+    m_mappingNegativeY = negativeY;
+    m_mappingValid = true;
+    m_mappingInvalidReason.clear();
+    emit mappingValidityChanged(true, {});
+    return true;
+}
+
+bool ImagePipelineController::mapImagePoint(QPointF pixel, QPointF& result) const
+{
+    if (!m_mappingValid)
+        return false;
+    ObjectInfo point;
+    point.center = QVector3D(pixel.x(), pixel.y(), 0);
+    if (!DetectorMapping::map(m_pickTransform, m_mappingNegativeY, point))
+        return false;
+    result = QPointF(point.center.x(), point.center.y());
+    return true;
 }
 
 void ImagePipelineController::invalidateMapping(QString reason)
 {
     m_mappingValid = false;
-    m_mappingInvalidReason = reason.isEmpty()
-        ? QStringLiteral("Camera mapping is invalid") : reason;
+    m_mappingInvalidReason = reason.isEmpty() ? tr("Camera mapping is invalid") : reason;
+    resetFrameJobs(m_mappingInvalidReason);
     emit mappingValidityChanged(false, m_mappingInvalidReason);
+}
+
+void ImagePipelineController::resetFrameJobs(QString reason)
+{
+    ++m_revision;
+    while (!m_pendingFrames.isEmpty()) {
+        auto frame = m_pendingFrames.dequeue();
+        rejectFrame(frame, reason);
+        emit frameFinished(std::move(frame));
+    }
+    if (m_frameInFlight) {
+        rejectFrame(m_activeFrame, reason);
+        finishActiveFrame();
+    }
+    emit detectorOverlayReady({});
+}
+
+void ImagePipelineController::cancelPreview()
+{
+    if (m_frameInFlight && !m_activeFrame.feedsTracking() && m_activeFrame.periodicGeneration)
+        finishActiveFrame();
 }
 
 void ImagePipelineController::updateFrameSize(cv::Mat mat)
 {
     m_frameSnapshot.width = mat.cols;
     m_frameSnapshot.height = mat.rows;
-    emit frameSizeUpdated(m_frameSnapshot.width, m_frameSnapshot.height);
+    emit frameSizeUpdated(mat.cols, mat.rows);
 }
 
 void ImagePipelineController::requestFrameSize()
@@ -280,367 +348,325 @@ void ImagePipelineController::requestFrameSize()
 
 void ImagePipelineController::requestColorFilterInput()
 {
-    if (!m_colorFilterNode)
-        return;
-    emit colorFilterInputReady(m_colorFilterNode->GetInputImage());
+    if (m_colorFilterNode)
+        emit colorFilterInputReady(m_colorFilterNode->GetInputImage());
 }
 
 void ImagePipelineController::inputImage(cv::Mat mat)
 {
-    if (!mat.empty())
+    // Legacy image display never feeds live tracking.
+    if (!mat.empty()) {
         updateFrameSize(mat);
-
-    if (m_getImageNode)
-    {
-        const cv::Mat owned = mat.clone();
-        QMetaObject::invokeMethod(m_getImageNode, [node = m_getImageNode, owned]() {
-            node->Input(owned);
-        }, Qt::QueuedConnection);
+        emit detectorImageReady(ImageTool::cvMatToQPixmap(mat));
     }
 }
 
 void ImagePipelineController::inputFrame(VisionFrame frame)
 {
-    frame = frame.detached();
-    if (!frame.isValid()) {
-        emit frameRejected(frame.trackingId, frame.frameId, frame.requestId,
-                           QStringLiteral("Invalid or empty camera frame"));
+    auto reject = [&](const QString& reason) {
+        rejectFrame(frame, reason);
+        emit frameFinished(frame);
+    };
+    if (frame.inputEpoch != m_inputEpoch) {
+        reject(tr("Camera input changed"));
+        return;
+    }
+    if (!frame.isValid() || !m_getImageNode) {
+        reject(tr("Invalid or empty camera frame"));
+        return;
+    }
+    if ((m_frameInFlight || !m_pendingFrames.isEmpty()) && frame.requestId == 0) {
+        reject(tr("Periodic frame dropped by vision backpressure"));
+        return;
+    }
+    if (m_pendingFrames.size() >= m_maxPendingFrames) {
+        reject(tr("Vision request queue is full"));
         return;
     }
 
-    if (m_intrinsicCalibration.isValid) {
-        cv::Mat corrected;
-        QString calibrationError;
-        if (!CameraCalibration::undistort(m_intrinsicCalibration, frame.image,
-                                          corrected, &calibrationError)) {
-            emit frameRejected(frame.trackingId, frame.frameId, frame.requestId,
-                               QStringLiteral("Intrinsic correction failed: %1").arg(calibrationError));
-            return;
-        }
-        frame.image = corrected;
-    }
-
-    updateFrameSize(frame.image);
-    if (m_frameInFlight) {
-        if (frame.requestId == 0) {
-            emit frameRejected(frame.trackingId, frame.frameId, frame.requestId,
-                               QStringLiteral("Preview frame dropped by vision backpressure"));
-            return;
-        }
-
-        while (m_pendingFrames.size() >= m_maxPendingFrames) {
-            int previewIndex = -1;
-            for (int i = 0; i < m_pendingFrames.size(); ++i) {
-                if (m_pendingFrames.at(i).requestId == 0) {
-                    previewIndex = i;
-                    break;
-                }
-            }
-            if (previewIndex < 0) {
-                emit frameRejected(frame.trackingId, frame.frameId, frame.requestId,
-                                   QStringLiteral("Vision request queue is full"));
-                return;
-            }
-            const VisionFrame dropped = m_pendingFrames.takeAt(previewIndex);
-            emit frameRejected(dropped.trackingId, dropped.frameId, dropped.requestId,
-                               QStringLiteral("Preview frame dropped by vision backpressure"));
-        }
-        m_pendingFrames.enqueue(frame);
-        return;
-    }
-
-    m_pendingFrames.enqueue(frame);
+    frame.detectorRevision = m_revision;
+    m_pendingFrames.enqueue(std::move(frame));
     startNextFrame();
+}
+
+void ImagePipelineController::setInputEpoch(quint64 epoch)
+{
+    m_inputEpoch = epoch;
+    m_frameSnapshot = FrameSnapshot();
+    m_perspectiveFrame = {};
+    resetFrameJobs(tr("Camera input changed"));
 }
 
 void ImagePipelineController::setIntrinsicCalibration(CameraCalibration::Profile profile)
 {
-    if (!profile.isValid)
-        return;
-    m_intrinsicCalibration = profile;
-    invalidateMapping(QStringLiteral("Intrinsic camera calibration changed; recalibrate image-to-world mapping"));
+    if (profile.isValid) {
+        m_intrinsicCalibration = std::move(profile);
+        m_perspectiveFrame = {};
+        invalidateMapping(tr("Lens calibration changed. Recalibrate the detector input."));
+    }
 }
 
 void ImagePipelineController::clearIntrinsicCalibration()
 {
-    if (!m_intrinsicCalibration.isValid)
-        return;
-    m_intrinsicCalibration = CameraCalibration::Profile();
-    invalidateMapping(QStringLiteral("Intrinsic camera calibration disabled; recalibrate image-to-world mapping"));
+    if (m_intrinsicCalibration.isValid) {
+        m_intrinsicCalibration = CameraCalibration::Profile();
+        m_perspectiveFrame = {};
+        invalidateMapping(tr("Lens calibration disabled. Recalibrate the detector input."));
+    }
 }
 
 void ImagePipelineController::inputColorFilterValues(QList<int> values)
 {
+    resetFrameJobs(tr("Color filter changed"));
     if (m_colorFilterNode)
-    {
-        QMetaObject::invokeMethod(m_colorFilterNode, [node = m_colorFilterNode, values]() {
+        QMetaObject::invokeMethod(m_colorFilterNode, [node = m_colorFilterNode, values] {
             node->Input(values);
         }, Qt::QueuedConnection);
-    }
+}
+
+void ImagePipelineController::configureColorFilter(QList<int> values, bool inverted, int blur,
+                                                   ColorMask::ObjectSize size)
+{
+    resetFrameJobs(tr("Object filter changed"));
+    if (m_colorFilterNode)
+        QMetaObject::invokeMethod(m_colorFilterNode,
+            [node = m_colorFilterNode, values = std::move(values), inverted, blur, size]() mutable {
+                node->SetColorFilter(std::move(values), inverted, blur, size);
+            }, Qt::QueuedConnection);
+    for (auto* node : {m_getObjectsNode, m_findCirclesNode})
+        if (node)
+            QMetaObject::invokeMethod(node, [node, size] { node->SetSampledObjectSize(size); },
+                                      Qt::QueuedConnection);
 }
 
 void ImagePipelineController::inputColorFilterBlur(int blur)
 {
+    resetFrameJobs(tr("Color filter changed"));
     if (m_colorFilterNode)
-    {
-        QMetaObject::invokeMethod(m_colorFilterNode, [node = m_colorFilterNode, blur]() {
+        QMetaObject::invokeMethod(m_colorFilterNode, [node = m_colorFilterNode, blur] {
             node->Input(blur);
         }, Qt::QueuedConnection);
-    }
 }
 
 void ImagePipelineController::inputColorFilterInvert(bool inverted)
 {
+    resetFrameJobs(tr("Color filter changed"));
     if (m_colorFilterNode)
-    {
-        QMetaObject::invokeMethod(m_colorFilterNode, [node = m_colorFilterNode, inverted]() {
+        QMetaObject::invokeMethod(m_colorFilterNode, [node = m_colorFilterNode, inverted] {
             node->Input(inverted);
         }, Qt::QueuedConnection);
-    }
-}
-
-void ImagePipelineController::connectPipeline()
-{
-    // Guard against missing nodes
-    TaskNode* visibleObjectsNode = node("VisibleObjectsNode");
-    if (!m_getImageNode || !m_resizeImageNode || !m_warpImageNode || !m_cropImageNode ||
-        !m_colorFilterNode || !m_getObjectsNode || !m_findCirclesNode || !m_displayImageNode ||
-        !m_mappingMatrixNode || !visibleObjectsNode)
-        return;
-
-    // Clear previous dynamic connections to avoid duplicates
-    QObject::disconnect(m_getImageNode, nullptr, nullptr, nullptr);
-    QObject::disconnect(m_resizeImageNode, nullptr, nullptr, nullptr);
-    QObject::disconnect(m_warpImageNode, nullptr, nullptr, nullptr);
-    QObject::disconnect(m_cropImageNode, nullptr, nullptr, nullptr);
-    QObject::disconnect(m_colorFilterNode, nullptr, nullptr, nullptr);
-    QObject::disconnect(m_getObjectsNode, nullptr, nullptr, nullptr);
-    QObject::disconnect(m_findCirclesNode, nullptr, nullptr, nullptr);
-    QObject::disconnect(m_displayImageNode, nullptr, nullptr, nullptr);
-    QObject::disconnect(visibleObjectsNode, nullptr, nullptr, nullptr);
-
-    // Keep controller subscribed to mapping matrix output (connect once)
-    if (!m_mappingConnectionEstablished && m_mappingMatrixNode)
-    {
-        auto matrixSignal = static_cast<void (TaskNode::*)(QMatrix)>(&TaskNode::HadOutput);
-        QObject::connect(m_mappingMatrixNode,
-                         matrixSignal,
-                         this,
-                         [this](QMatrix matrix) {
-                             inputMappingMatrix(matrix);
-                         });
-        m_mappingConnectionEstablished = true;
-    }
-
-    // Static pipeline connections
-    QObject::connect(m_getImageNode, SIGNAL(HadOutput(cv::Mat)), m_resizeImageNode, SLOT(Input(cv::Mat)), Qt::UniqueConnection);
-    QObject::connect(m_resizeImageNode, SIGNAL(HadOutput(cv::Mat)), m_warpImageNode, SLOT(Input(cv::Mat)), Qt::UniqueConnection);
-    QObject::connect(m_warpImageNode, SIGNAL(HadOutput(cv::Mat)), m_cropImageNode, SLOT(Input(cv::Mat)), Qt::UniqueConnection);
-    QObject::connect(m_cropImageNode, SIGNAL(HadOutput(cv::Mat)), m_colorFilterNode, SLOT(Input(cv::Mat)), Qt::UniqueConnection);
-
-    // Display node from crop
-    QObject::connect(m_cropImageNode, SIGNAL(HadOutput(cv::Mat)), m_displayImageNode, SLOT(Input(cv::Mat)), Qt::UniqueConnection);
-
-    // Default algorithm: blobs (color filter -> get objects)
-    QObject::connect(m_colorFilterNode, SIGNAL(HadOutput(cv::Mat)), m_getObjectsNode, SLOT(Input(cv::Mat)), Qt::UniqueConnection);
-
-    // Visible objects from getObjects or findCircles
-    QObject::connect(m_getObjectsNode, SIGNAL(HadOutput(QVector<Object>)), visibleObjectsNode, SLOT(Input(QVector<Object>)), Qt::UniqueConnection);
-    QObject::connect(m_findCirclesNode, SIGNAL(HadOutput(QVector<Object>)), visibleObjectsNode, SLOT(Input(QVector<Object>)), Qt::UniqueConnection);
-
-    // Forward mapped objects back to ImageProcessing so tracking receives them
-    QObject::connect(visibleObjectsNode,
-                     SIGNAL(HadOutput(QVector<Object>)),
-                     m_processing,
-                     SLOT(GotVisibleObjects(QVector<Object>)),
-                     Qt::UniqueConnection);
 }
 
 void ImagePipelineController::inputVisibleObjects(QVector<Object> objects)
 {
-    TaskNode* visibleObjectsNode = node("VisibleObjectsNode");
-    if (visibleObjectsNode)
-    {
-        QMetaObject::invokeMethod(visibleObjectsNode, [visibleObjectsNode, objects]() {
-            visibleObjectsNode->Input(objects);
-        }, Qt::QueuedConnection);
+    // Uncorrelated legacy image detections may update a preview, not tracking.
+    if (m_algorithmName == "External Script" && !m_frameInFlight) {
+        QList<QPolygonF> overlay;
+        for (auto& object : objects)
+            overlay.append(object.ToPolygon());
+        emit detectorOverlayReady(overlay);
     }
 }
 
-void ImagePipelineController::inputObjectFilter(Object obj)
+void ImagePipelineController::inputObjectFilter(Object filter)
 {
+    resetFrameJobs(tr("Object filter changed"));
     if (m_getObjectsNode)
-    {
-        QMetaObject::invokeMethod(m_getObjectsNode, [node = m_getObjectsNode, obj]() {
-            node->Input(obj);
+        QMetaObject::invokeMethod(m_getObjectsNode, [node = m_getObjectsNode, filter] {
+            node->Input(filter);
         }, Qt::QueuedConnection);
-    }
 }
 
-void ImagePipelineController::setPassThrough(TaskNode* taskNode, bool passThrough)
+void ImagePipelineController::inputCircleParameters(int edge, int center, int minRadius, int maxRadius)
 {
-    if (!taskNode)
-        return;
-    QMetaObject::invokeMethod(taskNode, [taskNode, passThrough]() {
-        taskNode->SetPassThrough(passThrough);
-    }, Qt::QueuedConnection);
+    resetFrameJobs(tr("Circle settings changed"));
+    if (m_findCirclesNode)
+        QMetaObject::invokeMethod(m_findCirclesNode, [node = m_findCirclesNode, edge, center, minRadius, maxRadius] {
+            node->Input(edge, center, minRadius, maxRadius);
+        }, Qt::QueuedConnection);
+}
+
+void ImagePipelineController::setPassThrough(TaskNode* node, bool passThrough)
+{
+    if (node)
+        QMetaObject::invokeMethod(node, [node, passThrough] { node->SetPassThrough(passThrough); },
+                                  Qt::QueuedConnection);
 }
 
 void ImagePipelineController::startNextFrame()
 {
-    if (m_frameInFlight || m_pendingFrames.isEmpty() || !m_getImageNode)
+    if (m_frameInFlight || m_pendingFrames.isEmpty())
         return;
-    m_activeFrame = m_pendingFrames.dequeue();
+    auto frame = m_pendingFrames.dequeue();
+    m_activeFrame = frame;
+    m_activeFrame.image.release();
     m_frameInFlight = true;
     m_frameTimeout.start();
-    const cv::Mat owned = m_activeFrame.image.clone();
-    QMetaObject::invokeMethod(m_getImageNode, [node = m_getImageNode, owned]() {
-        node->Input(owned);
+    updateFrameSize(frame.image);
+    if (!isActive(frame))
+        return;
+    // Lens correction runs off the UI thread and uses the snapshot belonging to this frame.
+    const auto calibration = m_intrinsicCalibration;
+    auto* input = m_getImageNode;
+    QMetaObject::invokeMethod(input, [input, calibration, frame = std::move(frame)]() mutable {
+        if (calibration.isValid) {
+            cv::Mat corrected;
+            QString error;
+            if (!CameraCalibration::undistort(calibration, frame.image, corrected, &error)) {
+                emit input->FrameStageFailed(frame, error);
+                return;
+            }
+            frame.image = std::move(corrected);
+        }
+        input->InputFrame(std::move(frame));
     }, Qt::QueuedConnection);
+}
+
+bool ImagePipelineController::isActive(const VisionFrame& frame) const
+{
+    return m_frameInFlight && m_activeFrame.sameJob(frame) &&
+           frame.inputEpoch == m_inputEpoch && frame.detectorRevision == m_revision;
+}
+
+void ImagePipelineController::rejectFrame(const VisionFrame& frame, const QString& reason)
+{
+    if (frame.isCalibrationSnapshot())
+        emit calibrationImageFailed(frame.requestId, reason);
+    else if (frame.feedsTracking())
+        emit frameRejected(frame.trackingId, frame.frameId, frame.requestId, reason);
+    else if (isActive(frame))
+        emit previewFailed(reason);
 }
 
 void ImagePipelineController::finishActiveFrame()
 {
+    auto frame = std::exchange(m_activeFrame, VisionFrame{});
     m_frameTimeout.stop();
-    m_activeFrame = VisionFrame();
     m_frameInFlight = false;
+    m_awaitingExternal = false;
+    emit frameFinished(frame);
     QTimer::singleShot(0, this, &ImagePipelineController::startNextFrame);
 }
 
-void ImagePipelineController::handleMappedDetections(QVector<ObjectInfo> objects,
-                                                     QString legacyListName)
+void ImagePipelineController::acceptProcessedImage(VisionFrame frame)
 {
-    Q_UNUSED(legacyListName)
-    if (!m_frameInFlight)
+    if (!isActive(frame))
         return;
-    if (m_algorithmName == QStringLiteral("External Script") &&
-        m_activeFrame.requestId != 0) {
-        emit frameRejected(m_activeFrame.trackingId, m_activeFrame.frameId,
-                           m_activeFrame.requestId,
-                           QStringLiteral("External detector response is missing DXV1 frame metadata"));
+    const QPixmap image = ImageTool::cvMatToQPixmap(frame.image);
+    if (image.isNull()) {
+        rejectFrame(frame, tr("Unsupported camera image format"));
         finishActiveFrame();
         return;
     }
-    if (m_algorithmName == QStringLiteral("External Script") && !m_mappingValid) {
-        emit frameRejected(m_activeFrame.trackingId, m_activeFrame.frameId,
-                           m_activeFrame.requestId, m_mappingInvalidReason);
-        finishActiveFrame();
+    if (frame.isCalibrationSnapshot()) {
+        // Calibration uses detector image geometry, but must not run the
+        // detector, send this frame to an external client, or update tracking.
+        emit calibrationImageReady(frame.requestId, image);
+        if (isActive(frame))
+            finishActiveFrame();
         return;
     }
-    if (!m_mappingValid) {
-        emit frameRejected(m_activeFrame.trackingId, m_activeFrame.frameId,
-                           m_activeFrame.requestId, m_mappingInvalidReason);
-        finishActiveFrame();
+    emit detectorOverlayReady({});
+    emit detectorImageReady(image);
+    // Display listeners may invalidate calibration when the processed size changes.
+    if (!isActive(frame))
         return;
+    if (m_algorithmName == "External Script") {
+        m_awaitingExternal = true;
+        emit externalFrameReady(frame);
+    } else {
+        enqueueFrame(m_colorFilterNode, std::move(frame));
     }
-
-    VisionDetections result;
-    result.frameId = m_activeFrame.frameId;
-    result.requestId = m_activeFrame.requestId;
-    result.trackingId = m_activeFrame.trackingId;
-    result.coordinateSpace = QStringLiteral("conveyor");
-    result.objects = objects;
-    emit detectionsReady(result);
-    finishActiveFrame();
 }
 
-void ImagePipelineController::forwardExternalImage(cv::Mat image)
+void ImagePipelineController::acceptLocalObjects(VisionFrame frame, QVector<Object> objects,
+                                                 QList<QPolygonF> overlay)
 {
-    if (!m_frameInFlight || image.empty())
+    if (!isActive(frame) || m_awaitingExternal || m_algorithmName == "External Script")
         return;
-    VisionFrame frame = m_activeFrame;
-    frame.image = image.clone();
-    emit externalFrameReady(frame);
+    emit detectorOverlayReady(overlay);
+    VisionDetections result;
+    result.frameId = frame.frameId;
+    result.requestId = frame.requestId;
+    result.trackingId = frame.trackingId;
+    result.coordinateSpace = QStringLiteral("image");
+    result.objects.reserve(objects.size());
+    for (const auto& object : objects)
+        result.objects.append(ObjectInfo(-1, typeId(object.Type),
+            QVector3D(object.X.Image, object.Y.Image, 0),
+            object.Width.Image, object.Length.Image, object.Angle.Image));
+    completeDetections(std::move(result));
 }
 
 void ImagePipelineController::inputExternalDetections(VisionDetections detections)
 {
-    if (!m_frameInFlight)
+    if (!m_awaitingExternal || !isActive(m_activeFrame))
         return;
     if (detections.frameId != m_activeFrame.frameId ||
-        detections.requestId != m_activeFrame.requestId ||
-        detections.trackingId != m_activeFrame.trackingId) {
-        emit externalResponseIgnored(
-            detections.frameId, detections.requestId, detections.trackingId,
-            QStringLiteral("External detector response does not match the active frame"));
+        detections.requestId != m_activeFrame.requestId || detections.trackingId != m_activeFrame.trackingId) {
+        emit externalResponseIgnored(detections.frameId, detections.requestId, detections.trackingId,
+                                     tr("External detector response does not match the active frame"));
         return;
     }
+    if (detections.coordinateSpace.trimmed().toLower() == "image") {
+        QList<QPolygonF> overlay;
+        for (const auto& object : detections.objects) {
+            cv::Point2f corners[4];
+            cv::RotatedRect(cv::Point2f(object.center.x(), object.center.y()),
+                            cv::Size2f(float(object.height), float(object.width)),
+                            float(object.angle)).points(corners);
+            QPolygonF outline;
+            for (auto corner : corners)
+                outline << QPointF(corner.x, corner.y);
+            overlay.append(outline);
+        }
+        emit detectorOverlayReady(overlay);
+    }
+    completeDetections(std::move(detections));
+}
 
-    const QString space = detections.coordinateSpace.trimmed().toLower();
-    if (space == QStringLiteral("image")) {
-        if (!m_mappingValid) {
-            emit frameRejected(m_activeFrame.trackingId, m_activeFrame.frameId,
-                               m_activeFrame.requestId, m_mappingInvalidReason);
+void ImagePipelineController::completeDetections(VisionDetections detections)
+{
+    if (m_activeFrame.feedsTracking()) {
+        const auto space = detections.coordinateSpace.trimmed().toLower();
+        if (space == "image") {
+            if (!m_mappingValid) {
+                rejectFrame(m_activeFrame, m_mappingInvalidReason);
+                finishActiveFrame();
+                return;
+            }
+            for (auto& object : detections.objects) {
+                if (!DetectorMapping::map(m_pickTransform, m_mappingNegativeY, object)) {
+                    rejectFrame(m_activeFrame, tr("Detection is outside the valid calibration plane"));
+                    finishActiveFrame();
+                    return;
+                }
+            }
+        } else if (space != "conveyor" && space != "world") {
+            rejectFrame(m_activeFrame, tr("Unsupported detector coordinate space"));
             finishActiveFrame();
             return;
         }
-        detections.objects = mapExternalImageObjects(detections.objects);
         detections.coordinateSpace = QStringLiteral("conveyor");
-    } else if (space != QStringLiteral("conveyor") && space != QStringLiteral("world")) {
-        emit frameRejected(m_activeFrame.trackingId, m_activeFrame.frameId,
-                           m_activeFrame.requestId,
-                           QStringLiteral("Unsupported detector coordinate space"));
-        finishActiveFrame();
-        return;
+        emit detectionsReady(std::move(detections));
     }
-
-    emit detectionsReady(detections);
     finishActiveFrame();
 }
 
 void ImagePipelineController::inputExternalFailure(int trackingId, quint64 frameId,
                                                    quint64 requestId, QString reason)
 {
-    if (!m_frameInFlight || trackingId != m_activeFrame.trackingId ||
+    if (!m_awaitingExternal || !isActive(m_activeFrame) || trackingId != m_activeFrame.trackingId ||
         frameId != m_activeFrame.frameId || requestId != m_activeFrame.requestId)
         return;
-    emit frameRejected(trackingId, frameId, requestId, reason);
+    rejectFrame(m_activeFrame, reason);
     finishActiveFrame();
 }
 
 void ImagePipelineController::inputExternalStatus(bool connected, QString peer)
 {
-    if (connected || !m_frameInFlight ||
-        m_algorithmName != QStringLiteral("External Script"))
-        return;
-    emit frameRejected(
-        m_activeFrame.trackingId, m_activeFrame.frameId, m_activeFrame.requestId,
-        QStringLiteral("External Vision detector disconnected: %1").arg(peer));
-    finishActiveFrame();
-}
-
-QVector<ObjectInfo> ImagePipelineController::mapExternalImageObjects(
-    const QVector<ObjectInfo>& objects) const
-{
-    QVector<ObjectInfo> mapped;
-    mapped.reserve(objects.size());
-    for (const ObjectInfo& info : objects) {
-        Object object;
-        object.Type = QString::number(info.type);
-        object.X.Image = info.center.x();
-        object.Y.Image = info.center.y();
-        object.Width.Image = info.width;
-        object.Length.Image = info.height;
-        object.Height.Image = info.center.z();
-        object.Angle.Image = info.angle;
-        object.Map(m_latestMappingMatrix);
-        mapped.append(ObjectInfo(-1, info.type,
-                                 QVector3D(object.X.Real, object.Y.Real, info.center.z()),
-                                 object.Width.Real, object.Length.Real,
-                                 object.Angle.Real, info.isPicked, QVector3D(),
-                                 QString(), 0, info.confidence, info.label,
-                                 info.externalId));
+    if (!connected && m_awaitingExternal && isActive(m_activeFrame)) {
+        rejectFrame(m_activeFrame, tr("External detector disconnected: %1").arg(peer));
+        finishActiveFrame();
     }
-    return mapped;
-}
-
-bool ImagePipelineController::isFiniteInvertibleMatrix(const QMatrix& matrix)
-{
-    const double values[] = { matrix.m11(), matrix.m12(), matrix.m21(),
-                              matrix.m22(), matrix.dx(), matrix.dy() };
-    for (double value : values) {
-        if (!qIsFinite(value))
-            return false;
-    }
-    return !qFuzzyIsNull(matrix.determinant());
 }

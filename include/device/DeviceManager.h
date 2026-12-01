@@ -2,6 +2,7 @@
 #define DEVICEMANAGER_H
 
 #include <QObject>
+#include <QHash>
 #include <device/robot.h>
 #include <device/slider.h>
 #include <device/conveyor.h>
@@ -39,25 +40,32 @@ public:
     QString ProjectName = "project0";
 signals:
     void GotEncoderPosition(int id, float position);
+    void EncoderUnavailable(int id);
     void DeviceNotAvailable(QString device, QString reason);
     void DeviceResponded(QString id, QString response);
     void GotDeviceInfo(QString jsonDeviceInfo);
     void Log(QString device, QString msg, int direction);
 
 public slots:
+    void EnsureRegistered(int deviceType, int id);
     void SetSelectedDevice(int deviceType, int id);
     void SetRobotModel(int id, QString model);
-    void SetEncoderLinkedConveyor(int encoderId, int conveyorId);
+    void SetEncoderLinkedConveyor(int encoderId, int conveyorId, int channel = 0);
     void AddRobot(QString address);
     void AddConveyor(QString address);
     void AddEncoder(QString address);
     void AddSlider(QString address);
     void AddDevice(QString address);
-    void SetDeviceState(QString deviceName, bool isOpen, QString address);
+    void SetDeviceState(QString deviceName, bool isOpen, QString address, int baudrate = 0);
     void RequestDeviceInfo(int deviceType);
     void SendGcode(int deviceType, QString gcode);
     void SendGcode(QString deviceName, QString gcode);
     void GetCommand(QString cmd);
+
+private:
+    QHash<int, int> m_encoderChannels;
+    void wireTransport(Device* device);
+    void reportUnavailable(const QString& device, const QString& reason);
 };
 
 #endif // DEVICEMANAGER_H

@@ -191,17 +191,17 @@ public:
         return poly;
     }
 
-    MappingFloat X;
-    MappingFloat Y;
-    MappingFloat Height;
-    MappingFloat Width;
-    MappingFloat Length;
-    MappingFloat Angle;
+    MappingFloat X{};
+    MappingFloat Y{};
+    MappingFloat Height{};
+    MappingFloat Width{};
+    MappingFloat Length{};
+    MappingFloat Angle{};
     QString Type = "Type 1";
 
-    MappingRange RangeHeight;
-    MappingRange RangeWidth;
-    MappingRange RangeLength;
+    MappingRange RangeHeight{};
+    MappingRange RangeWidth{};
+    MappingRange RangeLength{};
 
     QPointF Offset;
 

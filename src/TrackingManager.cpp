@@ -93,6 +93,7 @@ void Tracking::OnReceivceEncoderPosition(float value)
         if (IsReverse)
             value = -value;
         isVirtualEncoder = EncoderType == QStringLiteral("Virtual Encoder");
+        encoderUnavailable = false;
         lastEncoderTimer.restart();
         lastEncoderAtMonotonicMs = monotonicClock.elapsed();
         encoderSamples++;
@@ -146,7 +147,32 @@ void Tracking::OnReceivceEncoderPosition(float value)
 // Wrapper with correct spelling; delegates to existing implementation
 void Tracking::OnReceiveEncoderPosition(float value)
 {
+    {
+        QMutexLocker locker(&dataMutex);
+        if (EncoderType == QStringLiteral("Virtual Encoder"))
+            return;
+    }
     OnReceivceEncoderPosition(value);
+}
+
+void Tracking::OnEncoderUnavailable()
+{
+    QQueue<PendingEncoderRead> cancelled;
+    {
+        QMutexLocker locker(&dataMutex);
+        if (EncoderType == QStringLiteral("Virtual Encoder"))
+            return;
+        lastEncoderTimer.invalidate();
+        lastEncoderAtMonotonicMs = -1;
+        encoderUnavailable = true;
+        lastRealtimeFault = QStringLiteral("ENCODER_UNAVAILABLE");
+        pendingEncoderReads.swap(cancelled);
+    }
+    for (const auto& read : cancelled) {
+        if (read.callerRequestId)
+            emit CorrelatedUpdateTrackingDone(ID, read.callerRequestId,
+                                             QStringLiteral("TrackingFault:ENCODER_UNAVAILABLE"));
+    }
 }
 
 void Tracking::ChangeObjectInfo(QString cmd)
@@ -291,6 +317,25 @@ void Tracking::SetVectorName(QString vectorName)
         return;
     QMutexLocker locker(&dataMutex);
     VectorName = vectorName;
+}
+
+void Tracking::SetSceneDirection(QVector3D direction)
+{
+    QVector<PendingFrame> invalidated;
+    {
+        QMutexLocker locker(&dataMutex);
+        direction = direction.normalized();
+        if ((sceneDirection-direction).lengthSquared() < 1e-12f)
+            return;
+        sceneDirection = direction;
+        // A capture straddling the edit cannot be compensated with a single
+        // direction. Preserve positions and encoder FIFO, discard only frames.
+        for (const auto& frame : pendingFrames)
+            invalidated.append(frame);
+        pendingFrames.clear();
+        framesRejected += invalidated.size();
+    }
+    emitRejectedFrames(invalidated, QStringLiteral("Cell 3D conveyor direction changed"));
 }
 
 void Tracking::SetEncoderSourceType(QString encoderType)
@@ -1124,6 +1169,22 @@ void Tracking::updatePositions(double displacement) {
 //    }
 }
 
+void Tracking::CancelPeriodicVisionFrames()
+{
+    QVector<PendingFrame> canceled;
+    {
+        QMutexLocker locker(&dataMutex);
+        for (int i = pendingFrames.size() - 1; i >= 0; --i) {
+            if (pendingFrames.at(i).requestId == 0)
+                canceled.append(pendingFrames.takeAt(i));
+        }
+        framesRejected += canceled.size();
+    }
+    // Keep outstanding encoder reads in order: their replies must not be
+    // mistaken for the next frame or for a correlated G-Script request.
+    emitRejectedFrames(canceled, QStringLiteral("Periodic detector tracking stopped"));
+}
+
 void Tracking::ClearTrackedObjects()
 {
 //    for (int i = 0; i < TrackedObjects.count(); i++)
@@ -1190,9 +1251,11 @@ void Tracking::AddObjectDirectly(const ObjectInfo& obj)
     // Add directly to TrackedObjects
     TrackedObjects.append(newObj);
     lastDetectionTimer.restart();
-    lastEncoderTimer.restart();
     lastDetectionAtMonotonicMs = monotonicClock.elapsed();
-    lastEncoderAtMonotonicMs = monotonicClock.elapsed();
+    if (!encoderUnavailable && lastEncoderAtMonotonicMs < 0) {
+        lastEncoderTimer.restart();
+        lastEncoderAtMonotonicMs = monotonicClock.elapsed();
+    }
     
     qDebug() << "Object added directly with UID" << newObj.uid << "at position (" 
              << newObj.center.x() << "," << newObj.center.y() << "," << newObj.center.z() << ")";
@@ -1346,10 +1409,7 @@ QVariantMap Tracking::ClaimObject(const QString& owner, float minX, float maxX,
         return notFound;
     }
 
-    QVector3D direction = VelocityVector;
-    if (direction.lengthSquared() < 1e-9f)
-        direction = QVector3D(1.0f, 0.0f, 0.0f);
-    direction.normalize();
+    const QVector3D direction = directionLocked();
 
     ObjectInfo* selected = nullptr;
     float bestProgress = -std::numeric_limits<float>::infinity();
@@ -1419,13 +1479,16 @@ bool Tracking::CompleteObject(int uid, const QString& owner)
     return false;
 }
 
+QVector3D Tracking::directionLocked() const
+{
+    if (!sceneDirection.isNull())
+        return sceneDirection;
+    return VelocityVector.isNull() ? QVector3D(1,0,0) : VelocityVector.normalized();
+}
+
 QVector3D Tracking::calculateMoved(float distance)
 {
-    // Normalize the VelocityVector to get the direction
-    QVector3D direction = VelocityVector.length() > 0 ? VelocityVector.normalized() : QVector3D(1, 0, 0);
-
-    // Calculate the effective 3D displacement vector (distance already encodes magnitude)
-    return direction * distance;
+    return directionLocked()*distance; // Tracking worker; callers for claims hold dataMutex.
 }
 
 
@@ -1545,7 +1608,7 @@ void TrackingManager::RejectVisionFrame(int trackingId, quint64 frameId,
 
 void TrackingManager::OnCaptureFailed(int trackingId, quint64 requestId, QString reason)
 {
-    if (requestId == 0)
+    if (requestId == 0 || trackingId < 0)
         return;
     emit GotResponse(QString("vision%1").arg(trackingId),
                      QString("VisionError:%1:%2").arg(requestId).arg(reason));
@@ -1941,13 +2004,26 @@ void TrackingManager::OnCorrelatedUpdateTrackingDone(int trackingID, quint64 req
 void TrackingManager::SetEncoderPosition(int id, float value)
 {
     const float calibratedValue = calibratedEncoderPosition(id, value);
-    for(int i = 0; i < Trackings.count(); i++)
-    {
-        if (Trackings.at(i)->GetEncoderName().mid(7).toInt() == id)
-        {
-            // Ensure thread-safe cross-thread call to the tracking instance
-            QMetaObject::invokeMethod(Trackings.at(i), "OnReceiveEncoderPosition", Qt::QueuedConnection,
-                                      Q_ARG(float, calibratedValue));
+    const auto source = QStringLiteral("encoder%1").arg(id);
+    for (auto* tracking : Trackings) {
+        if (tracking->GetEncoderName() == source) {
+            QMetaObject::invokeMethod(tracking, [tracking, source, calibratedValue] {
+                if (tracking->GetEncoderName() == source)
+                    tracking->OnReceiveEncoderPosition(calibratedValue);
+            }, Qt::QueuedConnection);
+        }
+    }
+}
+
+void TrackingManager::SetEncoderUnavailable(int id)
+{
+    const auto name = QStringLiteral("encoder%1").arg(id);
+    for (auto* tracking : Trackings) {
+        if (tracking->GetEncoderName() == name) {
+            QMetaObject::invokeMethod(tracking, [tracking, name] {
+                if (tracking->GetEncoderName() == name)
+                    tracking->OnEncoderUnavailable();
+            }, Qt::QueuedConnection);
         }
     }
 }

@@ -134,6 +134,7 @@ void Form::TryToConnectCamera()
 void Form::GetResultOfCameraConnecting(bool result)
 {
     cameraConnected = result;
+    emit cameraConnectionChanged(result, pendingCameraName);
     if (result == true)
     {
         ui->lbCameraName->setEnabled(true);
@@ -162,6 +163,9 @@ void Form::GetImageToDisplay(QPixmap pixmap)
 
 void Form::GetCameraList(QStringList list)
 {
+    emit cameraListChanged(list);
+    if (cameraConnected)
+        return;
     ui->cbCameraList->clear();
     ui->cbCameraList->addItems(list);
     const bool hasCamera = !list.isEmpty();
@@ -180,6 +184,17 @@ void Form::GetCameraList(QStringList list)
                 : BackendStatus());
         setStatusRole(ui->lbBackendStatus, "warning");
     }
+}
+
+bool Form::SelectCameraByName(const QString& name)
+{
+    if (cameraConnected)
+        return false;
+    const int index=ui->cbCameraList->findText(name);
+    if (index < 0)
+        return false;
+    ui->cbCameraList->setCurrentIndex(index);
+    return true;
 }
 
 void Form::on_pbRefresh_clicked()
@@ -201,13 +216,12 @@ void Form::on_pbConnectCamera_clicked()
             return;
         }
 
+        pendingCameraName = ui->cbCameraList->currentText();
         emit RequestConnectCamera(ui->cbCameraList->currentIndex());
     }
     else
     {
-        ui->pbConnectCamera->setText("Connect");
-
-        emit RequestDisconnectCamera();
+        StopCapture();
     }
 
 }
@@ -266,6 +280,7 @@ void Form::StopCapture()
 {
     CameraDisplayUpdatingTimer->stop();
     cameraConnected = false;
+    emit cameraConnectionChanged(false, pendingCameraName);
     emit RequestDisconnectCamera();
     ui->pbShotVideo->setChecked(false);
     ui->pbShotVideo->setText("Continious Shot");

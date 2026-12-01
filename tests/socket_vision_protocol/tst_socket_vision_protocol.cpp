@@ -46,11 +46,121 @@ private slots:
     void splitPrefixAndPayloadAreReassembled();
     void coalescedFramesRemainSeparate();
     void framedMessageRequiresCorrelationMetadata();
+    void previewReplyMustUseUncorrelatedRequestId();
     void outgoingFrameUsesCorrelatedDxv1();
     void frameSendFailsWithoutDetector();
     void secondDetectorIsRejected();
     void legacyRemoteExecutionIsDisabledByDefault();
+    void webControlRejectsUnpairedAndCrossOriginRequests();
+    void webControlPairsOnceAndRevokesSession();
+    void webControlReassemblesBodyAndReturnsServiceResult();
 };
+
+namespace {
+QByteArray webRequest(const SocketConnectionManager& manager, const QByteArray& path, const QByteArray& body,
+                      const QByteArray& cookie = {}, const QByteArray& origin = {})
+{
+    return "POST /api/v1/" + path + " HTTP/1.1\r\nHost: 127.0.0.1:" +
+           QByteArray::number(manager.controlUrl().port()) + "\r\nContent-Type: application/json" +
+           (cookie.isEmpty() ? QByteArray() : "\r\nCookie: " + cookie) +
+           (origin.isEmpty() ? QByteArray() : "\r\nOrigin: " + origin) +
+           "\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body;
+}
+
+QByteArray webExchange(SocketConnectionManager& manager, const QByteArray& request)
+{
+    QTcpSocket peer;
+    peer.connectToHost(QHostAddress::LocalHost, manager.controlUrl().port());
+    if (!peer.waitForConnected(1000)) return {};
+    peer.write(request);
+    QElapsedTimer clock;
+    clock.start();
+    while (peer.state() != QAbstractSocket::UnconnectedState && clock.elapsed() < 1500)
+        QTest::qWait(5);
+    return peer.readAll();
+}
+
+QByteArray pairingBody(SocketConnectionManager& manager)
+{
+    const auto fragment = manager.issueControlPairingLink().fragment();
+    return QJsonDocument(QJsonObject{{"code", fragment.mid(5)}}).toJson(QJsonDocument::Compact);
+}
+
+QByteArray sessionCookie(const QByteArray& response)
+{
+    for (auto field : response.split('\n')) {
+        if (field.startsWith("Set-Cookie: ")) return field.mid(12).split(';').value(0);
+    }
+    return {};
+}
+}
+
+void SocketVisionProtocolTest::webControlRejectsUnpairedAndCrossOriginRequests()
+{
+    SocketConnectionManager manager("127.0.0.1", 0, nullptr, 0);
+    QVERIFY(manager.WebServer->isListening());
+    QSignalSpy service(&manager, &SocketConnectionManager::controlRequest);
+    const auto response = webExchange(manager, webRequest(manager, "control", R"({"op":"status"})"));
+    QVERIFY(response.startsWith("HTTP/1.1 401"));
+    const auto body = pairingBody(manager);
+    const auto crossOrigin = webExchange(manager, webRequest(manager, "pair", body, {}, "http://other.invalid"));
+    QVERIFY(crossOrigin.startsWith("HTTP/1.1 403"));
+    QVERIFY(!crossOrigin.contains("Access-Control-Allow-Origin"));
+    QVERIFY(!crossOrigin.contains("Set-Cookie:"));
+    QCOMPARE(service.count(), 0);
+}
+
+void SocketVisionProtocolTest::webControlPairsOnceAndRevokesSession()
+{
+    SocketConnectionManager manager("127.0.0.1", 0, nullptr, 0);
+    QSignalSpy revoked(&manager, &SocketConnectionManager::controlSessionEnded);
+    QSignalSpy requests(&manager, &SocketConnectionManager::controlRequest);
+    QSignalSpy paired(&manager, &SocketConnectionManager::controlPairingRedeemed);
+    const auto oldCode = pairingBody(manager);
+    const auto code = pairingBody(manager);
+    QVERIFY(webExchange(manager, webRequest(manager, "pair", oldCode)).startsWith("HTTP/1.1 401"));
+    const auto response = webExchange(manager, webRequest(manager, "pair", code));
+    QVERIFY(response.startsWith("HTTP/1.1 200"));
+    QVERIFY(response.contains("HttpOnly; SameSite=Strict; Max-Age=1800"));
+    const auto cookie = sessionCookie(response);
+    QVERIFY(cookie.startsWith("DeltaWeb_"));
+    QCOMPARE(paired.count(), 1);
+    QCOMPARE(requests.count(), 0); // Pairing never dispatches device control.
+    QVERIFY(webExchange(manager, webRequest(manager, "pair", code)).startsWith("HTTP/1.1 401"));
+    QVERIFY(webExchange(manager, webRequest(manager, "session/end", "{}", cookie)).contains("Max-Age=0"));
+    QCOMPARE(revoked.count(), 1);
+    QVERIFY(webExchange(manager, webRequest(manager, "control", R"({"op":"status"})", cookie))
+                .startsWith("HTTP/1.1 401"));
+}
+
+void SocketVisionProtocolTest::webControlReassemblesBodyAndReturnsServiceResult()
+{
+    SocketConnectionManager manager("127.0.0.1", 0, nullptr, 0);
+    QVERIFY(manager.WebServer->isListening());
+    const auto cookie = sessionCookie(webExchange(manager, webRequest(manager, "pair", pairingBody(manager))));
+    QVERIFY(!cookie.isEmpty());
+    QSignalSpy service(&manager, &SocketConnectionManager::controlRequest);
+    connect(&manager, &SocketConnectionManager::controlRequest, &manager,
+            [&manager](quint64 ticket, const QJsonObject& request, qint64, const QString&) {
+        manager.completeControlRequest(ticket, {{"version", 1}, {"id", request.value("id")},
+                                                {"ok", true}, {"result", QJsonObject{{"cell", "Ready"}}}});
+    });
+    QTcpSocket peer;
+    peer.connectToHost(QHostAddress::LocalHost, manager.controlUrl().port());
+    QVERIFY(peer.waitForConnected(1000));
+    const auto wire = webRequest(manager, "control", R"({"op":"status","id":"read-1"})", cookie);
+    peer.write(wire.left(wire.size() - 5));
+    QTest::qWait(25);
+    QCOMPARE(service.count(), 0);
+    peer.write(wire.right(5));
+    QTRY_COMPARE(service.count(), 1);
+    QTRY_VERIFY(peer.bytesAvailable() > 0);
+    const auto response = peer.readAll();
+    QVERIFY(response.startsWith("HTTP/1.1 200"));
+    const auto json = QJsonDocument::fromJson(response.mid(response.indexOf("\r\n\r\n") + 4)).object();
+    QCOMPARE(json.value("id").toString(), QString("read-1"));
+    QCOMPARE(json.value("result").toObject().value("cell").toString(), QString("Ready"));
+}
 
 void SocketVisionProtocolTest::splitPrefixAndPayloadAreReassembled()
 {
@@ -120,6 +230,30 @@ void SocketVisionProtocolTest::framedMessageRequiresCorrelationMetadata()
     QTest::qWait(100);
     QCOMPARE(exactSpy.count(), 0);
     QCOMPARE(legacySpy.count(), 0);
+}
+
+void SocketVisionProtocolTest::previewReplyMustUseUncorrelatedRequestId()
+{
+    SocketConnectionManager manager("127.0.0.1", 0);
+    QSignalSpy received(&manager, &SocketConnectionManager::externalDetectionsReceived);
+    QSignalSpy legacy(&manager, &SocketConnectionManager::blobUpdated);
+    QTcpSocket client;
+    client.connectToHost(QHostAddress::LocalHost, manager.Server->serverPort());
+    QVERIFY(client.waitForConnected(2000));
+    QTRY_VERIFY(client.bytesAvailable() > 0);
+    client.readAll();
+
+    client.write(framed(detections(61, 0, -1)));
+    QVERIFY(client.waitForBytesWritten(1000));
+    QTRY_COMPARE(received.size(), 1);
+    const auto preview = qvariant_cast<VisionDetections>(received.first().at(0));
+    QCOMPARE(preview.trackingId, -1);
+    QCOMPARE(preview.requestId, quint64(0));
+    client.write(framed(detections(62, 100, -1)));
+    QVERIFY(client.waitForBytesWritten(1000));
+    QTest::qWait(100);
+    QCOMPARE(received.size(), 1);
+    QCOMPARE(legacy.size(), 0);
 }
 
 void SocketVisionProtocolTest::outgoingFrameUsesCorrelatedDxv1()

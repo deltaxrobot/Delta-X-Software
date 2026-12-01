@@ -2,6 +2,7 @@ TEMPLATE = subdirs
 CONFIG += ordered
 
 SUBDIRS += \
+    cell_scene \
     mouse_jog \
     phone_camera \
     drawing \
@@ -24,6 +25,7 @@ SUBDIRS += \
     industrial_camera_optional_runtime
 
 control_plane.file = $$PWD/control_plane/control_plane.pro
+cell_scene.file = $$PWD/cell_scene/cell_scene.pro
 mouse_jog.file = $$PWD/mouse_jog/mouse_jog.pro
 phone_camera.file = $$PWD/phone_camera/phone_camera.pro
 drawing.file = $$PWD/drawing/drawing.pro

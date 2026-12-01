@@ -14,6 +14,7 @@
 #include <QMap>
 #include <qmath.h>
 #include "Object.h"
+#include "ColorMask.h"
 #include <QMutexLocker>
 #include <QMutex>
 #include <QElapsedTimer>
@@ -23,6 +24,7 @@
 #include <QDateTime>
 #include <VariableManager.h>
 #include "QtMatrixCompat.h"
+#include "VisionTypes.h"
 
 #define RED_COLOR       cv::Scalar(0, 0, 255)
 #define GREEN_COLOR     cv::Scalar(0, 255, 0)
@@ -87,8 +89,11 @@ public:
 
 public slots:
     void SetPassThrough(bool passThrough);
+    void SetColorFilter(QList<int> values, bool inverted, int blur, ColorMask::ObjectSize sampleSize = {});
+    void SetSampledObjectSize(ColorMask::ObjectSize size);
     void Input(cv::Size size);
     void Input(cv::Mat mat);
+    void InputFrame(VisionFrame frame);
     void Input2(cv::Mat mat);
     void Input(QVector<Object> objects);
     void Input(QList<int> paras);
@@ -114,6 +119,9 @@ public slots:
     bool ClearVariable(QString name);
 
 signals:
+    void FrameImage(VisionFrame frame);
+    void FrameObjects(VisionFrame frame, QVector<Object> objects, QList<QPolygonF> overlay);
+    void FrameStageFailed(VisionFrame frame, QString reason);
     void HadOutput(cv::Mat mat);
     void HadOutput(cv::Point2f outputPoints[]);
     void HadOutput(QPolygonF poly);
@@ -151,9 +159,9 @@ private:
     QVector<QSharedPointer<Object>> sharedObjects;
     QList<QPolygonF> outputPolys;
     QList<int> intParas;
-    int intPara;
-    float floatPara;
-    bool boolPara;
+    int intPara = 0;
+    float floatPara = 0;
+    bool boolPara = false;
     
     // Circle detection parameters
     int edgeThreshold = 100;
@@ -165,6 +173,7 @@ private:
     QMatrix outputMatrix;
 
     Object inputObject;
+    ColorMask::ObjectSize m_sampledObjectSize;
 
     QMap<QString, Range> ranges;
 

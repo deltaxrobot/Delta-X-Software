@@ -27,7 +27,10 @@ public:
     explicit CameraSelectionDialog(QWidget* parent = nullptr, bool autoScan = true);
     ~CameraSelectionDialog();
 
-    static int getCameraID(QWidget* parent, bool* ok = nullptr);
+    static int getCameraID(QWidget* parent, bool* ok = nullptr,
+                           QString* deviceIdentity = nullptr, QString* name = nullptr,
+                           int* backend = nullptr, const QString& savedIdentity = {},
+                           bool registering = false);
     
     void loadAvailableCameras();
     int getSelectedCameraID() const;
@@ -52,7 +55,7 @@ private:
     void addCameraItem(int cameraId, const QString& name, const QString& transport,
                        const QString& backend, const QString& mode,
                        const QString& deviceId, bool isDefault, bool available = true,
-                       int insertAt = -1);
+                       int backendApi = 0);
     
     // UI Components
     QVBoxLayout* m_mainLayout;
@@ -65,6 +68,8 @@ private:
     
     // State
     int m_selectedCameraID;
+    QString m_savedIdentity;
+    bool m_registering = false;
     QList<CameraInfoType> m_availableCameras;
 };
 

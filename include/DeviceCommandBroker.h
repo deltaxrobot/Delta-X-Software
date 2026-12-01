@@ -44,6 +44,7 @@ public slots:
     void CancelOwner(const QString& owner, const QString& reason = QString());
     void SetCellState(const QString& state);
     void RegisterDevice(const QString& deviceId);
+    void SetDeviceRoute(const QString& deviceId, const QString& transportId, int channel = 0);
     void RequestControlledStop(const QString& reason);
 
 signals:
@@ -64,9 +65,11 @@ private:
         quint64 requestId = 0;
         QString owner;
         QString deviceId;
+        QString transportId;
         QString command;
         Origin origin = Origin::Manual;
         bool waitForResponse = true;
+        bool homeAcknowledged = false;
         qint64 deadlineMs = 0;
     };
 
@@ -88,6 +91,8 @@ private:
     QSet<QString> m_protocolFaults;
     QSet<QString> m_knownDevices;
     QHash<QString, QString> m_manualControllers;
+    QHash<QString, QString> m_deviceRoutes;
+    QHash<QString, int> m_encoderChannels;
     QTimer m_timeoutTimer;
     QString m_cellState = QStringLiteral("Ready");
     quint64 m_nextRequestId = 1;

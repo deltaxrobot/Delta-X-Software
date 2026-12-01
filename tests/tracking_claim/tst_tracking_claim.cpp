@@ -8,6 +8,7 @@ class TrackingClaimTest : public QObject
     Q_OBJECT
 
 private slots:
+    void sceneDirectionChangesOnlyFutureMotion();
     void claimsDownstreamObjectMatchingType();
     void concurrentWorkersCannotClaimSameObject();
     void detectionRefreshPreservesClaimAndPickedState();
@@ -18,6 +19,7 @@ private slots:
     void correlatedAreaQueryReturnsSnapshotWithoutPublishingTarget();
     void staleTrackingDoesNotIssueNewClaim();
     void staleEncoderDoesNotIssueNewClaim();
+    void encoderDisconnectRejectsPendingReadAndKeepsTrackingUnready();
     void newTracksRequireConfirmation();
     void globalAssignmentIsIndependentOfDetectionOrder();
     void labelJitterPreservesUidAndUsesTypeHysteresis();
@@ -33,6 +35,47 @@ private slots:
     void syntheticEncoderStressKeepsPublicationBounded();
     void virtualEncoderFollowsTrackingThread();
 };
+
+void TrackingClaimTest::sceneDirectionChangesOnlyFutureMotion()
+{
+    Tracking tracking;
+    tracking.VelocityVector = QVector3D(1,0,0);
+    tracking.OnReceiveEncoderPosition(100);
+    tracking.AddObjectDirectly(ObjectInfo(-1,0,QVector3D(20,10,0),10,10,35));
+    tracking.SaveCapturePosition(21,8);
+    QSignalSpy rejected(&tracking,&Tracking::DetectionFrameRejected);
+    tracking.SetSceneDirection({0,1,0});
+    QCOMPARE(rejected.size(),1);
+    const auto original=tracking.getTrackedObjectsCopy().first();
+    QCOMPARE(original.center,QVector3D(20,10,0));
+    tracking.OnReceiveEncoderPosition(110);
+    const auto moved=tracking.getTrackedObjectsCopy().first();
+    QCOMPARE(moved.center,QVector3D(20,20,0));
+    QCOMPARE(moved.uid,original.uid);
+    QCOMPARE(moved.angle,original.angle);
+    tracking.SetSceneDirection({});
+    tracking.OnReceiveEncoderPosition(120);
+    QCOMPARE(tracking.getTrackedObjectsCopy().first().center,QVector3D(30,20,0));
+}
+
+void TrackingClaimTest::encoderDisconnectRejectsPendingReadAndKeepsTrackingUnready()
+{
+    Tracking tracking;
+    tracking.AddObjectDirectly(ObjectInfo(-1, 0, QVector3D(20, 5, 0), 10, 20, 0));
+    tracking.OnReceiveEncoderPosition(20);
+    QCOMPARE(tracking.HealthStatus(), QString("READY"));
+    QSignalSpy completion(&tracking, &Tracking::CorrelatedUpdateTrackingDone);
+    tracking.ReadEncoderCorrelated(42);
+    tracking.OnEncoderUnavailable();
+    QCOMPARE(completion.size(), 1);
+    QCOMPARE(completion.first().at(1).toULongLong(), quint64(42));
+    QCOMPARE(completion.first().at(2).toString(), QString("TrackingFault:ENCODER_UNAVAILABLE"));
+    tracking.AddObjectDirectly(ObjectInfo(-1, 0, QVector3D(30, 5, 0), 10, 20, 0));
+    QCOMPARE(tracking.HealthStatus(), QString("ENCODER_NOT_READY"));
+    QVERIFY(!tracking.ClaimObject("robot0", 0, 100, 0, 10, -1, 5000).value("Found").toBool());
+    tracking.OnReceiveEncoderPosition(21);
+    QCOMPARE(tracking.HealthStatus(), QString("READY"));
+}
 
 void TrackingClaimTest::claimsDownstreamObjectMatchingType()
 {

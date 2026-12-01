@@ -9,10 +9,12 @@ INCLUDEPATH += $$PWD/../../include
 SOURCES += \
     $$PWD/tst_control_plane.cpp \
     $$PWD/../../src/DeviceCommandBroker.cpp \
+    $$PWD/../../src/RemoteControlApi.cpp \
     $$PWD/../../src/CellSupervisor.cpp
 
 HEADERS += \
     $$PWD/../../include/DeviceCommandBroker.h \
+    $$PWD/../../include/RemoteControlApi.h \
     $$PWD/../../include/CellSupervisor.h
 
 win32:msvc* {

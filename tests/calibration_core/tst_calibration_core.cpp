@@ -12,6 +12,7 @@ class CalibrationCoreTest : public QObject
 
 private slots:
     void similarityHandlesAllRotationQuadrants();
+    void imageSimilarityMapsIndependentPointWithEitherHandedness();
     void homographyUsesQtCoefficientConvention();
     void homographyRejectsCollinearPoints();
     void cloudMappingIsExactAndDeterministic();
@@ -40,6 +41,22 @@ void CalibrationCoreTest::similarityHandlesAllRotationQuadrants()
         QVERIFY(QLineF(actual, expected).length() < 1.0e-8);
         QVERIFY(result.rmsError < 1.0e-8);
     }
+}
+
+void CalibrationCoreTest::imageSimilarityMapsIndependentPointWithEitherHandedness()
+{
+    const QPointF a(20, 40), b(175, 93), unseen(74, 125);
+    for (const bool flip : {false, true}) {
+        const auto known = [flip](QPointF p) {
+            const auto y = flip ? -p.y() : p.y();
+            return QPointF(.32*p.x() - .18*y - 30., .18*p.x() + .32*y + 70.);
+        };
+        const auto solved = CalibrationMath::calculateImageSimilarity(a, b, known(a), known(b), flip);
+        QVERIFY(solved.isValid);
+        QVERIFY(QLineF(solved.transform.map(unseen), known(unseen)).length() < 1e-8);
+        QVERIFY((solved.transform.determinant() < 0) == flip);
+    }
+    QVERIFY(!CalibrationMath::calculateImageSimilarity(a, a, {0, 0}, {100, 10}, true).isValid);
 }
 
 void CalibrationCoreTest::homographyUsesQtCoefficientConvention()

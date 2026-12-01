@@ -131,6 +131,7 @@ public slots:
     void OnReceivceEncoderPosition(float value);
     // Alias with correct spelling for clarity; keeps backward compatibility
     void OnReceiveEncoderPosition(float value);
+    void OnEncoderUnavailable();
     void ChangeObjectInfo(QString cmd);
     void GetVirtualEncoderPosition();
     void ReadEncoder();
@@ -141,6 +142,7 @@ public slots:
     void SetListName(QString listName);
     void SetEncoderName(QString encoderName);
     void SetVectorName(QString vectorName);
+    void SetSceneDirection(QVector3D direction);
     void SetEncoderSourceType(QString encoderType);
     void StartVirtualEncoder(int interval = 100);
     void StopVirtualEncoder();
@@ -163,6 +165,7 @@ public slots:
 
     void updatePositions(double displacement);
     void ClearTrackedObjects();
+    void CancelPeriodicVisionFrames();
     void RemoveTrackedObjects(int id);
     void SetObjectPickedByUID(int uid);
     void AddObjectDirectly(const ObjectInfo& obj);
@@ -184,6 +187,8 @@ public slots:
     QString HealthStatus() const;
     quint64 LastCommittedFrameId() const;
 private:
+    QVector3D sceneDirection; // Zero selects the configured legacy velocity vector.
+    QVector3D directionLocked() const;
     QVector3D calculateMoved(float distance);
     double similarity(ObjectInfo& obj1, ObjectInfo& obj2, double displacement);
     double calculateIoU(const ObjectInfo& obj1, const ObjectInfo& obj2) const;
@@ -244,6 +249,7 @@ private:
     qint64 lastPublishDurationUs = 0;
     qint64 maxPublishDurationUs = 0;
     QString lastRealtimeFault;
+    bool encoderUnavailable = false;
 
     bool requestEncoderRead(EncoderReadPurpose purpose, quint64 frameId = 0,
                             bool notifyClient = false, quint64 callerRequestId = 0);
@@ -290,6 +296,7 @@ public slots:
     void SetObjectPickedByUID(QString listName, int uid);
     void AddObjectToTracking(QString listName, const ObjectInfo& obj);
     void SetEncoderPosition(int id, float value);
+    void SetEncoderUnavailable(int id);
     void ReloadEncoderCalibration(int id);
     void ClaimObject(int trackingID, QString resultName, QString owner,
                      float minX, float maxX, float minY, float maxY,

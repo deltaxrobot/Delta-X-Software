@@ -1,4 +1,5 @@
 #include "robot.h"
+#include "DeviceReplies.h"
 #include <QRegularExpression>
 
 Robot::Robot(QString COM, int baudrate, bool is_open, QObject *parent) : Device(COM, baudrate, "IsDelta", "YesDelta", is_open, parent)
@@ -94,18 +95,22 @@ void Robot::ProcessResponse(QString id, QString response) {
     jsonObject["response"] = response;
 //    emit Log(idName, response, 0);
 
-    ProcessNextMove();
+    const bool acknowledged = response.trimmed().compare("Ok", Qt::CaseInsensitive) == 0;
+    const auto command = now_gcode.simplified().section(' ', 0, 0).toUpper();
 
-    if (now_gcode.count("G28") > 0 || now_gcode.count("M85"))
+    if (command == "G28" || command == "M85")
     {
-        SendGcode("Position");
+        if (acknowledged)
+            SendGcode("Position");
         return;
     }
+    if (acknowledged)
+        ProcessNextMove();
 
 //    qDebug() << response;
 
     if (now_gcode.count("Position") > 0) {
-        if (response.count(",") > 1) {
+        if (DeviceReplies::position(response)) {
             QStringList paras = response.split(",");
             if (last_gcode.count("G28") > 0)
             {

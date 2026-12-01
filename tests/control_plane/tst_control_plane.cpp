@@ -2,6 +2,7 @@
 
 #include "CellSupervisor.h"
 #include "DeviceCommandBroker.h"
+#include "RemoteControlApi.h"
 
 class ControlPlaneTest : public QObject
 {
@@ -23,7 +24,206 @@ private slots:
     void cancellingOnlyQueuedWorkPreservesOtherOwner();
     void timeoutCannotBeReenteredBeforeQuarantine();
     void reconnectRecoversStreamWithoutAcceptingLateAcks();
+    void telemetryDoesNotCompleteRobotCommands();
+    void linkedEncoderSharesPhysicalQueue();
+    void remoteHoldIsLeasedAndStepUsesSavedPreset();
+    void remoteHoldExpiresAndOldPulsesCannotRestart();
+    void remoteHoldBelongsToThePairedSession();
+    void remoteCommandIsAcknowledgedAndNotDuplicated();
 };
+
+namespace {
+RemoteControlApi::Ports remoteTestPorts(float& step, float& shown)
+{
+    return {
+        [&] { return QJsonArray{QJsonObject{{"id", "robot0"}, {"connected", true}, {"step", step}},
+                                QJsonObject{{"id", "conveyor0"}, {"connected", true}}}; },
+        [&](const QString&) { return step; },
+        [&](const QString&, float value) { step = value; },
+        [&](const QString&, float value) { shown = value; },
+        [](const QString&) { return true; }
+    };
+}
+}
+
+void ControlPlaneTest::remoteHoldIsLeasedAndStepUsesSavedPreset()
+{
+    DeviceCommandBroker broker;
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    float step = 10, shown = step;
+    RemoteControlApi api(&broker, remoteTestPorts(step, shown));
+    const auto prepared = api.handle({{"op", "jog.prepare"}, {"device", "robot0"}, {"direction", "X+"}});
+    QVERIFY(prepared.value("ok").toBool());
+    const auto lease = prepared.value("result").toObject().value("lease");
+    QVERIFY(lease.isString());
+    QCOMPARE(shown, 1.0f);
+    QCOMPARE(step, 10.0f);
+    QCOMPARE(writes.count(), 0); // Prepare is never a move.
+    QVERIFY(api.handle({{"op", "jog.pulse"}, {"lease", lease}}).value("ok").toBool());
+    QCOMPARE(writes.last().at(1).toString(), QString("G90"));
+    broker.HandleDeviceResponse("robot0", "Ok");
+    QCOMPARE(writes.last().at(1).toString(), QString("PositionOffset"));
+    broker.HandleDeviceResponse("robot0", "2,0,-250");
+    QTRY_COMPARE(writes.count(), 3);
+    QCOMPARE(writes.last().at(1).toString(), QString("G01 X3.0000"));
+    QCOMPARE(broker.pendingCommandCount("robot0"), 1);
+    QTest::qWait(35);
+    QCOMPARE(writes.count(), 3); // No queued second move while the first is in flight.
+    QVERIFY(api.handle({{"op", "jog.stop"}, {"lease", lease}}).value("ok").toBool());
+    QVERIFY(api.ownsJog("robot0")); // Drain the last issued step.
+    broker.HandleDeviceResponse("robot0", "Ok");
+    QVERIFY(!api.ownsJog("robot0"));
+    QVERIFY(!api.handle({{"op", "jog.pulse"}, {"lease", lease}}).value("ok").toBool());
+    QTest::qWait(30);
+    QCOMPARE(writes.count(), 3);
+
+    const auto result = api.handle({{"op", "jog.step"}, {"device", "robot0"}, {"direction", "Y-"},
+                                   {"id", "test_step_00001"}});
+    QVERIFY(result.value("ok").toBool());
+    QCOMPARE(shown, 10.0f);
+    broker.HandleDeviceResponse("robot0", "Ok");
+    broker.HandleDeviceResponse("robot0", "3,0,-250");
+    QTRY_COMPARE(writes.count(), 6);
+    QCOMPARE(writes.last().at(1).toString(), QString("G01 Y-10.0000"));
+    broker.HandleDeviceResponse("robot0", "Ok");
+    QCOMPARE(api.handle({{"op", "command.status"}, {"commandId", "test_step_00001"}})
+        .value("result").toObject().value("state").toString(), QString("completed"));
+}
+
+void ControlPlaneTest::remoteHoldExpiresAndOldPulsesCannotRestart()
+{
+    DeviceCommandBroker broker;
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    float step = 50, shown = step;
+    RemoteControlApi api(&broker, remoteTestPorts(step, shown));
+    const auto prepared = api.handle({{"op", "jog.prepare"}, {"device", "robot0"}, {"direction", "Z-"}});
+    const auto lease = prepared.value("result").toObject().value("lease");
+    QVERIFY(!lease.toString().isEmpty());
+    QVERIFY(api.handle({{"op", "jog.pulse"}, {"lease", lease}}).value("ok").toBool());
+    broker.HandleDeviceResponse("robot0", "Ok");
+    broker.HandleDeviceResponse("robot0", "2,0,-250");
+    QTRY_COMPARE(writes.count(), 3);
+    QCOMPARE(writes.last().at(1).toString(), QString("G01 Z-251.0000"));
+    QTest::qWait(480); // Phone disappeared while the controller was still moving.
+    QVERIFY(!api.handle({{"op", "jog.pulse"}, {"lease", lease}}).value("ok").toBool());
+    broker.HandleDeviceResponse("robot0", "Ok");
+    QTest::qWait(30);
+    QCOMPARE(writes.count(), 3);
+    QVERIFY(!api.ownsJog("robot0"));
+
+    const auto unused = api.handle({{"op", "jog.prepare"}, {"device", "robot0"}, {"direction", "X-"}})
+        .value("result").toObject().value("lease");
+    QVERIFY(!unused.toString().isEmpty());
+    QVERIFY(api.handle({{"op", "jog.stop"}, {"lease", unused}}).value("ok").toBool());
+    QVERIFY(!api.handle({{"op", "jog.pulse"}, {"lease", unused}}).value("ok").toBool());
+    QCOMPARE(writes.count(), 3);
+}
+
+void ControlPlaneTest::remoteCommandIsAcknowledgedAndNotDuplicated()
+{
+    DeviceCommandBroker broker;
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    float step = 10, shown = step;
+    RemoteControlApi api(&broker, remoteTestPorts(step, shown));
+    QJsonObject request{{"op", "device.command"}, {"device", "conveyor0"}, {"command", "M311 0"},
+                        {"id", "test_command_001"}};
+    QVERIFY(api.handle(request).value("ok").toBool());
+    QVERIFY(api.handle(request).value("result").toObject().value("duplicate").toBool());
+    QCOMPARE(writes.count(), 1);
+    broker.HandleDeviceResponse("conveyor0", "Ok");
+    const auto job = api.handle({{"op", "command.status"}, {"commandId", "test_command_001"}})
+        .value("result").toObject();
+    QCOMPARE(job.value("state").toString(), QString("completed"));
+    QCOMPARE(job.value("detail").toString(), QString("Ok"));
+    request.insert("id", "test_cmd_invalid");
+    request.insert("command", "G01 X10\nG01 X20");
+    QVERIFY(!api.handle(request).value("ok").toBool());
+    broker.SetCellState("AutoRunning");
+    QVERIFY(!api.handle({{"op", "jog.prepare"}, {"device", "robot0"}, {"direction", "Z+"}})
+        .value("ok").toBool());
+    QCOMPARE(writes.count(), 1);
+}
+
+void ControlPlaneTest::remoteHoldBelongsToThePairedSession()
+{
+    DeviceCommandBroker broker;
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    float step = 10, shown = step;
+    RemoteControlApi api(&broker, remoteTestPorts(step, shown));
+    const auto prepared = api.handle({{"op", "jog.prepare"}, {"device", "robot0"}, {"direction", "Y-"}},
+                                     "phone-a");
+    QVERIFY(prepared.value("ok").toBool());
+    const auto lease = prepared.value("result").toObject().value("lease");
+    const QJsonObject pulse{{"op", "jog.pulse"}, {"lease", lease}};
+    QVERIFY(!api.handle(pulse, "phone-b").value("ok").toBool());
+    api.endSession("phone-b");
+    QVERIFY(api.ownsJog("robot0"));
+    QVERIFY(api.handle(pulse, "phone-a").value("ok").toBool());
+    QCOMPARE(writes.count(), 1); // G90 in flight.
+    api.endSession("phone-a");
+    broker.HandleDeviceResponse("robot0", "Ok");
+    QVERIFY(!api.ownsJog("robot0"));
+    QCOMPARE(writes.count(), 1); // No position request or motion after revocation.
+}
+
+void ControlPlaneTest::telemetryDoesNotCompleteRobotCommands()
+{
+    using Origin = DeviceCommandBroker::Origin;
+    DeviceCommandBroker broker;
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    QSignalSpy replies(&broker, &DeviceCommandBroker::ResponseForOwner);
+    const auto move = broker.Submit("job", "robot0", "G01 X10", Origin::GScript);
+    const auto position = broker.Submit("job", "robot0", "PositionOffset", Origin::GScript);
+    const auto input = broker.Submit("job", "robot0", "M07 I1", Origin::GScript);
+    QVERIFY(move && position && input);
+    broker.HandleDeviceResponse("robot0", "I0 V1");
+    broker.HandleDeviceResponse("robot0", "0,0,-300");
+    QCOMPARE(replies.size(), 0);
+    QCOMPARE(writes.size(), 1);
+    broker.HandleDeviceResponse("robot0", "Ok");
+    QCOMPARE(replies.at(0).at(3).toULongLong(), move);
+    broker.HandleDeviceResponse("robot0", "Ok");
+    broker.HandleDeviceResponse("robot0", "x,0,-300");
+    QCOMPARE(writes.size(), 2);
+    broker.HandleDeviceResponse("robot0", "10,0,-300");
+    QCOMPARE(replies.at(1).at(3).toULongLong(), position);
+    broker.HandleDeviceResponse("robot0", "I0 V1");
+    QCOMPARE(replies.size(), 2);
+    broker.HandleDeviceResponse("robot0", "I1 V0");
+    QCOMPARE(replies.at(2).at(3).toULongLong(), input);
+}
+
+void ControlPlaneTest::linkedEncoderSharesPhysicalQueue()
+{
+    using Origin = DeviceCommandBroker::Origin;
+    DeviceCommandBroker broker;
+    broker.SetDeviceRoute("encoder0", "conveyor1", 2);
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    QSignalSpy replies(&broker, &DeviceCommandBroker::ResponseForOwner);
+    const auto read = broker.Submit("tracking", "encoder0", "M317", Origin::Tracking);
+    QVERIFY(read);
+    QVERIFY(broker.Submit("job", "conveyor1", "M311 10", Origin::GScript));
+    QCOMPARE(writes.size(), 1);
+    QCOMPARE(writes.at(0).at(0).toString(), QString("conveyor1"));
+    QCOMPARE(writes.at(0).at(1).toString(), QString("M422 C2"));
+    broker.HandleDeviceResponse("conveyor0", "P2:3");
+    broker.HandleDeviceResponse("conveyor1", "P1:4");
+    QCOMPARE(replies.size(), 0);
+    broker.HandleDeviceResponse("conveyor1", "P2:5");
+    QCOMPARE(replies.size(), 1);
+    QCOMPARE(replies.at(0).at(1).toString(), QString("encoder0"));
+    QCOMPARE(replies.at(0).at(3).toULongLong(), read);
+    QCOMPARE(writes.size(), 2);
+    broker.HandleDeviceResponse("conveyor1", "P1:6");
+    QCOMPARE(replies.size(), 1);
+    broker.HandleDeviceResponse("conveyor1", "Ok");
+    QCOMPARE(replies.size(), 2);
+    QVERIFY(broker.Submit("tracking", "encoder0", "M422 C1", Origin::Tracking));
+    broker.HandleDeviceUnavailable("conveyor1", "connection lost");
+    QCOMPARE(replies.at(2).at(1).toString(), QString("encoder0"));
+    QVERIFY(replies.at(2).at(2).toString().contains("connection lost"));
+    QVERIFY(!broker.Submit("tracking", "encoder0", "M317", Origin::Tracking));
+}
 
 void ControlPlaneTest::ambiguousRepliesCannotCompleteNewWork_data()
 {

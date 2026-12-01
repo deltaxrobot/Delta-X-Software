@@ -8,8 +8,8 @@ This guide explains how to use detections produced by an AI or vision process ou
 2. The configured intrinsic correction, resize, warp, and crop are applied.
 3. Delta X sends a JPEG image to exactly one external detector over TCP/DXV1.
 4. The detector returns results with the image's `frameId`, `requestId`, and `trackingId`.
-5. Image-space results pass through the camera-to-conveyor calibration.
-6. Tracking associates detections, compensates encoder motion, and assigns UIDs for robots and G-Script.
+5. In Preview, results are displayed but never submitted to tracking. Use **Start tracking** or an explicit G-Script capture request to feed tracking.
+6. For tracking frames, image-space detections use the selected camera calibration, including a 4-point homography when present. Tracking then associates detections, compensates encoder motion, and assigns UIDs.
 
 Do not use `#Blobs=...`, raw image v1, or `ImageJson` for new tracking cycles. Those formats remain only for manual compatibility and do not guarantee frame correlation.
 
@@ -21,7 +21,7 @@ Prerequisite: Python 3 is available in `PATH`. The default sample reports an emp
 2. Select **External Script**.
 3. Keep the path `script-example/receive_image_json.py`.
 4. Click **Play**. State should progress through `STARTING SCRIPT`, `SCRIPT RUNNING`, and `CONNECTED`.
-5. Click Capture or run G-Script containing `PcaptureAndDetect`.
+5. Click Capture or **Preview** to verify the image exchange without writing to a tracking list.
 6. Confirm that Activity increments `Frames sent` and `Results`, and latency appears in milliseconds.
 7. Click Play again to stop.
 
@@ -88,7 +88,7 @@ Only one detector may register at a time. A second client is rejected so two res
 }
 ```
 
-64-bit IDs are strings to preserve precision in JavaScript.
+64-bit IDs are strings to preserve precision in JavaScript. For preview frames, `trackingId` is `-1` and `requestId` is `"0"`. Echo those values unchanged.
 
 ### 4.2 Detection result returned to Delta X
 

@@ -1,6 +1,8 @@
 ﻿#include "camera.h"
 #include <vector>
 #include <VariableManager.h>
+#include "UsbCameraDiscovery.h"
+#include <algorithm>
 
 namespace {
 bool tryOpenBackend(cv::VideoCapture* capture, int id, int backend,
@@ -121,12 +123,17 @@ Camera::Camera(QObject *parent) : QObject(parent)
 {
     phoneServer = new PhoneCameraServer(this);
     connect(phoneServer,&PhoneCameraServer::frameReady,this,[this](const QImage& image,quint64 request,int tracking){
-        if(Source != "Phone Camera") return;
+        if(Source != "Phone Camera" || phoneEpoch != inputEpoch) {
+            failCapture(request,tracking,QStringLiteral("Camera input changed"));
+            return;
+        }
+        if (request == 0 && tracking >= 0 && phonePeriodicGeneration != m_periodicGeneration.load())
+            return;
         const QImage rgb=image.convertToFormat(QImage::Format_RGB888);
         cv::Mat view(rgb.height(),rgb.width(),CV_8UC3,const_cast<uchar*>(rgb.constBits()),rgb.bytesPerLine());
         cv::Mat bgr;cv::cvtColor(view,bgr,cv::COLOR_RGB2BGR);
         Width=bgr.cols;Height=bgr.rows;
-        publishFrame(bgr,request,tracking);
+        publishFrame(bgr, request, tracking, phonePeriodicGeneration);
     });
     connect(phoneServer,&PhoneCameraServer::frameFailed,this,[this](quint64 request,int tracking,QString reason){failCapture(request,tracking,reason);});
     WebcamInstance = new cv::VideoCapture();
@@ -135,6 +142,9 @@ Camera::Camera(QObject *parent) : QObject(parent)
     industrialCaptureTimeout->setInterval(3500);
     connect(industrialCaptureTimeout, &QTimer::timeout, this, [this]() {
         OnExternalCaptureFailed(QStringLiteral("Industrial camera capture timed out"));
+        // The current plugin reports a bare image. Do not re-use its slot
+        // until that outstanding invocation replies (success or failure).
+        industrialDraining = true;
     });
     monotonicClock.start();
     qRegisterMetaType<VisionFrame>("VisionFrame");
@@ -152,7 +162,8 @@ Camera::~Camera()
 void Camera::OpenCamera(int id, int requestId)
 {
     int openedId = id;
-    if (openPreferredCameraBackend(WebcamInstance, id, &openedId) == true)
+    if (inputEpoch ? tryOpenCameraIndex(WebcamInstance,id) :
+                     openPreferredCameraBackend(WebcamInstance,id,&openedId))
     {
         RunningCamera = openedId;
 
@@ -166,7 +177,8 @@ void Camera::OpenCamera(int id, int requestId)
         } catch (const cv::Exception&) {
             qDebug() << "OpenCV backend name is unavailable";
         }
-        Source = QStringLiteral("Webcam");
+        if (!inputEpoch)
+            Source = QStringLiteral("Webcam");
         emit connectedResult(true, requestId);
     }
     else
@@ -179,7 +191,8 @@ void Camera::OpenCamera(int id, int requestId)
 void Camera::OpenCameraWithResolution(int id, int width, int height, int requestId)
 {
     int openedId = id;
-    if (openPreferredCameraBackend(WebcamInstance, id, &openedId) == true)
+    if (inputEpoch ? tryOpenCameraIndex(WebcamInstance,id) :
+                     openPreferredCameraBackend(WebcamInstance,id,&openedId))
     {
         RunningCamera = openedId;
         Width = width;
@@ -194,7 +207,8 @@ void Camera::OpenCameraWithResolution(int id, int width, int height, int request
         } catch (const cv::Exception&) {
             qDebug() << "OpenCV backend name is unavailable";
         }
-        Source = QStringLiteral("Webcam");
+        if (!inputEpoch)
+            Source = QStringLiteral("Webcam");
         emit connectedResult(true, requestId);
     }
     else
@@ -204,11 +218,78 @@ void Camera::OpenCameraWithResolution(int id, int width, int height, int request
     }
 }
 
+void Camera::OpenVerifiedUsbCamera(int id, int backend, QString nativeId, int width, int height,
+                                   int requestId)
+{
+    auto open = [&](int index, int api, bool configure) {
+        WebcamInstance->release();
+        if (!tryOpenBackend(WebcamInstance, index, api, "selected backend"))
+            return false;
+        if (configure)
+            applyResolution(WebcamInstance, width, height);
+
+        cv::Mat frame;
+        bool received = false;
+        try {
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                frame.release();
+                if (WebcamInstance->read(frame) && !frame.empty()) {
+                    received = true;
+                    break;
+                }
+            }
+        } catch (const cv::Exception& error) {
+            qWarning() << "USB camera did not deliver a frame:" << error.what();
+        }
+        if (!received) {
+            WebcamInstance->release();
+            return false;
+        }
+        RunningCamera = index;
+        Width = frame.cols;
+        Height = frame.rows;
+        qInfo() << "Verified USB camera frame" << Width << "x" << Height
+                << "using" << QString::fromStdString(WebcamInstance->getBackendName());
+        return true;
+    };
+
+    auto tryMode = [&](int index, int api) {
+        const bool custom = width > 0 && height > 0;
+        return open(index, api, custom) || (custom && open(index, api, false));
+    };
+
+    bool success = false;
+#ifdef Q_OS_WIN
+    if (!nativeId.isEmpty()) {
+        // Backend indices are not interchangeable, and may shift after hotplug.
+        const int alternatives[] = {backend, backend == cv::CAP_MSMF ? cv::CAP_DSHOW : cv::CAP_MSMF};
+        for (const int api : alternatives) {
+            const auto endpoints = UsbCameraDiscovery::enumerate(api);
+            const auto endpoint = std::find_if(endpoints.cbegin(), endpoints.cend(),
+                                               [&](const auto& item) {
+                return UsbCameraDiscovery::sameIdentity(nativeId, item.nativeId);
+            });
+            if (endpoint != endpoints.cend() && tryMode(endpoint->index, api)) {
+                success = true;
+                break;
+            }
+        }
+    } else {
+        success = tryMode(id, backend);
+    }
+#else
+    Q_UNUSED(nativeId)
+    success = tryMode(id, backend);
+#endif
+    emit connectedResult(success, requestId);
+}
+
 void Camera::GetImageFromExternal(cv::Mat mat)
 {
-    if (Source != "Industrial Camera")
+    if (industrialDraining) {
+        industrialDraining = false;
         return;
-
+    }
     if (!industrialCapturePending) {
         qWarning() << "Ignoring unsolicited industrial-camera frame";
         return;
@@ -219,17 +300,28 @@ void Camera::GetImageFromExternal(cv::Mat mat)
     industrialCaptureTimeout->stop();
     industrialCapturePending = false;
     pendingIndustrialRequestId = 0;
+    if (Source != "Industrial Camera" || industrialEpoch != inputEpoch) {
+        failCapture(requestId, trackingId, QStringLiteral("Camera input changed"));
+        return;
+    }
+    if (requestId == 0 && trackingId >= 0 &&
+        industrialPeriodicGeneration != m_periodicGeneration.load())
+        return;
 
     if (mat.empty()) {
         failCapture(requestId, trackingId, QStringLiteral("Industrial camera returned an empty frame"));
         return;
     }
 
-    publishFrame(mat, requestId, trackingId);
+    publishFrame(mat, requestId, trackingId, industrialPeriodicGeneration);
 }
 
 void Camera::OnExternalCaptureFailed(QString reason)
 {
+    if (industrialDraining) {
+        industrialDraining = false;
+        return;
+    }
     if (!industrialCapturePending)
         return;
     const quint64 requestId = pendingIndustrialRequestId;
@@ -243,37 +335,72 @@ void Camera::OnExternalCaptureFailed(QString reason)
 
 void Camera::GeneralCapture()
 {
-    capture(0, trackingThreadId);
+    capture(0, -1);
+}
+
+void Camera::CaptureCalibration(quint64 requestId)
+{
+    capture(requestId, VisionFrame::CalibrationSnapshot);
+}
+
+void Camera::queuePeriodicCapture(int trackingId, quint64 expectedInputEpoch)
+{
+    if (m_periodicQueued.exchange(true))
+        return;
+    const auto generation = m_periodicGeneration.load();
+    if (!QMetaObject::invokeMethod(this, [this, trackingId, expectedInputEpoch, generation] {
+            if (inputEpoch == expectedInputEpoch && generation == m_periodicGeneration.load()) {
+                activePeriodicGeneration = generation;
+                capture(0, trackingId);
+                activePeriodicGeneration = 0;
+            }
+            m_periodicQueued = false;
+        }, Qt::QueuedConnection))
+        m_periodicQueued = false;
 }
 
 void Camera::capture(quint64 requestId, int trackingId)
 {
+    if (trackingId >= 0 && (Source == "Video" || Source == "Images")) {
+        failCapture(requestId, trackingId, tr("Test media is preview only"));
+        return;
+    }
     if (Source == "Phone Camera") {
         // Timer-driven preview ticks may be faster than Wi-Fi. Coalesce them;
         // correlated G-Script requests still receive an explicit busy failure.
         if(requestId==0 && phoneServer->capturePending()) return;
         if (!phoneServer->requestFrame(requestId,trackingId))
             failCapture(requestId,trackingId,"Phone is disconnected or a previous capture is still pending");
+        else {
+            phoneEpoch = inputEpoch;
+            phonePeriodicGeneration = activePeriodicGeneration;
+        }
         return;
     }
     if (Source == "Webcam" || Source == "Video")
     {
-        if (!WebcamInstance || !WebcamInstance->isOpened()) {
-            failCapture(requestId, trackingId, QStringLiteral("Webcam is not open"));
-            emit StopCameraRequest();
+        auto* capture = Source == "Video" ? &videoFile : WebcamInstance;
+        if (!capture || !capture->isOpened()) {
+            failCapture(requestId, trackingId, QStringLiteral("Camera or video file is not open"));
+            if (!inputEpoch || Source == "Webcam")
+                emit StopCameraRequest();
             return;
         }
 
         cv::Mat frame;
         try {
-            if (!WebcamInstance->read(frame) || frame.empty()) {
-                failCapture(requestId, trackingId, QStringLiteral("Failed to read a webcam frame"));
+            if (!capture->read(frame) || frame.empty()) {
+                if (Source == "Video")
+                    emit VideoFinished(inputEpoch);
+                else
+                    failCapture(requestId, trackingId, tr("Failed to read a webcam frame"));
                 return;
             }
         } catch (const cv::Exception& e) {
             failCapture(requestId, trackingId,
                         QStringLiteral("OpenCV capture error: %1").arg(QString::fromUtf8(e.what())));
-            emit StopCameraRequest();
+            if (!inputEpoch || Source == "Webcam")
+                emit StopCameraRequest();
             return;
         }
         publishFrame(frame, requestId, trackingId);
@@ -296,11 +423,18 @@ void Camera::capture(quint64 requestId, int trackingId)
 
     if (Source == "Industrial Camera")
     {
+        if (industrialDraining) {
+            failCapture(requestId, trackingId, tr("Waiting for the previous industrial camera request to finish"));
+            return;
+        }
         if (industrialCapturePending) {
+            if (requestId == 0) return;
             failCapture(requestId, trackingId, QStringLiteral("Industrial camera is still processing the previous frame"));
             return;
         }
         industrialCapturePending = true;
+        industrialEpoch = inputEpoch;
+        industrialPeriodicGeneration = activePeriodicGeneration;
         pendingIndustrialRequestId = requestId;
         pendingIndustrialTrackingId = trackingId;
         industrialCaptureTimeout->start();
@@ -313,24 +447,46 @@ void Camera::capture(quint64 requestId, int trackingId)
 
 void Camera::CaptureAndDetect(quint64 requestId, int trackingId)
 {
-    trackingThreadId = trackingId;
+    if (!requestId || trackingId < 0) {
+        failCapture(requestId, trackingId, tr("Invalid tracking capture request"));
+        return;
+    }
     capture(requestId, trackingId);
-}
-
-void Camera::SetTracking(int id)
-{
-    trackingThreadId = id;
 }
 
 void Camera::CaptureWebcam()
 {
-    capture(0, trackingThreadId);
+    GeneralCapture();
 }
 
 void Camera::SetSource(QString source)
 {
     if(Source == "Phone Camera" && source.trimmed() != Source) phoneServer->stop();
     Source = source.trimmed();
+}
+
+void Camera::SetDetectorInput(QString source, quint64 epoch)
+{
+    Source = std::move(source);
+    inputEpoch = epoch;
+    CaptureImage.release();
+}
+
+void Camera::ReleaseLocalDevices()
+{
+    phoneServer->stop();
+    if (WebcamInstance && WebcamInstance->isOpened())
+        WebcamInstance->release();
+    RunningCamera = -1;
+}
+
+void Camera::ApplyUsbResolution(int width, int height)
+{
+    if (!WebcamInstance || !WebcamInstance->isOpened())
+        return;
+    Width = width;
+    Height = height;
+    configureOpenedCameraResolution();
 }
 
 void Camera::SetImages(QList<cv::Mat> images)
@@ -342,29 +498,31 @@ void Camera::SetImages(QList<cv::Mat> images)
     }
     FrameID = CaptureImages.isEmpty() ? -1 : 0;
     CaptureImage = CaptureImages.isEmpty() ? cv::Mat() : CaptureImages.first().clone();
-    Source = QStringLiteral("Images");
+    if (!inputEpoch)
+        Source = QStringLiteral("Images");
 }
 
 bool Camera::OpenVideoFile(QString path, int requestedWidth, int requestedHeight)
 {
-    if (!WebcamInstance || path.trimmed().isEmpty())
+    if (path.trimmed().isEmpty())
         return false;
-    WebcamInstance->release();
-    if (!WebcamInstance->open(path.toStdString()))
+    videoFile.release();
+    if (!videoFile.open(path.toStdString()))
         return false;
     if (requestedWidth > 0)
-        WebcamInstance->set(cv::CAP_PROP_FRAME_WIDTH, requestedWidth);
+        videoFile.set(cv::CAP_PROP_FRAME_WIDTH, requestedWidth);
     if (requestedHeight > 0)
-        WebcamInstance->set(cv::CAP_PROP_FRAME_HEIGHT, requestedHeight);
-    Width = static_cast<int>(WebcamInstance->get(cv::CAP_PROP_FRAME_WIDTH));
-    Height = static_cast<int>(WebcamInstance->get(cv::CAP_PROP_FRAME_HEIGHT));
-    RunningCamera = -2; // A valid non-device VideoCapture source.
-    Source = QStringLiteral("Video");
+        videoFile.set(cv::CAP_PROP_FRAME_HEIGHT, requestedHeight);
+    if (!inputEpoch)
+        Source = QStringLiteral("Video");
     return true;
 }
 
-void Camera::publishFrame(const cv::Mat& image, quint64 requestId, int trackingId)
+void Camera::publishFrame(const cv::Mat& image, quint64 requestId, int trackingId, quint64 periodic)
 {
+    const auto generation = periodic ? periodic : activePeriodicGeneration;
+    if (generation && generation != m_periodicGeneration.load())
+        return;
     if (image.empty()) {
         failCapture(requestId, trackingId, QStringLiteral("Capture produced an empty frame"));
         return;
@@ -376,17 +534,21 @@ void Camera::publishFrame(const cv::Mat& image, quint64 requestId, int trackingI
     frame.trackingId = trackingId;
     frame.capturedAtMonotonicNs = monotonicClock.nsecsElapsed();
     frame.source = Source;
+    frame.inputEpoch = inputEpoch;
+    frame.periodicGeneration = generation;
     frame.image = image.clone();
 
-    CaptureImage = frame.image.clone();
+    CaptureImage = frame.image;
     OriginWidth = frame.image.cols;
     OriginHeight = frame.image.rows;
 
     // The blocking receiver creates the matching encoder snapshot before any
     // detector can observe this exact frame.
-    emit StartedCapture(trackingId, frame.frameId, requestId);
+    if (frame.feedsTracking())
+        emit StartedCapture(trackingId, frame.frameId, requestId);
     emit FrameCaptured(frame);
-    emit GotImage(frame.image);
+    if (!frame.isCalibrationSnapshot())
+        emit GotImage(frame.image);
 }
 
 void Camera::failCapture(quint64 requestId, int trackingId, const QString& reason)
@@ -398,13 +560,11 @@ void Camera::failCapture(quint64 requestId, int trackingId, const QString& reaso
 
 void Camera::ReleaseCamera()
 {
-    phoneServer->stop();
+    ReleaseLocalDevices();
+    videoFile.release();
     industrialCaptureTimeout->stop();
     industrialCapturePending = false;
     pendingIndustrialRequestId = 0;
-    if (WebcamInstance && WebcamInstance->isOpened())
-        WebcamInstance->release();
-    RunningCamera = -1;
 }
 
 bool Camera::configureOpenedCameraResolution()

@@ -57,10 +57,11 @@ public:
 signals:
     void receivedMsg(QString idName, QString);
     void infoReady(QString infoJson);
+    void transportClosed(QString deviceId, QString reason);
 
 public slots:
     void Run();
-    void OpenAtAddress(QString address);
+    void OpenAtAddress(QString address, int serialBaudrate = 0);
     void Connect();
     void Disconnect();
 
@@ -74,7 +75,6 @@ public slots:
 protected:
     QSerialPort* serialPort = nullptr;
     QTcpSocket* tcpSocket = nullptr;
-    QMetaObject::Connection readDataConnection;
     QJsonObject jsonObject;
     QString idName;
 
@@ -93,6 +93,8 @@ private:
     mutable QReadWriteLock stateLock;
 
     QIODevice* activeIODevice() const;
+    void closeTransport(const QString& reason, bool publishIfClosed = false);
+    void publishConnection(const QString& operation, const QString& error = {});
 };
 
 #endif // DEVICE_H

@@ -1564,49 +1564,6 @@ color: rgb(44, 44, 44);</string>
                              <property name="readOnly">
                               <bool>false</bool>
                              </property>
-                             <property name="html">
-                              <string>&lt;!DOCTYPE HTML PUBLIC &quot;-//W3C//DTD HTML 4.0//EN&quot; &quot;http://www.w3.org/TR/REC-html40/strict.dtd&quot;&gt;
-&lt;html&gt;&lt;head&gt;&lt;meta name=&quot;qrichtext&quot; content=&quot;1&quot; /&gt;&lt;meta charset=&quot;utf-8&quot; /&gt;&lt;style type=&quot;text/css&quot;&gt;
-p, li { white-space: pre-wrap; }
-hr { height: 1px; border-width: 0; }
-li.unchecked::marker { content: &quot;\2610&quot;; }
-li.checked::marker { content: &quot;\2612&quot;; }
-&lt;/style&gt;&lt;/head&gt;&lt;body style=&quot; font-family:'.AppleSystemUIFont'; font-size:8pt; font-weight:400; font-style:normal;&quot;&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-style:italic; color:#00aa00;&quot;&gt;;Delta X 2 Example&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot;-qt-paragraph-type:empty; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px; font-family:'MS Shell Dlg 2';&quot;&gt;&lt;br /&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt;N05 &lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-weight:600; color:#dbdbdc;&quot;&gt;G28&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot;-qt-paragraph-type:empty; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px; font-family:'MS Shell Dlg 2'; font-weight:600;&quot;&gt;&lt;br /&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-style:italic; color:#00aa00;&quot;&gt;;Acceleration&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt;N10 &lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-weight:600; color:#dbdbdc;&quot;&gt;M204&lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt; A1200&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-style:italic; color:#00aa00;&quot;&gt;;Speed&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt;N15 &lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-weight:600; color:#dbdbdc;&quot;&gt;G01&lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt; F200&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot;-qt-paragraph-type:empty; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px; font-family:'MS Shell Dlg 2';&quot;&gt;&lt;br /&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-style:italic; color:#00aa00;&quot;&gt;;Declare variables&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt;N20 &lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-style:italic; color:#dbdbdc;&quot;&gt;#Counter&lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt; = 0&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt;N30 &lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-style:italic; color:#dbdbdc;&quot;&gt;#Counter&lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt; = &lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-style:italic; color:#dbdbdc;&quot;&gt;#Counter&lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt; + 1&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot;-qt-paragraph-type:empty; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px; font-family:'MS Shell Dlg 2';&quot;&gt;&lt;br /&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-style:italic; color:#55aa00;&quot;&gt;;Call subprogram&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt;N35 &lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-weight:600; color:#dbdbdc;&quot;&gt;M98&lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt; P2000&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot;-qt-paragraph-type:empty; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px; font-family:'MS Shell Dlg 2';&quot;&gt;&lt;br /&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-style:italic; color:#00aa00;&quot;&gt;; Begin subprogram&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt;N40 &lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-weight:600; color:#dbdbdc;&quot;&gt;O2000&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot;-qt-paragraph-type:empty; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt;&lt;br /&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt;N45 &lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-weight:600; color:#dbdbdc;&quot;&gt;G01&lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt; Z[#robot0.HOME_Z - 80]&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt;N50 &lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-weight:600; color:#dbdbdc;&quot;&gt;G01&lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt; X-100&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt;N55 &lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-weight:600; color:#dbdbdc;&quot;&gt;G01&lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt; Z[#robot0.HOME_Z - 100]&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot;-qt-paragraph-type:empty; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt;&lt;br /&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt;N60 &lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-weight:600; color:#dbdbdc;&quot;&gt;G01&lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt; Z[#robot0.HOME_Z - 80]&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt;N65 &lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-weight:600; color:#dbdbdc;&quot;&gt;G01&lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt; X100&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt;N70 &lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-weight:600; color:#dbdbdc;&quot;&gt;G01&lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt; Z[#robot0.HOME_Z - 100]&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt;N75 M99&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-style:italic; color:#00aa00;&quot;&gt;;End subprogram&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot;-qt-paragraph-type:empty; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px; font-family:'MS Shell Dlg 2';&quot;&gt;&lt;br /&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-style:italic; color:#00aa00;&quot;&gt;;Loop 5 times&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt;N80 &lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-weight:600; color:#dbdbdc;&quot;&gt;IF&lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt; [&lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-style:italic; color:#dbdbdc;&quot;&gt;#Counter&lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt; &amp;lt; 5] &lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-weight:600; color:#dbdbdc;&quot;&gt;THEN&lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt; &lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-weight:600; color:#dbdbdc;&quot;&gt;GOTO&lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt; 30&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot;-qt-paragraph-type:empty; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt;&lt;br /&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; color:#dbdbdc;&quot;&gt;N85 &lt;/span&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2'; font-weight:600; color:#dbdbdc;&quot;&gt;G28&lt;/span&gt;&lt;/p&gt;
-&lt;p style=&quot; margin-top:0px; margin-bottom:0px; margin-left:0px; margin-right:0px; -qt-block-indent:0; text-indent:0px;&quot;&gt;&lt;span style=&quot; font-family:'MS Shell Dlg 2';&quot;&gt; &lt;/span&gt;&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
-                             </property>
                              <property name="textInteractionFlags">
                               <set>Qt::TextInteractionFlag::TextEditorInteraction</set>
                              </property>
@@ -3171,6 +3128,35 @@ QFrame
                                 </widget>
                                </item>
                                <item>
+                                <widget class="QPushButton" name="pbCalibrateImageMapping">
+                                 <property name="minimumSize">
+                                  <size>
+                                   <width>0</width>
+                                   <height>28</height>
+                                  </size>
+                                 </property>
+                                 <property name="toolTip">
+                                  <string>Match two image points to robot XY in millimeters</string>
+                                 </property>
+                                 <property name="text">
+                                  <string>Calibrate XY…</string>
+                                 </property>
+                                 <property name="icon">
+                                  <iconset resource="../resource.qrc">
+                                   <normaloff>:/icon/icons8_target_48px.png</normaloff>:/icon/icons8_target_48px.png</iconset>
+                                 </property>
+                                 <property name="iconSize">
+                                  <size>
+                                   <width>24</width>
+                                   <height>24</height>
+                                  </size>
+                                 </property>
+                                 <property name="flat">
+                                  <bool>true</bool>
+                                 </property>
+                                </widget>
+                               </item>
+                               <item>
                                 <widget class="QPushButton" name="pbMappingPointTool">
                                  <property name="sizePolicy">
                                   <sizepolicy hsizetype="Preferred" vsizetype="Fixed">
@@ -3185,7 +3171,7 @@ QFrame
                                   </size>
                                  </property>
                                  <property name="toolTip">
-                                  <string>Check Point Position On Camera</string>
+                                  <string>Click the image to read robot XY using the saved mapping</string>
                                  </property>
                                  <property name="styleSheet">
                                   <string notr="true">QPushButton:checked {
@@ -3193,17 +3179,7 @@ QFrame
 }</string>
                                  </property>
                                  <property name="text">
-                                  <string>Calibrate</string>
-                                 </property>
-                                 <property name="icon">
-                                  <iconset resource="../resource.qrc">
-                                   <normaloff>:/icon/icons8_target_48px.png</normaloff>:/icon/icons8_target_48px.png</iconset>
-                                 </property>
-                                 <property name="iconSize">
-                                  <size>
-                                   <width>24</width>
-                                   <height>24</height>
-                                  </size>
+                                  <string>Read XY</string>
                                  </property>
                                  <property name="checkable">
                                   <bool>true</bool>
@@ -9929,7 +9905,7 @@ QLabel
          <widget class="QWidget" name="DeviceTabManagerWidget" native="true">
           <property name="minimumSize">
            <size>
-            <width>320</width>
+            <width>420</width>
             <height>0</height>
            </size>
           </property>
@@ -11444,7 +11420,7 @@ QToolButton[Func='Jogging']
                         </property>
                         <layout class="QGridLayout" name="gridLayout_56">
                          <item row="1" column="6">
-                          <widget class="QToolButton" name="pbUp">
+                          <widget class="QToolButton" name="tbStepZPlus">
                            <property name="toolTip">
                             <string>Up (shift + r)</string>
                            </property>
@@ -11475,7 +11451,7 @@ QToolButton[Func='Jogging']
                           </widget>
                          </item>
                          <item row="4" column="2">
-                          <widget class="QToolButton" name="pbContinuousBackward">
+                          <widget class="QToolButton" name="tbHoldYMinus">
                            <property name="sizePolicy">
                             <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
                              <horstretch>0</horstretch>
@@ -11487,9 +11463,6 @@ QToolButton[Func='Jogging']
                              <width>16777215</width>
                              <height>10</height>
                             </size>
-                           </property>
-                           <property name="toolTip">
-                            <string>Forward (Shift + w)</string>
                            </property>
                            <property name="statusTip">
                             <string/>
@@ -11574,7 +11547,7 @@ QToolButton[Func='Jogging']
                           </widget>
                          </item>
                          <item row="3" column="2">
-                          <widget class="QToolButton" name="pbBackward">
+                          <widget class="QToolButton" name="tbStepYMinus">
                            <property name="toolTip">
                             <string>Backward (shift + s)</string>
                            </property>
@@ -11602,15 +11575,12 @@ QToolButton[Func='Jogging']
                           </widget>
                          </item>
                          <item row="2" column="0">
-                          <widget class="QToolButton" name="pbContinuousLeft">
+                          <widget class="QToolButton" name="tbHoldXMinus">
                            <property name="maximumSize">
                             <size>
                              <width>10</width>
                              <height>16777215</height>
                             </size>
-                           </property>
-                           <property name="toolTip">
-                            <string>Left (shift + w)</string>
                            </property>
                            <property name="statusTip">
                             <string/>
@@ -11636,7 +11606,7 @@ QToolButton[Func='Jogging']
                           </widget>
                          </item>
                          <item row="2" column="4">
-                          <widget class="QToolButton" name="pbRight">
+                          <widget class="QToolButton" name="tbStepXPlus">
                            <property name="toolTip">
                             <string>Right (Shift +d)</string>
                            </property>
@@ -11664,7 +11634,7 @@ QToolButton[Func='Jogging']
                           </widget>
                          </item>
                          <item row="2" column="1">
-                          <widget class="QToolButton" name="pbLeft">
+                          <widget class="QToolButton" name="tbStepXMinus">
                            <property name="toolTip">
                             <string>Left (shift + w)</string>
                            </property>
@@ -11805,15 +11775,12 @@ QToolButton[Func='Jogging']
                           </widget>
                          </item>
                          <item row="2" column="5">
-                          <widget class="QToolButton" name="pbContinuousRight">
+                          <widget class="QToolButton" name="tbHoldXPlus">
                            <property name="maximumSize">
                             <size>
                              <width>10</width>
                              <height>16777215</height>
                             </size>
-                           </property>
-                           <property name="toolTip">
-                            <string>Right (Shift +d)</string>
                            </property>
                            <property name="statusTip">
                             <string/>
@@ -11839,7 +11806,7 @@ QToolButton[Func='Jogging']
                           </widget>
                          </item>
                          <item row="1" column="2">
-                          <widget class="QToolButton" name="pbForward">
+                          <widget class="QToolButton" name="tbStepYPlus">
                            <property name="sizePolicy">
                             <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
                              <horstretch>0</horstretch>
@@ -11954,7 +11921,7 @@ QToolButton[Func='Jogging']
                           </widget>
                          </item>
                          <item row="3" column="6">
-                          <widget class="QToolButton" name="pbDown">
+                          <widget class="QToolButton" name="tbStepZMinus">
                            <property name="toolTip">
                             <string>Down (shift + f)</string>
                            </property>
@@ -11982,7 +11949,7 @@ QToolButton[Func='Jogging']
                           </widget>
                          </item>
                          <item row="0" column="6">
-                          <widget class="QToolButton" name="pbContinuousUp">
+                          <widget class="QToolButton" name="tbHoldZPlus">
                            <property name="sizePolicy">
                             <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
                              <horstretch>0</horstretch>
@@ -11994,9 +11961,6 @@ QToolButton[Func='Jogging']
                              <width>16777215</width>
                              <height>10</height>
                             </size>
-                           </property>
-                           <property name="toolTip">
-                            <string>Forward (Shift + w)</string>
                            </property>
                            <property name="statusTip">
                             <string/>
@@ -12025,7 +11989,7 @@ QToolButton[Func='Jogging']
                           </widget>
                          </item>
                          <item row="4" column="6">
-                          <widget class="QToolButton" name="pbContinuousDown">
+                          <widget class="QToolButton" name="tbHoldZMinus">
                            <property name="sizePolicy">
                             <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
                              <horstretch>0</horstretch>
@@ -12037,9 +12001,6 @@ QToolButton[Func='Jogging']
                              <width>16777215</width>
                              <height>10</height>
                             </size>
-                           </property>
-                           <property name="toolTip">
-                            <string>Forward (Shift + w)</string>
                            </property>
                            <property name="statusTip">
                             <string/>
@@ -12326,7 +12287,7 @@ QToolButton[Func='Jogging']
                           </widget>
                          </item>
                          <item row="0" column="2">
-                          <widget class="QToolButton" name="pbContinuousForward">
+                          <widget class="QToolButton" name="tbHoldYPlus">
                            <property name="sizePolicy">
                             <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
                              <horstretch>0</horstretch>
@@ -12338,9 +12299,6 @@ QToolButton[Func='Jogging']
                              <width>16777215</width>
                              <height>10</height>
                             </size>
-                           </property>
-                           <property name="toolTip">
-                            <string>Forward (Shift + w)</string>
                            </property>
                            <property name="statusTip">
                             <string/>
@@ -18173,6 +18131,22 @@ QGroupBox
                            <string>conveyor2</string>
                           </property>
                          </item>
+                        </widget>
+                       </item>
+                       <item row="0" column="2" colspan="2">
+                        <widget class="QSpinBox" name="sbConveyorEncoderChannel">
+                         <property name="toolTip">
+                          <string>Encoder channel on the selected conveyor</string>
+                         </property>
+                         <property name="prefix">
+                          <string>Channel </string>
+                         </property>
+                         <property name="minimum">
+                          <number>1</number>
+                         </property>
+                         <property name="maximum">
+                          <number>3</number>
+                         </property>
                         </widget>
                        </item>
                        <item row="1" column="3">

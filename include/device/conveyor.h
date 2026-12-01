@@ -22,7 +22,7 @@ public slots:
     void ProcessResponse(QString idName, QString response = "");
 
 signals:
-    void GotEncoderPosition(int id, float position);
+    void GotEncoderPosition(int conveyorId, int channel, float position);
 
 private:
     QString type;

@@ -124,6 +124,9 @@ namespace Ui {
 }
 
 // ========== MAIN CLASS DEFINITION ==========
+class RemoteControlApi;
+class CellScene;
+class QDoubleSpinBox;
 class RobotWindow : public QMainWindow
 {
 	Q_OBJECT
@@ -227,7 +230,7 @@ public:
     int SentCommandIndex = 0;
     
     ImageProcessing* ImageProcessingInstance;
-    FilterWindow* ParameterPanel;
+    FilterWindow* ParameterPanel = nullptr;
     QTimer* ConvenyorTimer;
     QWidget* ImageViewerWindow = NULL;
     Camera* CameraInstance;
@@ -302,7 +305,7 @@ public slots:
     void UpdateJerk();
 	void AdjustGripperAngle(int angle);
 	void Grip();
-    void Jogging(QString direction, bool isMove);
+    void Jogging(QChar axis, float increment);
     void MoveRobot(QString gcode);
     void MoveRobot(QString axis, float step);
     void MoveRobotFollowObject(float x, float y, float angle);
@@ -485,7 +488,7 @@ public slots:
 
 signals:
     // ========== DEVICE SIGNALS ==========
-    void ChangeDeviceState(QString deviceName, bool isOpen, QString address);
+    void ChangeDeviceState(QString deviceName, bool isOpen, QString address, int baudrate = 0);
     void Send(int device, QString msg);
     void ScanAndConnectRobot();
     void DisconnectRobot();
@@ -514,6 +517,7 @@ private:
     void CheckSettingsSpeed();
     bool hasUnsavedGcodeText() const;
     void markGcodeEditorClean();
+    void setupProgramStart();
     void updateModuleTabLabels();
     void updateHomeAvailability();
     void setupResponsiveShell();
@@ -521,9 +525,80 @@ private:
     void setDeviceDockVisible(bool visible, bool userInitiated = false);
     void setSystemBarVisible(bool visible, bool userInitiated = false);
     void updateShellToggleState();
-    void resetWorkspaceSplitter();
+    void applyWorkspaceSplit();
+    void loadDeviceInventory();
+    void setupDeviceInventory();
+    void addInventoryDevice(const QString& id);
+    void refreshDeviceInventory();
+    CellScene* m_scene = nullptr;
+    QComboBox* m_trackingConveyor = nullptr;
+    QSize m_sceneImageSize;
+    void refreshSceneTracking();
+    void refreshSceneTrackingSelector();
+    QString sceneVisionKey() const;
+    void refreshSceneVision();
+    enum class SceneMappingKind { LegacyAffine, Similarity, Homography };
+    bool storeSceneVision(const QTransform& matrix, bool negativeY, const QString& method,
+                          SceneMappingKind kind = SceneMappingKind::LegacyAffine,
+                          bool flipImageY = true);
+    void invalidateSceneVision();
+    QString m_liveVisionCamera, m_liveIndustrialCamera;
+    QWidget* m_cameraDevicePage = nullptr;
+    QPointer<QWidget> m_industrialCameraPanel;
+    QComboBox* m_detectorCamera = nullptr;
+    QLabel *m_cameraDeviceTitle = nullptr, *m_cameraDeviceState = nullptr, *m_calibrationCamera = nullptr;
+    QPushButton *m_cameraDeviceAction = nullptr, *m_cameraUseInDetector = nullptr;
+    QPushButton* m_detectorTrackingButton = nullptr;
+    QLabel* m_detectorStatus = nullptr;
+    QSpinBox *m_cameraWidth = nullptr, *m_cameraHeight = nullptr;
+    QDoubleSpinBox* m_cameraFps = nullptr;
+    QString m_cameraDeviceId, m_chosenDetectorInput, m_detectorBackend;
+    QString m_pendingCameraDevice;
+    cv::Mat m_calibrationFrame;
+    bool m_detectorUsesVideo = false;
+    quint64 m_cameraInputEpoch = 0;
+    bool m_restoringCameraMapping = false;
+    bool m_detectorTracking = false;
+    int m_runningDetectorTrackingId = -1;
+    QString m_detectorFault;
+    QString m_detectorTrackingHealth;
+    QString detectorInput() const;
+    int detectorTrackingTarget() const;
+    bool detectorHasLiveInput() const;
+    void refreshDetectorTrackingTargets();
+    void refreshDetectorControls();
+    void openPerspectiveTool();
+    void openTwoPointCalibration();
+    static quint64 nextVisionSnapshotRequest();
+    bool restorePerspectiveTool();
+    void startDetectorTracking(bool start);
+    void stopDetectorTracking();
+    void detectorCaptureTick();
+    QString calibrationLensKey() const;
+    bool cameraEditsAllowed() const;
+    QString cameraBackend(const QString& id) const;
+    void setupCameraDevices(QMenu* addMenu);
+    void showCameraDevice(const QString& id);
+    void refreshCameraDevices();
+    void refreshDetectorCameraRouting();
+    void migrateDetectorCalibration(const QString& key, const QString& id);
+    void connectCameraDevice();
+    void disconnectLocalCamera();
+    void updateCameraProfile();
+    void selectInventoryDevice(const QString& id);
+    QComboBox* deviceSelector(int type) const;
+    void loadConveyorSettings();
     void makeCollapsibleGroup(QGroupBox* group, bool initiallyExpanded);
     void setupPointToolWorkspace();
+    void setupHomographyEditor();
+    void refreshHomographyEditor();
+    void acceptHomographyImage(const QPixmap& image);
+    void clearHomographyImage();
+    void resetHomographyDraft();
+    void selectHomographyReference(int index);
+    void showHomographyVerification(const QPointF& pixel);
+    class HomographyEditorState;
+    HomographyEditorState* m_homographyEditor = nullptr;
     void setupProgressiveDisclosure();
     void integrateBlockProgrammingPanel(QWidget* panel);
     void SaveDetectingUI();
@@ -539,6 +614,10 @@ private:
     // ========== DIALOG & UI PRIVATE METHODS ==========
     bool openConnectionDialog(QSerialPort* comPort, QTcpSocket* socket,QPushButton* connectButton, QLabel* comNameInfo = NULL);
     QString promptSerialPortPath(const QString& dialogTitle, const QString& defaultPath = "/dev/ttys000");
+    int savedSerialBaudrate(const QString& device) const;
+    int promptSerialBaudrate(const QString& device);
+    void applyEncoderRoute(const QString& encoder);
+    void loadEncoderSettings();
 
     // ========== UTILITY PRIVATE METHODS ==========
     void sendGcode(QString prefix, QString para1, QString para2);
@@ -601,6 +680,8 @@ private:
     PointToolController* m_pointToolController;
     ImagePipelineController* m_imagePipelineController = nullptr;
     DeviceCommandBroker* m_deviceCommandBroker = nullptr;
+    RemoteControlApi* m_remoteControl = nullptr;
+    QSet<QString> m_localJogDevices;
     QSet<QString> m_connectedBrokerTransports;
     CellSupervisor* m_cellSupervisor = nullptr;
     QHash<QString, QMatrix> m_mappingMatrices;
@@ -626,7 +707,15 @@ private:
     QToolButton* m_systemBarToggle = nullptr;
     QTabWidget* m_programModes = nullptr;
     QWidget* m_programPage = nullptr;
-    QList<int> m_splitterSizesBeforeDeviceHide;
+    QStackedWidget* m_programEditorStack = nullptr;
+    double m_preferredDeviceShare = -1.0; // No saved drag: use the responsive default.
+    QStringList m_inventoryIds;
+    QHash<QString, QString> m_inventoryPorts;
+    QSet<QString> m_onlineDevices;
+    QTreeWidget* m_inventoryList = nullptr;
+    QStackedWidget* m_deviceNavigation = nullptr;
+    QToolButton* m_inventoryBack = nullptr;
+    QLabel* m_activeDeviceStatus = nullptr;
     bool m_deviceDockUserOverride = false;
     bool m_systemBarUserOverride = false;
 
@@ -708,6 +797,8 @@ public slots:
     void onMappingMatrixUpdated(QMatrix matrix); // Cache mapping matrix for current detecting
 
 private slots:
+    void industrialSceneConnection(bool connected, QString name);
+    void industrialSceneSources(QStringList names);
     void processBatchUpdates();
     void ClearDetectObjects();
 };

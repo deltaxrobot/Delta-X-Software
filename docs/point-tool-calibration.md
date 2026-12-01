@@ -39,11 +39,33 @@ Open **Calibration** and follow the four steps shown in
 
 Select the transform model and press **Open Model**.
 
+For **2-Point Similarity Transform**, use **Pick points on image…** or open
+**Object Detector → Calibrate XY…**. The tool freezes one processed image
+(including the detector's resize, Perspective and Crop Area). Click two
+well-separated marks on the working plane. Enter **X** and **Y** in millimeters
+beside each mark. Press Enter in X to move to Y, or drag a marker to refine its
+pixel position. **Verify point** reads the draft robot coordinates at a third
+mark that was not used to solve the transform. Two points cannot resolve
+handedness; toggle **Flip image Y** if the third point lands on the mirrored
+side. Compare against the measured robot position before clicking **Apply**.
+Apply saves the mapping for the selected detector and source. **Read XY** in
+Object Detector checks points against the applied mapping.
+
+For **4-Point Planar Homography**, use the image in that section. **Capture
+image** takes and freezes a preview frame from the current detector input; it
+does not read the encoder. Click points 1 through 4 on the image, then enter
+the measured robot XY for each numbered row. Select a row to replace its point
+or drag the marker to refine it. Ctrl+scroll zooms; **Fit** resets the view.
+**Solve and apply** saves the transform for the selected detector and camera.
+Use **Verify point** and click an independent reference on the same image to
+read its robot XY. Changing the source or processing geometry discards the
+draft, because those image coordinates no longer belong to the current input.
+
 ### 2. Collect paired points
 
 For each reference, record both coordinate spaces:
 
-- **Image (px):** the reference center in the unmodified camera image.
+- **Image (px):** the reference center in the processed image used by the detector.
 - **Robot (mm):** the measured tool-center position at the same reference.
 
 Use references that are far apart and avoid nearly identical or collinear points.
@@ -52,7 +74,8 @@ the production picking area.
 
 ### 3. Calculate and store the mapping
 
-Enter a descriptive variable name, calculate the mapping, and save it. Keep the
+For a reusable transform in the manual tools, enter a descriptive variable name,
+calculate the mapping, and save it. Keep the
 mapping name stable because tracking and G-Script programs refer to it. A
 successful calculation is not sufficient evidence that calibration is accurate;
 validation is mandatory.

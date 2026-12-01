@@ -1,969 +1,456 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-    <title>Robot Jogging Control</title>
-    <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-            -webkit-touch-callout: none;
-            -webkit-user-select: none;
-            -khtml-user-select: none;
-            -moz-user-select: none;
-            -ms-user-select: none;
-            user-select: none;
-        }
-
-        body {
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            background: linear-gradient(135deg, #2c3e50, #34495e);
-            color: #ecf0f1;
-            min-height: 100vh;
-            padding: 10px;
-            overflow-x: hidden;
-        }
-
-        .container {
-            max-width: 480px;
-            margin: 0 auto;
-            padding: 0 10px;
-        }
-
-        .header {
-            text-align: center;
-            padding: 15px 0;
-            background: rgba(52, 73, 94, 0.8);
-            border-radius: 15px;
-            margin-bottom: 15px;
-            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.3);
-        }
-
-        .header h1 {
-            font-size: 24px;
-            font-weight: 300;
-            color: #3498db;
-            text-shadow: 0 2px 4px rgba(0, 0, 0, 0.5);
-        }
-
-        .section {
-            background: rgba(44, 62, 80, 0.9);
-            border-radius: 15px;
-            padding: 20px;
-            margin-bottom: 15px;
-            box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
-            border: 1px solid rgba(52, 152, 219, 0.3);
-        }
-
-        .section-title {
-            font-size: 18px;
-            font-weight: 500;
-            color: #3498db;
-            margin-bottom: 15px;
-            text-align: center;
-            text-transform: uppercase;
-            letter-spacing: 1px;
-        }
-
-        /* Jogging Controls */
-        .jogging-grid {
-            display: grid;
-            grid-template-columns: 1fr 1fr 1fr;
-            grid-template-rows: repeat(3, 1fr);
-            gap: 10px;
-            margin-bottom: 20px;
-        }
-
-        .jog-btn {
-            background: linear-gradient(135deg, #3498db, #2980b9);
-            border: none;
-            border-radius: 12px;
-            color: white;
-            font-size: 18px;
-            font-weight: 600;
-            height: 60px;
-            cursor: pointer;
-            transition: all 0.2s ease;
-            box-shadow: 0 4px 12px rgba(52, 152, 219, 0.3);
-            position: relative;
-            overflow: hidden;
-        }
-
-        .jog-btn:active {
-            transform: scale(0.95);
-            box-shadow: 0 2px 8px rgba(52, 152, 219, 0.5);
-        }
-
-        .jog-btn:hover {
-            background: linear-gradient(135deg, #2980b9, #3498db);
-            box-shadow: 0 6px 16px rgba(52, 152, 219, 0.4);
-        }
-
-        .jog-btn::before {
-            content: '';
-            position: absolute;
-            top: 50%;
-            left: 50%;
-            width: 0;
-            height: 0;
-            background: rgba(255, 255, 255, 0.3);
-            border-radius: 50%;
-            transform: translate(-50%, -50%);
-            transition: all 0.3s ease;
-        }
-
-        .jog-btn:active::before {
-            width: 120px;
-            height: 120px;
-        }
-
-        .axis-labels {
-            display: flex;
-            justify-content: space-around;
-            margin-top: 10px;
-            font-size: 14px;
-            color: #bdc3c7;
-        }
-
-        .axis-label {
-            background: rgba(52, 152, 219, 0.2);
-            padding: 5px 12px;
-            border-radius: 20px;
-            font-weight: 500;
-        }
-
-        /* Step Controls */
-        .step-controls {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            margin-bottom: 15px;
-        }
-
-        .step-label {
-            font-weight: 600;
-            color: #3498db;
-            font-size: 16px;
-        }
-
-        .step-buttons {
-            display: flex;
-            gap: 8px;
-            flex-wrap: wrap;
-        }
-
-        .step-btn {
-            background: rgba(52, 152, 219, 0.2);
-            border: 2px solid #3498db;
-            color: #3498db;
-            padding: 8px 16px;
-            border-radius: 25px;
-            font-size: 14px;
-            font-weight: 600;
-            cursor: pointer;
-            transition: all 0.2s ease;
-            min-width: 50px;
-        }
-
-        .step-btn.active {
-            background: #3498db;
-            color: white;
-            box-shadow: 0 4px 12px rgba(52, 152, 219, 0.4);
-        }
-
-        .step-btn:hover {
-            background: rgba(52, 152, 219, 0.3);
-        }
-
-        /* Motion Parameters */
-        .motion-params {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 15px;
-        }
-
-        .param-group {
-            background: rgba(52, 73, 94, 0.6);
-            padding: 15px;
-            border-radius: 10px;
-            border: 1px solid rgba(52, 152, 219, 0.2);
-        }
-
-        .param-label {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            margin-bottom: 8px;
-            font-weight: 600;
-            color: #ecf0f1;
-        }
-
-        .param-unit {
-            font-size: 12px;
-            color: #95a5a6;
-        }
-
-        .param-input {
-            width: 100%;
-            background: rgba(44, 62, 80, 0.8);
-            border: 2px solid rgba(52, 152, 219, 0.3);
-            border-radius: 8px;
-            color: #ecf0f1;
-            padding: 12px;
-            font-size: 16px;
-            font-weight: 600;
-            text-align: center;
-            transition: all 0.2s ease;
-        }
-
-        .param-input:focus {
-            outline: none;
-            border-color: #3498db;
-            box-shadow: 0 0 10px rgba(52, 152, 219, 0.3);
-        }
-
-        /* Output Section */
-        .output-section {
-            margin-top: 10px;
-        }
-
-        .output-group {
-            margin-bottom: 20px;
-        }
-
-        .output-title {
-            font-size: 16px;
-            font-weight: 600;
-            color: #3498db;
-            margin-bottom: 12px;
-            padding-bottom: 5px;
-            border-bottom: 1px solid rgba(52, 152, 219, 0.3);
-        }
-
-        .output-controls {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(80px, 1fr));
-            gap: 10px;
-        }
-
-        .output-item {
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            background: rgba(52, 73, 94, 0.6);
-            padding: 12px;
-            border-radius: 10px;
-            border: 1px solid rgba(52, 152, 219, 0.2);
-        }
-
-        .output-label {
-            font-size: 12px;
-            color: #bdc3c7;
-            margin-bottom: 8px;
-            font-weight: 500;
-        }
-
-        .toggle-switch {
-            position: relative;
-            width: 50px;
-            height: 24px;
-            background: #34495e;
-            border-radius: 15px;
-            cursor: pointer;
-            transition: all 0.3s ease;
-            border: 2px solid rgba(52, 152, 219, 0.3);
-        }
-
-        .toggle-switch.active {
-            background: #3498db;
-            border-color: #3498db;
-        }
-
-        .toggle-switch::before {
-            content: '';
-            position: absolute;
-            top: 2px;
-            left: 2px;
-            width: 16px;
-            height: 16px;
-            background: white;
-            border-radius: 50%;
-            transition: all 0.3s ease;
-            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
-        }
-
-        .toggle-switch.active::before {
-            left: 28px;
-        }
-
-        /* Input Section */
-        .input-section {
-            margin-top: 10px;
-        }
-
-        .input-item {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            background: rgba(52, 73, 94, 0.6);
-            padding: 12px 15px;
-            border-radius: 10px;
-            margin-bottom: 8px;
-            border: 1px solid rgba(52, 152, 219, 0.2);
-        }
-
-        .input-label {
-            font-weight: 600;
-            color: #ecf0f1;
-            min-width: 60px;
-        }
-
-        .input-status {
-            font-size: 14px;
-            color: #95a5a6;
-            margin: 0 15px;
-        }
-
-        .input-value {
-            background: rgba(44, 62, 80, 0.8);
-            border: 1px solid rgba(52, 152, 219, 0.3);
-            border-radius: 6px;
-            color: #ecf0f1;
-            padding: 6px 12px;
-            font-size: 14px;
-            width: 80px;
-            text-align: center;
-        }
-
-
-
-        /* Responsive Design */
-        @media (max-width: 400px) {
-            .container {
-                padding: 0 5px;
-            }
-            
-            .section {
-                padding: 15px;
-                margin-bottom: 10px;
-            }
-            
-            .jog-btn {
-                height: 50px;
-                font-size: 16px;
-            }
-            
-            .motion-params {
-                grid-template-columns: 1fr;
-            }
-        }
-
-        /* Touch feedback */
-        .touch-feedback {
-            position: relative;
-            overflow: hidden;
-        }
-
-        .touch-feedback::after {
-            content: '';
-            position: absolute;
-            top: 50%;
-            left: 50%;
-            width: 0;
-            height: 0;
-            border-radius: 50%;
-            background: rgba(255, 255, 255, 0.4);
-            transform: translate(-50%, -50%);
-            transition: all 0.6s ease;
-        }
-
-        .touch-feedback.touched::after {
-            width: 200px;
-            height: 200px;
-        }
-
-        /* Home Button */
-        .home-btn {
-            background: linear-gradient(135deg, #e67e22, #d35400);
-            border: none;
-            border-radius: 15px;
-            color: white;
-            font-size: 18px;
-            font-weight: 600;
-            height: 60px;
-            width: 100%;
-            cursor: pointer;
-            transition: all 0.2s ease;
-            box-shadow: 0 4px 12px rgba(230, 126, 34, 0.3);
-            position: relative;
-            overflow: hidden;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 10px;
-        }
-
-        .home-btn:active {
-            transform: scale(0.95);
-            box-shadow: 0 2px 8px rgba(230, 126, 34, 0.5);
-        }
-
-        .home-btn:hover {
-            background: linear-gradient(135deg, #d35400, #e67e22);
-            box-shadow: 0 6px 16px rgba(230, 126, 34, 0.4);
-        }
-
-        .home-icon {
-            font-size: 24px;
-            filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.3));
-        }
-
-        .home-btn::before {
-            content: '';
-            position: absolute;
-            top: 50%;
-            left: 50%;
-            width: 0;
-            height: 0;
-            background: rgba(255, 255, 255, 0.3);
-            border-radius: 50%;
-            transform: translate(-50%, -50%);
-            transition: all 0.3s ease;
-        }
-
-        .home-btn:active::before {
-            width: 120px;
-            height: 120px;
-        }
-    </style>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Delta X Web Control</title>
+<style>
+:root{
+    color-scheme:dark;font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;
+    --bg:#11161e;--card:#1a222d;--input:#111923;--line:#38485b;
+    --fg:#f4f7fb;--muted:#afbed0;--blue:#83d2ff;--blue-bg:#162f43;
+    --green:#93e8b7;--green-bg:#173a2d;--warn:#ffd38c;--error:#ffb5b5;
+    background:var(--bg);color:var(--fg);font-variant-numeric:tabular-nums
+}
+*{box-sizing:border-box}
+body{margin:0}
+main{max-width:580px;margin:auto;padding:18px max(14px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left))}
+header,.status-row,.section-title{display:flex;justify-content:space-between;align-items:center;gap:8px}
+header{margin:4px 0 16px}
+.brand{display:flex;align-items:center;gap:10px}
+.brand-mark{display:grid;place-items:center;width:38px;height:38px;border:1px solid #477097;border-radius:10px;background:var(--blue-bg);color:var(--blue);font-weight:750;font-size:24px}
+h1{font-size:20px;line-height:1.15;margin:0}
+.brand small{color:var(--muted)}
+h2{margin:0;font-size:18px}
+h3{margin:0;font-size:14px}
+p{margin:8px 0 0}
+.card,details{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:0 0 12px}
+.pair-card{padding:24px;text-align:center}
+.pair-card p{color:var(--muted)}
+label,.label{font-weight:650}
+.pill{display:inline-flex;align-items:center;gap:5px;min-height:25px;padding:3px 8px;border-radius:99px;background:var(--input);color:var(--muted);font-size:12px;font-weight:650;line-height:1.15}
+.pill.good{background:var(--green-bg);color:var(--green)}
+.pill.warn{background:#382d21;color:var(--warn)}
+input,select,button{font:inherit;color:var(--fg);background:var(--input);border:1px solid var(--line);border-radius:8px;padding:7px 9px;min-height:45px}
+button{cursor:pointer;font-weight:650}
+button:disabled{cursor:default;opacity:.52}
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+form{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}
+input,select{min-width:0;flex:1}
+#robot{display:block;width:100%;margin-top:9px}
+#signout{font-size:13px}
+.feedback{border-left:3px solid var(--line);border-radius:4px;padding:7px 9px;margin:0 0 12px;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.feedback.error{color:var(--error);border-color:var(--error)}
+.grid{display:grid;grid-template-columns:20px repeat(4,minmax(0,1fr));gap:7px;align-items:center;margin-top:12px}
+.grid .group{grid-column:span 2;text-align:center;padding:4px;border-radius:6px;color:var(--muted);background:var(--input);font-size:13px}
+.grid .hold-group{color:var(--blue);background:var(--blue-bg)}
+.grid > button{min-height:52px;font-size:17px;padding-inline:0}
+.grid > .label{align-self:center;color:var(--muted);font-size:13px}
+.hold{background:var(--blue-bg);border-color:#4a7395;touch-action:none;user-select:none;-webkit-touch-callout:none;color:var(--blue)}
+.hold.engaged{background:var(--blue);border-color:var(--blue);color:#0b2031;box-shadow:0 0 0 2px #2775a5}
+.step:not(:disabled):active{background:#294058}
+.rotary{margin-top:10px;display:flex;gap:7px;flex-wrap:wrap}
+.preset-title{border-top:1px solid var(--line);margin-top:14px;padding-top:12px}
+.presets{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:9px}
+@media(min-width:425px){.presets{grid-template-columns:repeat(7,minmax(0,1fr))}}
+.preset{font-size:14px;padding-inline:3px}
+.preset[aria-pressed=true]{background:var(--blue-bg);border-color:var(--blue);color:var(--blue)}
+small{color:var(--muted);font-size:12px}
+summary{padding:4px;cursor:pointer;font-weight:650}
+details:not([open]){padding-block:10px}
+[hidden]{display:none!important}
+</style>
 </head>
 <body>
-
-    
-    <div class="container">
-        <!-- Header -->
-        <div class="header">
-            <h1>Jogging</h1>
+<main>
+<header>
+    <div class="brand"><span class="brand-mark" aria-hidden="true">&Delta;</span><div><h1>Delta X</h1><small>Web Control</small></div></div>
+    <button id="signout" hidden>Disconnect</button>
+</header>
+<section class="card pair-card" id="pair" hidden>
+    <h2>Pair this phone</h2>
+    <p>Scan the QR in Delta X Software → Web Control.</p>
+    <p><small>Use the same Wi-Fi as the computer.</small></p>
+</section>
+<div id="pair-message" class="feedback" role="status" aria-live="polite" hidden></div>
+<div id="panel" hidden>
+    <section class="card">
+        <div class="status-row"><label for="robot">Robot</label><span id="robot-status" class="pill"></span></div>
+        <select id="robot"></select>
+    </section>
+    <section class="card">
+        <div class="section-title"><h2>Move robot</h2><span id="cell-status" class="pill"></span></div>
+        <div class="grid" id="directions">
+            <span></span><span class="group label">Step</span><span class="group hold-group label">Hold · 1 mm</span>
         </div>
-
-        <!-- Jogging Controls -->
-        <div class="section">
-            <div class="jogging-grid">
-                <!-- Row 1 -->
-                <div></div>
-                <button class="jog-btn touch-feedback" data-axis="Y" data-dir="+" 
-                        onclick="startJog('Y+')">Y+</button>
-                <div></div>
-                
-                <!-- Row 2 -->
-                <button class="jog-btn touch-feedback" data-axis="X" data-dir="-" 
-                        onclick="startJog('X-')">X-</button>
-                <div></div>
-                <button class="jog-btn touch-feedback" data-axis="X" data-dir="+" 
-                        onclick="startJog('X+')">X+</button>
-                
-                <!-- Row 3 -->
-                <div></div>
-                <button class="jog-btn touch-feedback" data-axis="Y" data-dir="-" 
-                        onclick="startJog('Y-')">Y-</button>
-                <div></div>
-            </div>
-
-            <!-- Z-axis Controls -->
-            <div style="display: flex; gap: 10px; margin-bottom: 15px;">
-                <button class="jog-btn touch-feedback" style="flex: 1;" 
-                        onclick="startJog('Z+')">Z+</button>
-                <button class="jog-btn touch-feedback" style="flex: 1;" 
-                        onclick="startJog('Z-')">Z-</button>
-            </div>
-
-            <!-- Additional Axis Controls -->
-            <div style="display: flex; gap: 8px; margin-bottom: 15px;">
-                <button class="jog-btn touch-feedback" style="flex: 1; height: 45px; font-size: 14px;" 
-                        onclick="startJog('W+')">W+</button>
-                <button class="jog-btn touch-feedback" style="flex: 1; height: 45px; font-size: 14px;" 
-                        onclick="startJog('U+')">U+</button>
-                <button class="jog-btn touch-feedback" style="flex: 1; height: 45px; font-size: 14px;" 
-                        onclick="startJog('V+')">V+</button>
-            </div>
-            <div style="display: flex; gap: 8px; margin-bottom: 15px;">
-                <button class="jog-btn touch-feedback" style="flex: 1; height: 45px; font-size: 14px;" 
-                        onclick="startJog('W-')">W-</button>
-                <button class="jog-btn touch-feedback" style="flex: 1; height: 45px; font-size: 14px;" 
-                        onclick="startJog('U-')">U-</button>
-                <button class="jog-btn touch-feedback" style="flex: 1; height: 45px; font-size: 14px;" 
-                        onclick="startJog('V-')">V-</button>
-            </div>
-
-            <div class="axis-labels">
-                <span class="axis-label">4-axis</span>
-                <span class="axis-label">5-axis</span>
-                <span class="axis-label">6-axis</span>
-            </div>
-
-            <!-- Home Button -->
-            <div style="margin: 20px 0;">
-                <button class="home-btn touch-feedback" onclick="goHome()">                    
-                    <span>HOME</span>
-                </button>
-            </div>
-
-            <!-- Step Controls -->
-            <div class="step-controls">
-                <span class="step-label">Step</span>
-                <div class="step-buttons">
-                    <button class="step-btn" onclick="setStep(0.1, this)">0.1</button>
-                    <button class="step-btn" onclick="setStep(0.5, this)">0.5</button>
-                    <button class="step-btn active" onclick="setStep(1, this)">1</button>
-                    <button class="step-btn" onclick="setStep(5, this)">5</button>
-                    <button class="step-btn" onclick="setStep(10, this)">10</button>
-                    <button class="step-btn" onclick="setStep(50, this)">50</button>
-                    <button class="step-btn" onclick="setStep(100, this)">100</button>
-                    <span style="color: #bdc3c7; font-size: 14px; margin-left: 10px;">(mm)</span>
-                </div>
-            </div>
-        </div>
-
-        <!-- Motion Parameters -->
-        <div class="section">
-            <div class="section-title">Motion Parameters</div>
-            <div class="motion-params">
-                <div class="param-group">
-                    <div class="param-label">
-                        <span>F</span>
-                        <span class="param-unit">mm/s</span>
-                    </div>
-                    <input type="number" class="param-input" id="feedRate" value="200" min="1" max="1000">
-                </div>
-                <div class="param-group">
-                    <div class="param-label">
-                        <span>S</span>
-                        <span class="param-unit">mm/s</span>
-                    </div>
-                    <input type="number" class="param-input" id="speedRate" value="50" min="1" max="500">
-                </div>
-                <div class="param-group">
-                    <div class="param-label">
-                        <span>A</span>
-                        <span class="param-unit">mm/s²</span>
-                    </div>
-                    <input type="number" class="param-input" id="acceleration" value="1200" min="100" max="5000">
-                </div>
-                <div class="param-group">
-                    <div class="param-label">
-                        <span>J</span>
-                        <span class="param-unit">mm/s³</span>
-                    </div>
-                    <input type="number" class="param-input" id="jerk" value="300000" min="10000" max="1000000">
-                </div>
-            </div>
-        </div>
-
-        <!-- Output Section -->
-        <div class="section">
-            <div class="section-title">Output</div>
-            <div class="output-section">
-                <div class="output-group">
-                    <div class="output-title">Delta X S Output</div>
-                    <div style="margin-bottom: 15px;">
-                        <div style="display: flex; align-items: center; gap: 15px; margin-bottom: 10px;">
-                            <span style="color: #ecf0f1; font-weight: 600;">Custom</span>
-                            <div class="output-item" style="flex-direction: row; gap: 10px;">
-                                <span class="output-label">D0</span>
-                                <div class="toggle-switch" onclick="toggleOutput('D0', this)"></div>
-                            </div>
-                            <div class="output-item" style="flex-direction: row; gap: 10px;">
-                                <span class="output-label">R0</span>
-                                <div class="toggle-switch" onclick="toggleOutput('R0', this)"></div>
-                            </div>
-                        </div>
-                    </div>
-                    <div>
-                        <div style="color: #ecf0f1; font-weight: 600; margin-bottom: 10px;">Digital</div>
-                        <div class="output-controls">
-                            <div class="output-item">
-                                <span class="output-label">D0</span>
-                                <div class="toggle-switch" onclick="toggleOutput('D0', this)"></div>
-                            </div>
-                            <div class="output-item">
-                                <span class="output-label">D1</span>
-                                <div class="toggle-switch" onclick="toggleOutput('D1', this)"></div>
-                            </div>
-                            <div class="output-item">
-                                <span class="output-label">D2</span>
-                                <div class="toggle-switch" onclick="toggleOutput('D2', this)"></div>
-                            </div>
-                            <div class="output-item">
-                                <span class="output-label">D3</span>
-                                <div class="toggle-switch" onclick="toggleOutput('D3', this)"></div>
-                            </div>
-                            <div class="output-item">
-                                <span class="output-label">D4</span>
-                                <div class="toggle-switch" onclick="toggleOutput('D4', this)"></div>
-                            </div>
-                            <div class="output-item">
-                                <span class="output-label">D5</span>
-                                <div class="toggle-switch" onclick="toggleOutput('D5', this)"></div>
-                            </div>
-                            <div class="output-item">
-                                <span class="output-label">D6</span>
-                                <div class="toggle-switch" onclick="toggleOutput('D6', this)"></div>
-                            </div>
-                            <div class="output-item">
-                                <span class="output-label">D7</span>
-                                <div class="toggle-switch" onclick="toggleOutput('D7', this)"></div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <!-- Input Section -->
-        <div class="section">
-            <div class="section-title">Input</div>
-            <div class="input-section">
-                <div style="color: #3498db; font-weight: 600; margin-bottom: 12px; font-size: 16px;">Delta X S Input</div>
-                <div class="input-item">
-                    <span class="input-label">read I0</span>
-                    <span class="input-status">null</span>
-                    <div class="toggle-switch" onclick="toggleInput('I0', this)"></div>
-                    <span style="color: #bdc3c7; font-size: 12px; margin-left: 10px;">wait toggle</span>
-                </div>
-                <div class="input-item">
-                    <span class="input-label">read I1</span>
-                    <span class="input-status">null</span>
-                    <div class="toggle-switch" onclick="toggleInput('I1', this)"></div>
-                    <span style="color: #bdc3c7; font-size: 12px; margin-left: 10px;">wait toggle</span>
-                </div>
-                <div class="input-item">
-                    <span class="input-label">read I2</span>
-                    <span class="input-status">null</span>
-                    <div class="toggle-switch" onclick="toggleInput('I2', this)"></div>
-                    <span style="color: #bdc3c7; font-size: 12px; margin-left: 10px;">wait toggle</span>
-                </div>
-                <div class="input-item">
-                    <span class="input-label">read I3</span>
-                    <span class="input-status">null</span>
-                    <div class="toggle-switch" onclick="toggleInput('I3', this)"></div>
-                    <span style="color: #bdc3c7; font-size: 12px; margin-left: 10px;">wait toggle</span>
-                </div>
-                <div class="input-item">
-                    <span class="input-label">read I4</span>
-                    <span class="input-status">null</span>
-                    <div class="toggle-switch" onclick="toggleInput('I4', this)"></div>
-                    <span style="color: #bdc3c7; font-size: 12px; margin-left: 10px;">wait toggle</span>
-                </div>
-                <div class="input-item">
-                    <span class="input-label">read A0</span>
-                    <span class="input-status">null</span>
-                    <input type="text" class="input-value" placeholder="0 ms" readonly>
-                </div>
-                <div class="input-item">
-                    <span class="input-label">read A1</span>
-                    <span class="input-status">null</span>
-                    <input type="text" class="input-value" placeholder="0 ms" readonly>
-                </div>
-                <div class="input-item">
-                    <span class="input-label">read A2</span>
-                    <span class="input-status">null</span>
-                    <input type="text" class="input-value" placeholder="0 ms" readonly>
-                </div>
-            </div>
-        </div>
-    </div>
-
+        <div class="rotary" id="rotary" aria-label="Rotary step controls"></div>
+        <div class="status-row preset-title"><h3>Step size</h3><small id="step-info"></small></div>
+        <div class="presets" id="presets" aria-label="Step size in millimeters"></div>
+    </section>
+    <div id="messages" class="feedback" role="status" aria-live="polite" hidden></div>
+    <details>
+        <summary>Home, motion settings and I/O</summary>
+        <p><button id="home">Home robot</button></p>
+        <form id="motion-form">
+            <label for="parameter">Setting</label>
+            <select id="parameter">
+                <option value="G01 F">Feed rate (mm/s)</option>
+                <option value="M205 S">Start speed (mm/s)</option>
+                <option value="M204 A">Acceleration (mm/s²)</option>
+                <option value="G01 J">Jerk (mm/s³)</option>
+            </select>
+            <input id="parameter-value" type="number" min="0" step="any" aria-label="Setting value" required>
+            <button data-robot-command type="submit">Apply</button>
+        </form>
+        <form id="input-form">
+            <label for="input-pin">Input</label>
+            <input id="input-pin" placeholder="I0" pattern="[IA][0-9]{1,2}" maxlength="3" required>
+            <button data-robot-command type="submit">Read</button>
+        </form>
+        <form id="output-form">
+            <label for="output-pin">Output</label>
+            <input id="output-pin" placeholder="D0" pattern="[DR][0-9]{1,2}" maxlength="3" required>
+            <button data-robot-command type="submit" value="M03">On</button>
+            <button data-robot-command type="submit" value="M05">Off</button>
+        </form>
+    </details>
+    <details>
+        <summary>Device command</summary>
+        <form id="command-form">
+            <label for="target">Device</label><select id="target"></select>
+            <input id="command" aria-label="One G-code command" placeholder="G-code" maxlength="79" required>
+            <button type="submit">Send</button>
+        </form>
+    </details>
+</div>
+</main>
 <script>
-                 /*
-          * JOGGING CONTROL VIA SOFTWARE BUTTONS
-          * 
-          * This interface sends single button click events to the Delta-X software
-          * instead of sending G-code directly. Each click triggers one step movement.
-          * 
-          * Button mappings:
-          * - X+/X- : pbRight/pbLeft
-          * - Y+/Y- : pbForward/pbBackward
-          * - Z+/Z- : pbUp/pbDown
-          * - W+/W- : pbPlusRoll/pbSubRoll
-          * - U+/U- : pbPlusYaw/pbSubYaw
-          * - V+/V- : pbPlusPitch/pbSubPitch
-          * - HOME : pbHome
-          * 
-          * Step control maps to radio buttons rb01, rb05, rb10, rb50, rb100, rb500, rb1000
-          * Motion parameters map to leVelocity, leStartSpeed, leAccel, leJerk
-          * Output control maps to checkbox cbD0-cbD7, cbDx, cbRx
-          * 
-          * Each button click = one step movement in the selected direction
-          */
-        
-        // Server configuration
-        const SERVER_HOST = window.location.hostname || '127.0.0.1';
-        const SERVER_PORT = '5000';  // Use WebServer port instead of TCP Server port
-        
-        let currentStep = 1;
+"use strict";
+const byId = id => document.getElementById(id);
+const panel = byId("panel"), messages = byId("messages"), pairMessage = byId("pair-message");
+const robot = byId("robot"), target = byId("target");
+let sessionActive = false, status = null, active = null, pending = false, holdDisplay = false, reading = false;
+let pollTimer = 0;
+const stepPresetValues = [0.1, 0.5, 1, 5, 10, 50, 100];
+function message(text, error = false) {
+    const region = panel.hidden ? pairMessage : messages;
+    const other = panel.hidden ? messages : pairMessage;
+    if (region.textContent !== text) region.textContent = text;
+    region.classList.toggle("error", error);
+    region.hidden = !text;
+    other.hidden = true;
+}
+function id() {
+    return Array.from(crypto.getRandomValues(new Uint32Array(4)), x => x.toString(16).padStart(8, "0")).join("");
+}
+async function post(path, body, opts = {}) {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), opts.timeout || 1700);
+    try {
+        const response = await fetch("/api/v1/" + path, {
+            method: "POST", credentials: "same-origin", cache: "no-store", keepalive: opts.keepalive || false,
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify(body), signal: abort.signal
+        });
+        const data = await response.json();
+        if (!response.ok || data.ok !== true) {
+            const error = new Error(data.error?.message || "Control request failed.");
+            error.code = data.error?.code;
+            throw error;
+        }
+        return data.result;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+const api = (op, args = {}, opts = {}) => post("control", {op, ...args}, opts);
+function fillSelect(element, entries) {
+    const before = element.value;
+    const signature = JSON.stringify(entries.map(({id, connected}) => [id, connected]));
+    if (element.dataset.devices === signature) return;
+    element.dataset.devices = signature;
+    const blank = document.createElement("option");
+    blank.value = "";
+    blank.textContent = "Select device";
+    element.replaceChildren(blank, ...entries.map(device => {
+        const option = document.createElement("option");
+        option.value = device.id;
+        option.disabled = !device.connected;
+        const display = device.id.replace(/^robot(\d+)$/, (_, n) => "Robot " + (Number(n) + 1));
+        option.textContent = display + (device.connected ? "" : " · Offline");
+        return option;
+    }));
+    if (before && entries.some(device => device.id === before)) element.value = before;
+    else if (!element.dataset.initialized && entries.filter(device => device.connected).length === 1)
+        element.value = entries.find(device => device.connected).id;
+    else element.value = "";
+    if (entries.length) element.dataset.initialized = "1";
+}
+function render() {
+    const devices = status?.devices || [];
+    fillSelect(robot, devices.filter(device => device.id.startsWith("robot")));
+    fillSelect(target, devices);
+    const current = devices.find(device => device.id === robot.value);
+    const available = current?.connected && status?.cell === "Ready";
+    const busy = !!active || pending || status?.jogBusy;
+    const robotStatus = byId("robot-status"), cellStatus = byId("cell-status");
+    robotStatus.textContent = !status ? "Unavailable" : current?.connected ? "● Connected" :
+        current ? "○ Offline" : "Select robot";
+    robotStatus.classList.toggle("good", !!current?.connected && !!status);
+    cellStatus.textContent = active ? "Hold active" : pending ? "Command active" : status?.jogBusy ? "Finishing move" :
+        status?.cell === "Ready" ? "Ready" : (status?.cell || "No connection");
+    cellStatus.classList.toggle("good", !!available && !busy);
+    cellStatus.classList.toggle("warn", !!status && (!available || !!busy));
+    for (const button of document.querySelectorAll(".grid button,.preset,.rotary button"))
+        button.disabled = !available || (busy && button !== active?.button);
+    for (const button of document.querySelectorAll(".rotary button"))
+        button.hidden = !current?.rotaryAxes?.includes(button.dataset.axis);
+    byId("home").disabled = !available || busy;
+    for (const button of document.querySelectorAll("[data-robot-command]")) button.disabled = !available || busy;
+    byId("command-form").querySelector("button").disabled =
+        !devices.some(device => device.id === target.value && device.connected) || busy || status?.cell !== "Ready";
+    robot.disabled = !!active || pending;
+    const normal = current?.step;
+    const shown = holdDisplay ? 1 : normal;
+    for (const preset of document.querySelectorAll(".preset"))
+        preset.setAttribute("aria-pressed", Math.abs(Number(preset.dataset.step) - shown) < .00001);
+    byId("step-info").textContent = holdDisplay ? "Hold step: 1 mm" :
+        normal == null ? "No robot selected" : Number(normal.toPrecision(6)) + " mm";
+}
+function showPair(text = "", error = false) {
+    sessionActive = false;
+    clearInterval(pollTimer);
+    status = null;
+    holdDisplay = false;
+    byId("pair").hidden = false;
+    byId("signout").hidden = true;
+    panel.hidden = true;
+    message(text, error);
+}
+async function refresh() {
+    if (!sessionActive || active || pending || reading) return;
+    reading = true;
+    try {
+        const next = await api("status");
+        if (!sessionActive || active || pending) return;
+        const wasOffline = !status;
+        status = next;
+        render();
+        if (wasOffline) message("");
+    } catch (e) {
+        if (!sessionActive || active) return;
+        if (e.code === "session_required") {
+            showPair("Session expired. Scan a new QR.", true);
+            return;
+        }
+        status = null;
+        render();
+        message(e.message || "Connection lost.", true);
+    } finally { reading = false; }
+}
+async function openSession(code) {
+    if (code !== null) message("Pairing…");
+    try {
+        if (code !== null) await post("pair", {code});
+        status = await api("status");
+        sessionActive = true;
+        byId("pair").hidden = true;
+        byId("signout").hidden = false;
+        panel.hidden = false;
+        render();
+        message("");
+        clearInterval(pollTimer);
+        pollTimer = setInterval(refresh, 1000);
+    } catch (e) {
+        const unpaired = code === null && e.code === "session_required";
+        showPair(unpaired ? "" : e.message || "Could not connect. Scan a new QR.", !unpaired);
+    }
+}
+byId("signout").addEventListener("click", () => {
+    endHold();
+    showPair("Disconnected.");
+    post("session/end", {}, {keepalive: true})
+        .catch(() => message("Could not confirm disconnect. Close this tab.", true));
+});
+robot.addEventListener("change", () => { holdDisplay = false; render(); });
+target.addEventListener("change", render);
 
-        // Initialize
-        document.addEventListener('DOMContentLoaded', function() {
-            // Prevent context menu on long press
-            document.addEventListener('contextmenu', function(e) {
+async function activity(op, args) {
+    if (!sessionActive || pending || active) return;
+    pending = true;
+    if (op === "jog.step") holdDisplay = false;
+    render();
+    try {
+        const result = await api(op, {id: id(), ...args});
+        if (result.step != null) {
+            const item = status?.devices.find(device => device.id === args.device);
+            if (item) item.step = result.step;
+            holdDisplay = false;
+            render();
+        }
+        if (result.commandId) {
+            message("Command accepted.");
+            // Poll the broker result; never retry a motion command automatically.
+            for (let i = 0; i < 240 && sessionActive; ++i) {
+                const state = await api("command.status", {commandId: result.commandId});
+                if (state.state !== "pending") {
+                    message(state.state === "completed" ? (state.detail || "Completed.") : state.detail,
+                            state.state !== "completed");
+                    return;
+                }
+                await new Promise(resolve => setTimeout(resolve, 500));
+            }
+            message("No completion received yet. Check the machine before retrying.", true);
+        } else message("Step size updated.");
+    } catch (e) { message(e.message || "Request failed. Check the robot.", true); }
+    finally { pending = false; refresh(); }
+}
+function endHold() {
+    const held = active;
+    if (!held) return;
+    active = null;
+    clearTimeout(held.next);
+    held.button.classList.remove("engaged");
+    held.button.setAttribute("aria-pressed", "false");
+    // Do not admit a Step until the authoritative server status has caught up.
+    if (status) status.jogBusy = true;
+    if (held.lease) {
+        api("jog.stop", {lease: held.lease}, {keepalive: true}).then(result => {
+            if (!sessionActive) return;
+            message(result.state === "draining" ? "Finishing the last 1 mm move." : "");
+            refresh();
+        }).catch(() => { if (sessionActive) message("Hold heartbeat stopped. Check the machine.", true); });
+    }
+    render();
+}
+async function pulse(held) {
+    if (active !== held) return;
+    try {
+        await api("jog.pulse", {lease: held.lease}, {timeout: 650});
+        if (active === held) held.next = setTimeout(() => pulse(held), 105);
+    } catch (e) {
+        if (active === held) {
+            endHold();
+            message(e.message || "Hold timed out.", true);
+        }
+    }
+}
+async function beginHold(button, direction, pointer) {
+    if (!sessionActive || active || pending || button.disabled || !robot.value) return;
+    const held = {button, pointer, lease: "", next: 0};
+    active = held;
+    button.classList.add("engaged");
+    button.setAttribute("aria-pressed", "true");
+    render();
+    try {
+        const prepared = await api("jog.prepare", {device: robot.value, direction}, {timeout: 850});
+        held.lease = prepared.lease;
+        if (active !== held) {
+            await api("jog.stop", {lease: held.lease}, {keepalive: true});
+            return;
+        }
+        holdDisplay = true;
+        message("Hold active · 1 mm");
+        render();
+        pulse(held);
+    } catch (e) {
+        if (active === held) endHold();
+        message(e.message || "Hold could not start.", true);
+    }
+}
+
+for (const axis of "XYZ") {
+    const title = document.createElement("span");
+    title.className = "label";
+    title.textContent = axis;
+    byId("directions").append(title);
+    for (const mode of ["step", "hold"]) for (const sign of ["-", "+"]) {
+        const button = document.createElement("button");
+        const direction = axis + sign;
+        button.type = "button";
+        button.className = mode;
+        button.textContent = axis + (sign === "-" ? "−" : "+");
+        button.setAttribute("aria-label", (mode === "hold" ? "Hold to move " : "Step ") + button.textContent);
+        if (mode === "step") button.addEventListener("click", () => activity("jog.step", {device: robot.value, direction}));
+        else {
+            button.setAttribute("aria-pressed", "false");
+            button.addEventListener("pointerdown", e => {
+                if (e.button !== 0 || !e.isPrimary || active || button.disabled) return;
                 e.preventDefault();
+                try { button.setPointerCapture(e.pointerId); } catch (_) { return; }
+                beginHold(button, direction, e.pointerId);
             });
-            
-            // Add touch feedback
-            document.querySelectorAll('.touch-feedback').forEach(element => {
-                element.addEventListener('touchstart', function() {
-                    this.classList.add('touched');
-                    setTimeout(() => {
-                        this.classList.remove('touched');
-                    }, 600);
-                });
+            for (const event of ["pointerup", "pointercancel", "lostpointercapture"])
+                button.addEventListener(event, e => { if (active?.pointer === e.pointerId) endHold(); });
+            button.addEventListener("pointermove", e => {
+                if (active?.pointer !== e.pointerId) return;
+                const bounds = button.getBoundingClientRect();
+                if (e.clientX < bounds.left || e.clientX > bounds.right ||
+                    e.clientY < bounds.top || e.clientY > bounds.bottom) endHold();
             });
-        });
-
-        // Generic function to send data to server
-        function sendToServer(data) {
-            return new Promise((resolve, reject) => {
-                const xhr = new XMLHttpRequest();
-                xhr.open("POST", `http://${SERVER_HOST}:${SERVER_PORT}`, true);
-  xhr.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
-                xhr.timeout = 3000;
-                
-  xhr.onreadystatechange = function() {
-                    if (this.readyState == 4) {
-                        if (this.status == 200) {
-                            console.log('Success:', this.responseText);
-                            resolve(this.responseText);
-                        } else {
-                            console.error('Error:', this.status);
-                            reject(new Error(`HTTP ${this.status}`));
-                        }
-                    }
-                };
-                
-                xhr.onerror = function() {
-                    reject(new Error('Network error'));
-                };
-                
-                xhr.ontimeout = function() {
-                    reject(new Error('Timeout'));
-                };
-                
-                xhr.send(data);
-                console.log('Sent:', data);
+            button.addEventListener("keydown", e => {
+                if (e.code !== "Space" || e.repeat) return;
+                e.preventDefault();
+                beginHold(button, direction, "key");
             });
-        }
-
-
-
-        // Jogging functions
-        function startJog(direction) {
-            // Map direction to button names
-            const buttonMap = {
-                'X+': 'pbRight',
-                'X-': 'pbLeft', 
-                'Y+': 'pbForward',
-                'Y-': 'pbBackward',
-                'Z+': 'pbUp',
-                'Z-': 'pbDown',
-                'W+': 'pbPlusRoll',
-                'W-': 'pbSubRoll',
-                'U+': 'pbPlusYaw',
-                'U-': 'pbSubYaw',
-                'V+': 'pbPlusPitch',
-                'V-': 'pbSubPitch'
-            };
-            
-            const buttonName = buttonMap[direction];
-            if (!buttonName) return;
-            
-            // Send single button click event
-            sendToServer(`Event=QToolButton,${buttonName},click`);
-        }
-
-        function stopJog() {
-            // No need to do anything since we only send single clicks
-            // This function is kept for compatibility with the HTML event handlers
-        }
-
-        function sendJogCommand(direction) {
-            // This function is no longer needed as we're using button press events
-            // But keeping it for backward compatibility
-            const buttonMap = {
-                'X+': 'pbRight',
-                'X-': 'pbLeft', 
-                'Y+': 'pbForward',
-                'Y-': 'pbBackward',
-                'Z+': 'pbUp',
-                'Z-': 'pbDown',
-                'W+': 'pbPlusRoll',
-                'W-': 'pbSubRoll',
-                'U+': 'pbPlusYaw',
-                'U-': 'pbSubYaw',
-                'V+': 'pbPlusPitch',
-                'V-': 'pbSubPitch'
-            };
-            
-            const buttonName = buttonMap[direction];
-            if (buttonName) {
-                sendToServer(`Event=QToolButton,${buttonName},click`);
-            }
-        }
-
-        // Step control
-        function setStep(step, element) {
-            currentStep = step;
-            
-            // Update active button
-            document.querySelectorAll('.step-btn').forEach(btn => {
-                btn.classList.remove('active');
+            button.addEventListener("keyup", e => {
+                if (e.code === "Space" && active?.pointer === "key") { e.preventDefault(); endHold(); }
             });
-            
-            // Add active class to clicked button
-            if (element) {
-                element.classList.add('active');
-            } else {
-                // Fallback: find button by step value
-                document.querySelectorAll('.step-btn').forEach(btn => {
-                    if (btn.textContent == step.toString()) {
-                        btn.classList.add('active');
-                    }
-                });
-            }
-            
-            // Map step to corresponding radio button
-            const stepButtonMap = {
-                0.1: 'rb01',
-                0.5: 'rb05', 
-                1: 'rb10',
-                5: 'rb50',
-                10: 'rb100',
-                50: 'rb500',
-                100: 'rb1000'
-            };
-            
-            const radioButtonName = stepButtonMap[step];
-            if (radioButtonName) {
-                // Send radio button selection event
-                sendToServer(`Event=QRadioButton,${radioButtonName},check`);
-                console.log(`Step changed to ${step}mm, mapped to ${radioButtonName}`);
-            }
+            button.addEventListener("blur", () => { if (active?.pointer === "key") endHold(); });
         }
+        byId("directions").append(button);
+    }
+}
+for (const mm of stepPresetValues) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "preset";
+    button.dataset.step = mm;
+    button.textContent = mm;
+    button.addEventListener("click", () => activity("step.set", {device: robot.value, mm}));
+    byId("presets").append(button);
+}
+for (const axis of "WUV") for (const sign of ["-", "+"]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.axis = axis;
+    button.textContent = axis + (sign === "-" ? "−" : "+");
+    button.addEventListener("click", () => activity("jog.step", {device: robot.value, direction: axis + sign}));
+    byId("rotary").append(button);
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) endHold(); });
+window.addEventListener("blur", endHold);
+window.addEventListener("pagehide", endHold);
+window.addEventListener("offline", endHold);
+byId("home").addEventListener("click", () => {
+    if (confirm("Home the selected robot? Clear the work area first."))
+        activity("device.command", {device: robot.value, command: "G28"});
+});
+byId("command-form").addEventListener("submit", e => {
+    e.preventDefault();
+    activity("device.command", {device: target.value, command: byId("command").value.trim().toUpperCase()});
+});
+byId("motion-form").addEventListener("submit", e => {
+    e.preventDefault();
+    const parameter = byId("parameter").value;
+    const value = byId("parameter-value").value.trim();
+    if (!/^[0-9]+(?:\.[0-9]+)?$/.test(value)) { message("Enter a nonnegative decimal.", true); return; }
+    activity("device.command", {device: robot.value, command: parameter + value});
+});
+byId("input-form").addEventListener("submit", e => {
+    e.preventDefault();
+    activity("device.command", {device: robot.value, command: "M07 " + byId("input-pin").value});
+});
+byId("output-form").addEventListener("submit", e => {
+    e.preventDefault();
+    if (e.submitter?.value !== "M03" && e.submitter?.value !== "M05") return;
+    activity("device.command", {device: robot.value, command: e.submitter.value + " " + byId("output-pin").value});
+});
 
-        // Output control
-        function toggleOutput(outputName, element) {
-            const isActive = element.classList.contains('active');
-            element.classList.toggle('active');
-            
-            const state = !isActive;
-            // Send checkbox click event to software
-            sendToServer(`Event=QCheckBox,cb${outputName},click`);
-        }
-
-        // Input control
-        function toggleInput(inputName, element) {
-            element.classList.toggle('active');
-            // Send input read request to software
-            sendToServer(`#${inputName}`);
-        }
-
-        // Home function
-        function goHome() {
-            console.log('goHome() function called');
-            // Send home command to software - pbHome is QToolButton but connected as QPushButton
-            const command = 'Event=QToolButton,pbHome,click';
-            console.log('Sending command:', command);
-            console.log('To server:', `${SERVER_HOST}:${SERVER_PORT}`);
-            
-            sendToServer(command)
-                .then(response => {
-                    console.log('Home command successful:', response);
-                })
-                .catch(error => {
-                    console.error('Home command failed:', error);
-                });
-        }
-
-        // Motion parameter updates
-        document.getElementById('feedRate').addEventListener('change', function() {
-            // Set velocity (F parameter)
-            sendToServer(`leVelocity=${this.value}`);
-        });
-
-        document.getElementById('speedRate').addEventListener('change', function() {
-            // Set start speed (S parameter)
-            sendToServer(`leStartSpeed=${this.value}`);
-        });
-
-        document.getElementById('acceleration').addEventListener('change', function() {
-            // Set acceleration (A parameter)
-            sendToServer(`leAccel=${this.value}`);
-        });
-
-        document.getElementById('jerk').addEventListener('change', function() {
-            // Set jerk (J parameter)
-            sendToServer(`leJerk=${this.value}`);
-        });
-
-        // Prevent zoom on double tap
-        let lastTouchEnd = 0;
-        document.addEventListener('touchend', function (event) {
-            const now = (new Date()).getTime();
-            if (now - lastTouchEnd <= 300) {
-                event.preventDefault();
-            }
-            lastTouchEnd = now;
-        }, false);
-
-        // Handle orientation change
-        window.addEventListener('orientationchange', function() {
-            setTimeout(() => {
-                window.scrollTo(0, 0);
-            }, 100);
-        });
+// The one-use QR code stays out of the page GET and the browser history.
+const pairingCode = new URLSearchParams(location.hash.slice(1)).get("pair");
+if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+openSession(pairingCode);
 </script>
 </body>
 </html>
-
-
-<!-- <!DOCTYPE html>
-<html lang="vi">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Robot Control Web Page</title>
-    <script src="https://ajax.googleapis.com/ajax/libs/jquery/3.6.3/jquery.min.js"></script>
-</head>
-<body>
-  <h1>Robot Control Web Page</h1>
-  <button id="btn-left">Move Left</button>
-  <button id="btn-right">Move Right</button>
-
-  <script>
-  $(document).ready(function() {
-    $("#btn-left").click(function() {
-      // Send the "move left" message to the server.
-      $.ajax({
-        url: "http://192.168.1.8:8844",
-        method: "POST",
-        data: {
-          command: "move left"
-        }
-      });
-    });
-
-    $("#btn-right").click(function() {
-      // Send the "move right" message to the server.
-      $.ajax({
-        url: "http://192.168.1.8:8844",
-        method: "POST",
-        data: {
-          command: "move right"
-        }
-      });
-    });
-  });
-  </script>
-</body>
-</html> -->

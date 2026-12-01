@@ -506,6 +506,10 @@ private slots:
         broker.HandleDeviceResponse("robot1", "Ok");
         broker.HandleDeviceResponse("robot1", "nan,0,0");
         QVERIFY(!control.ready());
+        QVERIFY(broker.hasActiveCommand("robot1"));
+        QTRY_VERIFY_WITH_TIMEOUT(!broker.hasActiveCommand("robot1"), 4000);
+        QVERIFY(!control.start());
+        QVERIFY(broker.ResetDeviceCommunication("robot1"));
         initialize(broker, control);
         QVERIFY(control.beginHold());
         control.addInput(20, 0, 0);

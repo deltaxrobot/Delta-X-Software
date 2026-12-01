@@ -1,0 +1,31 @@
+; DESIGN DRAFT — not runnable by the current G-Script interpreter.
+; Delta X 2, camera-only belt observation. This worker sends no motion or I/O.
+; The conveyor is started separately and stays running during the pick cycle.
+; Timer, event subscriptions and Pvision* calls are proposed interfaces.
+
+ON Program.Started CALL StartVision
+ON Timer.Tick("inspection") CALL RequestInspection
+ON Vision.DetectionsReady(0) CALL UpdateTracks
+ON Vision.Failed(0) CALL VisionFailed
+
+FUNCTION StartVision(event)
+    ; Load the verified camera, calibration and tracking settings before ticking.
+    M98 PvalidateMovingPickProfile("vision")
+    M98 PstartTimer("inspection", #MovingPick.CapturePeriodMs)
+ENDFUNCTION
+
+FUNCTION RequestInspection(event)
+    ; Returns after enqueueing or skipping. At most one inspection is in flight.
+    ; Do not use PcaptureAndDetect here: its current tracking path expects encoder samples.
+    M98 PvisionRequestIfIdle(0)
+ENDFUNCTION
+
+FUNCTION UpdateTracks(event)
+    ; Use capture time, calibrated XY and stable object IDs. An empty frame is valid.
+    ; Emit Tracking.FrameReady only after committing this same inspection frame.
+    M98 PvisionUpdateTracks(#event)
+ENDFUNCTION
+
+FUNCTION VisionFailed(event)
+    M98 Passert(0, "Moving pick: inspection failed")
+ENDFUNCTION

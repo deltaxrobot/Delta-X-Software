@@ -117,6 +117,7 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     ui.frame_23->hide();
     auto* connectionRow = new QHBoxLayout;
     auto* selectedLabel = new QLabel(text("Robot"));
+    selectedLabel->setObjectName(QStringLiteral("activeRobotName"));
     selectedLabel->setBuddy(ui.cbSelectedRobot);
     connectionRow->addWidget(selectedLabel);
     ui.cbSelectedRobot->setMinimumWidth(110);
@@ -143,7 +144,7 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     auto* tabs = new QTabWidget(ui.tRobot);
     tabs->setObjectName("robotControlTabs");
     tabs->setDocumentMode(true);
-    auto* control = page(tabs, "Control", "robotControlPage");
+    auto* control = page(tabs, "Manual control", "robotControlPage");
     auto* io = page(tabs, "I/O", "robotIoPage");
     auto* setup = page(tabs, "Setup", "robotSetupPage");
     root->addWidget(tabs, 1);
@@ -199,13 +200,13 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
 
     auto* jogging = resetPanel(ui.frame_30);
     ui.robotTitile_4->hide();
-    auto* jogTitle = new QLabel(text("Jogging"));
+    auto* jogTitle = new QLabel(text("Move robot"));
     jogTitle->setProperty("robotSectionTitle", true);
     jogging->addWidget(jogTitle);
     const QList<QPair<QToolButton*, QString>> jogCaptions = {
-        {ui.pbLeft, "X −"}, {ui.pbRight, "X +"},
-        {ui.pbForward, "Y +"}, {ui.pbBackward, "Y −"},
-        {ui.pbUp, "Z +"}, {ui.pbDown, "Z −"},
+        {ui.tbStepXMinus, "X −"}, {ui.tbStepXPlus, "X +"},
+        {ui.tbStepYPlus, "Y +"}, {ui.tbStepYMinus, "Y −"},
+        {ui.tbStepZPlus, "Z +"}, {ui.tbStepZMinus, "Z −"},
         {ui.pbSubRoll, "W −"}, {ui.pbPlusRoll, "W +"},
         {ui.pbSubYaw, "U −"}, {ui.pbPlusYaw, "U +"},
         {ui.pbSubPitch, "V −"}, {ui.pbPlusPitch, "V +"},
@@ -214,6 +215,20 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
         caption.first->setText(caption.second);
         caption.first->setAccessibleName(text("Jog ") + caption.second);
         caption.first->setToolTip(text("Move one step: ") + caption.second);
+    }
+    // Keep the slim hold controls unlabeled visually. Give each control
+    // a short accessible name and an explicit instruction on release.
+    const QList<QPair<QToolButton*, QString>> holdControls = {
+        {ui.tbHoldXMinus, "X−"}, {ui.tbHoldXPlus, "X+"},
+        {ui.tbHoldYMinus, "Y−"}, {ui.tbHoldYPlus, "Y+"},
+        {ui.tbHoldZMinus, "Z−"}, {ui.tbHoldZPlus, "Z+"},
+    };
+    const QString releaseHint = text("Release the button to stop.");
+    for (const auto& control : holdControls) {
+        const QString name = text("Hold to move %1").arg(control.second);
+        control.first->setAccessibleName(name);
+        control.first->setAccessibleDescription(releaseHint);
+        control.first->setToolTip(name + QStringLiteral(". ") + releaseHint);
     }
     auto* cluster = resetPanel(ui.frame_31);
     cluster->setContentsMargins(0, 0, 0, 0);
@@ -224,19 +239,19 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     auto* xyzGrid = new QGridLayout(xyz);
     xyzGrid->setContentsMargins(0, 0, 0, 0);
     xyzGrid->setSpacing(6);
-    xyzGrid->addWidget(ui.pbContinuousForward, 0, 2);
-    xyzGrid->addWidget(ui.pbForward, 1, 2);
-    xyzGrid->addWidget(ui.pbContinuousLeft, 2, 0);
-    xyzGrid->addWidget(ui.pbLeft, 2, 1);
-    xyzGrid->addWidget(ui.pbRight, 2, 3);
-    xyzGrid->addWidget(ui.pbContinuousRight, 2, 4);
-    xyzGrid->addWidget(ui.pbBackward, 3, 2);
-    xyzGrid->addWidget(ui.pbContinuousBackward, 4, 2);
+    xyzGrid->addWidget(ui.tbHoldYPlus, 0, 2);
+    xyzGrid->addWidget(ui.tbStepYPlus, 1, 2);
+    xyzGrid->addWidget(ui.tbHoldXMinus, 2, 0);
+    xyzGrid->addWidget(ui.tbStepXMinus, 2, 1);
+    xyzGrid->addWidget(ui.tbStepXPlus, 2, 3);
+    xyzGrid->addWidget(ui.tbHoldXPlus, 2, 4);
+    xyzGrid->addWidget(ui.tbStepYMinus, 3, 2);
+    xyzGrid->addWidget(ui.tbHoldYMinus, 4, 2);
     xyzGrid->setColumnMinimumWidth(5, 10);
-    xyzGrid->addWidget(ui.pbContinuousUp, 0, 6);
-    xyzGrid->addWidget(ui.pbUp, 1, 6);
-    xyzGrid->addWidget(ui.pbDown, 3, 6);
-    xyzGrid->addWidget(ui.pbContinuousDown, 4, 6);
+    xyzGrid->addWidget(ui.tbHoldZPlus, 0, 6);
+    xyzGrid->addWidget(ui.tbStepZPlus, 1, 6);
+    xyzGrid->addWidget(ui.tbStepZMinus, 3, 6);
+    xyzGrid->addWidget(ui.tbHoldZMinus, 4, 6);
     clusterRow->addWidget(xyz, 0, Qt::AlignLeft | Qt::AlignVCenter);
     auto* rotary = new QWidget(ui.frame_31);
     rotary->setObjectName("robotRotaryJog");
@@ -384,5 +399,17 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     setupLayout->addWidget(ui.frame_22);
     setupLayout->addStretch();
     ui.scrollArea_2->hide();
+    // QStackedLayout normally uses the widest page, even when it is hidden.
+    // Let Robot fit the dock instead of inheriting a wider device form's minimum.
+    const auto fitActiveDevice = [tabs = ui.twDevices](int current) {
+        for (int i = 0; i < tabs->count(); ++i) {
+            auto* page = tabs->widget(i);
+            auto policy = page->sizePolicy();
+            policy.setHorizontalPolicy(i == current ? QSizePolicy::Preferred : QSizePolicy::Ignored);
+            page->setSizePolicy(policy);
+        }
+    };
+    QObject::connect(ui.twDevices, &QTabWidget::currentChanged, ui.twDevices, fitActiveDevice);
+    fitActiveDevice(ui.twDevices->currentIndex());
     UiTheme::polishWidgetTree(ui.tRobot);
 }
