@@ -12,6 +12,33 @@
 #include <opencv2/objdetect.hpp>
 #endif
 
+#include <atomic>
+#include <memory>
+
+class PhonePairingJob final : public QObject
+{
+    Q_OBJECT
+public:
+    void run(QPointer<PhoneCameraServer> server, QHostAddress address, QString certificate,
+             QString key, const std::shared_ptr<std::atomic_bool>& cancelled)
+    {
+        if (!server || cancelled->load(std::memory_order_acquire)) { deleteLater(); return; }
+        setParent(server);
+        QString error;
+        const bool ok = server->start(address, 0, certificate, key, &error);
+        emit completed(ok, error, ok ? server->pairingUrl() : QString());
+        deleteLater();
+    }
+signals:
+    void completed(bool ok, QString error, QString link);
+};
+struct PhonePairingUiState
+{
+    quint64 generation = 0;
+    bool ready = false;
+    std::shared_ptr<std::atomic_bool> cancelled;
+};
+
 PhoneCameraDialog::PhoneCameraDialog(PhoneCameraServer* server, QWidget* parent)
     : QDialog(parent), m_server(server)
 {
@@ -249,12 +276,17 @@ PhoneCameraDialog::PhoneCameraDialog(PhoneCameraServer* server, QWidget* parent)
             [url] { QApplication::clipboard()->setText(url->text()); });
     connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
     connect(server, &PhoneCameraServer::statusChanged, status, &QLabel::setText);
-    connect(server, &PhoneCameraServer::pairedChanged, this,
-            [this](bool connected)
-            {
-                if (connected)
-                    accept();
-            });
+    auto pairing = std::make_shared<PhonePairingUiState>();
+    connect(this, &QObject::destroyed, [pairing] {
+        if (pairing->cancelled) pairing->cancelled->store(true, std::memory_order_release);
+    });
+    connect(this, &QDialog::finished, this, [pairing] {
+        ++pairing->generation;
+        if (pairing->cancelled) pairing->cancelled->store(true, std::memory_order_release);
+    });
+    connect(server, &PhoneCameraServer::pairedChanged, this, [this, pairing](bool connected) {
+        if (connected && pairing->ready) accept();
+    });
     connect(start, &QPushButton::clicked, this,
             [=]
             {
@@ -264,55 +296,78 @@ PhoneCameraDialog::PhoneCameraDialog(PhoneCameraServer* server, QWidget* parent)
                     status->setText(tr("Select an active Wi-Fi or Ethernet interface."));
                     return;
                 }
-                bool ok = false;
-                QString error, link;
+                if (pairing->cancelled) pairing->cancelled->store(true, std::memory_order_release);
+                pairing->cancelled = std::make_shared<std::atomic_bool>(false);
+                pairing->ready = false;
+                const auto cancelled = pairing->cancelled;
+                const auto generation = ++pairing->generation;
                 const QString certificatePath = cert->text(), privateKeyPath = key->text();
-                QMetaObject::invokeMethod(
-                    m_server,
-                    [&]
-                    {
-                        ok = m_server->start(address, 0, certificatePath, privateKeyPath, &error);
-                        link = m_server->pairingUrl();
-                    },
-                    m_server->thread() == QThread::currentThread() ? Qt::DirectConnection
-                                                                   : Qt::BlockingQueuedConnection);
-                if (!ok)
-                {
-                    status->setText(error);
-                    setupToggle->setChecked(true);
-                    return;
-                }
-                QSettings preferences;
-                preferences.setValue("PhoneCamera/Certificate", cert->text());
-                preferences.setValue("PhoneCamera/Key", key->text());
-                url->setText(link);
-                url->setCursorPosition(0);
-                copy->setEnabled(true);
-                start->setText(tr("New QR"));
-                setupToggle->setChecked(false);
+                start->setEnabled(false);
+                start->setText(tr("Starting…"));
+                copy->setEnabled(false); url->clear(); qr->setText(tr("Starting…"));
+                auto* deadline = new QTimer(this);
+                deadline->setSingleShot(true);
+                connect(deadline, &QTimer::timeout, this, [=] {
+                    deadline->deleteLater();
+                    if (generation != pairing->generation) return;
+                    ++pairing->generation;
+                    cancelled->store(true, std::memory_order_release);
+                    start->setEnabled(true); start->setText(tr("Start pairing"));
+                    status->setText(tr("Camera busy. Retry pairing."));
+                    QMetaObject::invokeMethod(m_server, &PhoneCameraServer::stop, Qt::QueuedConnection);
+                });
+                auto* job = new PhonePairingJob;
+                job->moveToThread(m_server->thread());
+                connect(m_server, &QObject::destroyed, job, &QObject::deleteLater);
+                connect(m_server->thread(), &QThread::finished, job, &QObject::deleteLater);
+                connect(job, &PhonePairingJob::completed, this, [=](bool ok, const QString& error, const QString& link) {
+                    if (generation != pairing->generation) return;
+                    deadline->stop(); deadline->deleteLater();
+                    start->setEnabled(true); start->setText(tr("Start pairing"));
+                    if (!ok) { status->setText(error); setupToggle->setChecked(true); return; }
+                    pairing->ready = true;
+                    QSettings preferences;
+                    preferences.setValue("PhoneCamera/Certificate", certificatePath);
+                    preferences.setValue("PhoneCamera/Key", privateKeyPath);
+                    url->setText(link);
+                    url->setCursorPosition(0);
+                    copy->setEnabled(true);
+                    start->setText(tr("New QR"));
+                    setupToggle->setChecked(false);
 #if CV_VERSION_MAJOR > 4 || (CV_VERSION_MAJOR == 4 && \
-    (CV_VERSION_MINOR > 5 || (CV_VERSION_MINOR == 5 && CV_VERSION_REVISION >= 5)))
-                try
-                {
-                    cv::Mat matrix;
-                    cv::QRCodeEncoder::create()->encode(link.toStdString(), matrix);
-                    QImage image(matrix.data, matrix.cols, matrix.rows, int(matrix.step),
-                                 QImage::Format_Grayscale8);
-                    QImage bordered(matrix.cols + 8, matrix.rows + 8, QImage::Format_RGB32);
-                    bordered.fill(Qt::white);
-                    QPainter painter(&bordered);
-                    painter.drawImage(4, 4, image);
-                    painter.end();
-                    qr->setPixmap(QPixmap::fromImage(bordered).scaled(280, 280, Qt::KeepAspectRatio,
-                                                                      Qt::FastTransformation));
-                }
-                catch (const cv::Exception&)
-                {
-                    qr->setText(tr("QR unavailable. Open the copied link on your phone."));
-                }
+        (CV_VERSION_MINOR > 5 || (CV_VERSION_MINOR == 5 && CV_VERSION_REVISION >= 5)))
+                    try
+                    {
+                        cv::Mat matrix;
+                        cv::QRCodeEncoder::create()->encode(link.toStdString(), matrix);
+                        QImage image(matrix.data, matrix.cols, matrix.rows, int(matrix.step),
+                                     QImage::Format_Grayscale8);
+                        QImage bordered(matrix.cols + 8, matrix.rows + 8, QImage::Format_RGB32);
+                        bordered.fill(Qt::white);
+                        QPainter painter(&bordered);
+                        painter.drawImage(4, 4, image);
+                        painter.end();
+                        // Keep every QR module the same integer pixel width. Fractional scaling
+                        // produces alternating-width modules that some scanners cannot decode.
+                        const int scale = qMax(1, 280 / bordered.width());
+                        qr->setPixmap(QPixmap::fromImage(bordered).scaled(bordered.width() * scale,
+                            bordered.height() * scale, Qt::KeepAspectRatio, Qt::FastTransformation));
+                    }
+                    catch (const cv::Exception&)
+                    {
+                        qr->setText(tr("QR unavailable. Open the copied link on your phone."));
+                    }
 #else
-                qr->setText(tr("QR needs OpenCV 4.5.5+. Open the copied link on your phone."));
+                    qr->setText(tr("QR needs OpenCV 4.5.5+. Open the copied link on your phone."));
 #endif
+                });
+                deadline->start(8000);
+                QPointer<PhoneCameraServer> worker(m_server);
+                QMetaObject::invokeMethod(job, [job, worker, address, certificatePath, privateKeyPath, cancelled] {
+                    job->run(worker, address, certificatePath, privateKeyPath, cancelled);
+                }, Qt::QueuedConnection);
             });
     connect(this, &QDialog::rejected, server, &PhoneCameraServer::stop);
 }
+
+#include "PhoneCameraDialog.moc"

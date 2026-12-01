@@ -1,0 +1,8 @@
+{
+  "libfreetype6-2.14.3": {
+    "url": "https://raw.githubusercontent.com/freetype/freetype/VER-2-14-3/docs/FTL.TXT",
+    "sha256": "5a5ee54c5001bbad1cdc1a57cc3dd4c42199b2da09d39c7ee41fab002d02967f",
+    "name": "FTL.TXT",
+    "attribution": "This distribution includes FreeType 2.14.3, based in part on the work of the FreeType Team (https://freetype.org). See FTL.TXT for notices and terms."
+  }
+}

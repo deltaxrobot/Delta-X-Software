@@ -38,6 +38,8 @@ Use `connect-robot` for UI-equivalent auto-connect and `reset-fault --confirm-sa
 after an operator safety check. See the [CLI guide](docs/cli.md)
 for Windows commands, results, Stop and build instructions.
 
+Commission a camera-guided Delta X 2 with the [illustrated conveyor tutorial](docs/delta-x2-conveyor-tutorial.md).
+
 Learn and test the built-in language with the [G-Script command tour](docs/gscript-command-tour.md):
 software-only examples, isolated device-contract tests, and a read-only robot probe.
 

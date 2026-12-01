@@ -18,6 +18,13 @@ same component geometry and only replace these tokens.
 
 ## Component rules
 
+- English is the sole language for application-authored labels, statuses,
+  tooltips, errors, examples and shipped Help. Preserve user-authored cell names,
+  labels and programs as entered; do not translate stored user content.
+- Prefer one or two words per control. Keep the action and its target clear in
+  context; retain units and distinctions such as Logic preview versus physical
+  simulation. Put details in tooltips and Help. Do not abbreviate into ambiguity
+  or hide required errors, fault causes or safety instructions.
 - Keep visible text minimal: short functional labels, units and actionable
   status only. Put usage instructions in tooltips or Help, not permanent
   explanatory paragraphs. Do not remove critical fault or safety warnings.
@@ -61,8 +68,31 @@ same component geometry and only replace these tokens.
 - The Program editor gets the remaining vertical space. Problems, Watch,
   Threads, and Console share the optional **Details** pane. Software cell faults
   remain visible even when Details is closed; G-Script errors open Problems.
+- Switching programs retains each in-memory draft; viewing another program or
+  refreshing runtime completion keys must not mark a saved workspace dirty.
+- Program Files is collapsible and starts hidden when the module is narrow.
+  Create groups template, recipe and guided setup entries into one menu; Run and
+  Validate must remain visible when the device panel is opened. Opening Files in
+  a narrow module collapses the device panel so the explorer remains usable.
 - The Robot connection header remains visible above **Control / I/O / Setup**.
   Model/DOF selection belongs in Setup, not in the always-visible header.
+- Camera Setup keeps Apply/Discard outside the scrolling form. Its device panel
+  starts collapsed unless the user explicitly opened it.
+- The compact cell service bar stays visible across module tabs and window
+  sizes. Socket shows the actual read-only TCP endpoint with a copy action;
+  Web Control opens phone access and network settings. No automatic hide toggle
+  or decorative Server action should shift the workspace vertically.
+- Every setup detour must have a direct return path. The Workflow control returns
+  to an existing guided dialog with its step and measurement drafts preserved;
+  refresh camera names and source settings on return.
+- Reserve unmodified F8 for controlled cell stop across the main window and its
+  dialogs. Resolve the focused dialog's cell before the globally selected cell.
+  Detector video stepping uses Ctrl+Right.
+- A blocked Start action must show its reason and a concrete next action:
+  create, select, or review programs. Do not present an empty program checkbox as
+  an available selection.
+- Point tools contains manual transform utilities; workflow calibration belongs
+  to Automation Setup. Put method explanations in tooltips and the local guide.
 
 ## Robot panel
 
@@ -73,21 +103,29 @@ bank: the runtime resolves input options by `sender()->parent()`.
 
 - **Control:** coordinates with Enter-to-move tooltips, Home, Motor
   hold, Refresh, Copy, XYZ jogging, optional rotary jogging, step size and feed
-  rate. Motor hold is not an emergency stop.
+  rate. XYZ and WUV use separate rows; Step and Speed share one row. Motor hold
+  is not an emergency stop. Stop cell remains outside the scrolling pages.
 - **I/O:** model-specific output and input banks, expanded on their own page.
   Output changes are immediate. Input options retain their existing M07/M08
   behavior; the UI does not infer firmware timing units.
-- **Setup:** model, controlled axes, acceleration, jerk, start and end speeds.
+- **Setup:** Auto scan, Limits, model, controlled axes, acceleration, jerk, start and end speeds.
   Changing configuration or pressing Enter in parameter fields can send commands.
 
-Unsupported rotary controls are disabled according to the selected DOF; the
-rotary jogging row is hidden for 3-axis robots. This is a UI affordance, not a
+Unsupported rotary coordinates and controls are hidden according to the selected
+DOF; rotary jogging is hidden for 3-axis robots. This is a UI affordance, not a
 replacement for command validation or hardware safety interlocks.
 
-The layout uses vertical scrolling on narrow docks, not compressed controls.
+The Control page fits without scrolling at normal dock sizes. Height-for-width
+layouts place XYZ and rotary jogging beside each other when space allows and
+wrap on narrow docks. Very narrow or short docks can scroll while Stop stays
+visible. The Step selector retains all seven presets and synchronizes with the
+original radio controls and motion bindings.
+The device dock defaults to 480px (at most half the available width); users can
+resize it with the divider. Inactive device pages do not widen the dock.
 Keep continuous-jog press/release signals and the 48px step-button / 10px strip
 geometry unchanged. Automated tests cover 380/480/720px docks, Dark/Light, 3/6
-axes, child containment, and zero command-control activations during setup and
+axes, 550px panel height, child containment, Step synchronization, a cell-scoped
+Stop action, and zero command-control activations during layout setup and
 tab navigation. Native runtime verification is still required for a release.
 
 ## Plugin UI
@@ -114,3 +152,5 @@ theme switching, icon resources, jogging geometry, navigation width, and form
 layout checks. See [the test guide](../tests/README.md#ui-regression-checks) for
 offscreen preview and scaling commands. Rendered form previews are diagnostic
 artifacts, not proof of live device interaction or native window behavior.
+
+The Socket service label opens a compact access dialog (address, LAN interface, mode and access key). Long integration instructions belong in Guide / Help → Socket API. Applying access settings rotates the key and reconnects clients; merely changing module tabs leaves the service bar and listener untouched.

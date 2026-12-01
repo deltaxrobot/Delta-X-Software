@@ -19,6 +19,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScrollArea>
+#include <QStackedWidget>
 #include <QStyle>
 #include <QStyleFactory>
 #include <QToolButton>
@@ -247,6 +248,8 @@ QPushButton, QToolButton {
     padding: 4px 10px;
 }
 QPushButton[iconOnly="true"], QToolButton[iconOnly="true"] { min-width: 20px; min-height: 20px; padding: 4px; }
+QToolButton::menu-button { subcontrol-origin: padding; subcontrol-position: top right; width: 16px; border: none; background-color: transparent; }
+QToolButton::menu-arrow { image: url(:/icon/theme/down-@glyph.svg); width: 10px; height: 6px; }
 QPushButton:focus, QToolButton:focus { border-color: @accentHover; }
 QPushButton:hover, QToolButton:hover { background-color: @hover; border-color: @borderStrong; }
 QPushButton:pressed, QToolButton:pressed { background-color: @accentPressed; border-color: @accent; color: @selectionText; }
@@ -269,10 +272,10 @@ QToolButton[jogStrip="vertical"] { width: 10px; height: 48px; }
 QToolButton[Func="Jogging"]:hover { background-color: @accentHover; }
 QToolButton[Func="Jogging"]:pressed { background-color: @accentPressed; }
 QToolButton[Func="Jogging"]:disabled { background-color: @surface; color: @disabled; }
-QFrame#frame_32 QRadioButton { background-color: @raised; color: @text; padding: 5px; min-width: 30px; border: 1px solid @border; }
-QFrame#frame_32 QRadioButton::indicator { width: 0; height: 0; border: none; image: none; }
-QFrame#frame_32 QRadioButton:checked { background-color: @accent; color: @selectionText; border-color: @accent; }
-QFrame#frame_32 QRadioButton:focus { border-color: @accentHover; }
+QPushButton[jogPreset="true"] { padding: 2px 3px; font-weight: 600; }
+QPushButton[jogPreset="true"]:checked { background-color: @accent; color: @selectionText; border-color: @accentHover; }
+QPushButton[jogPreset="true"]:checked:hover { background-color: @accentHover; }
+QPushButton[jogPreset="true"]:focus { border-color: @text; }
 QFrame[Func="Title"] { background-color: @raised; }
 QPushButton[controlRole]:disabled, QToolButton[controlRole]:disabled,
 QPushButton:default:disabled { background-color: @surface; color: @disabled; border-color: @border; }
@@ -323,6 +326,9 @@ QRadioButton::indicator { border-radius: 8px; }
 QCheckBox::indicator:checked, QCheckBox::indicator:indeterminate,
 QRadioButton::indicator:checked { background-color: @accent; border-color: @accent; }
 QCheckBox::indicator:checked { image: url(:/icon/theme/check.svg); }
+QAbstractItemView::indicator { width: 14px; height: 14px; border: 1px solid @borderStrong; border-radius: 3px; background-color: @input; }
+QAbstractItemView::indicator:checked { image: url(:/icon/theme/check.svg); background-color: @accent; border-color: @accent; }
+QAbstractItemView::indicator:disabled { background-color: @raised; border-color: @border; }
 QCheckBox::indicator:indeterminate { image: url(:/icon/theme/mixed.svg); }
 QRadioButton::indicator:checked { image: url(:/icon/theme/dot.svg); }
 QCheckBox::indicator:hover, QRadioButton::indicator:hover { border-color: @accentHover; }
@@ -579,19 +585,39 @@ void UiTheme::polishWidgetTree(QWidget* root)
                              qobject_cast<QAbstractSpinBox*>(widget);
         if (control && widget->maximumHeight() < 32)
             widget->setMaximumHeight(QWIDGETSIZE_MAX);
-        if (widget->layout() && widget->maximumHeight() <= 200)
+        if (auto* group = qobject_cast<QGroupBox*>(widget);
+            group && group->property("collapsibleSection").toBool()) {
+            if (group->layout())
+                group->layout()->setSizeConstraint(group->isChecked() ? QLayout::SetMinimumSize : QLayout::SetNoConstraint);
+            group->setMinimumHeight(0);
+            group->setMaximumHeight(group->isChecked() ? QWIDGETSIZE_MAX : qMax(30, group->fontMetrics().height() + 16));
+            continue;
+        }
+        if (auto* stack = qobject_cast<QStackedWidget*>(widget)) {
+            // Inactive tab pages may contain wide forms. Keep the stack inside
+            // its host instead of enforcing the widest page on every tab.
+            stack->setProperty("deltaResponsiveContainer", true);
+            stack->setSizePolicy(QSizePolicy::Ignored, stack->sizePolicy().verticalPolicy());
+            stack->layout()->setSizeConstraint(QLayout::SetNoConstraint);
+            stack->setMinimumWidth(0);
+        }
+        // Deliberately stable service/tool bars are not legacy Designer caps.
+        const bool preserveHeight = widget->property("preserveLayoutHeight").toBool();
+        if (widget->layout() && widget->maximumHeight() <= 200 && !preserveHeight)
         {
             widget->setMaximumHeight(QWIDGETSIZE_MAX);
             widget->setMinimumHeight(0);
             widget->setSizePolicy(widget->sizePolicy().horizontalPolicy(), QSizePolicy::Fixed);
-            widget->layout()->setSizeConstraint(QLayout::SetMinimumSize);
+            widget->layout()->setSizeConstraint(widget->property("deltaResponsiveContainer").toBool()
+                ? QLayout::SetNoConstraint : QLayout::SetMinimumSize);
         }
         if (widget->layout() &&
             (qobject_cast<QFrame*>(widget) || qobject_cast<QGroupBox*>(widget)) &&
-            !qobject_cast<QAbstractScrollArea*>(widget))
+            !qobject_cast<QAbstractScrollArea*>(widget) && !preserveHeight)
         {
             widget->setMinimumHeight(0);
-            widget->layout()->setSizeConstraint(QLayout::SetMinimumSize);
+            widget->layout()->setSizeConstraint(widget->property("deltaResponsiveContainer").toBool()
+                ? QLayout::SetNoConstraint : QLayout::SetMinimumSize);
         }
     }
     for (QScrollArea* scroll : root->findChildren<QScrollArea*>())

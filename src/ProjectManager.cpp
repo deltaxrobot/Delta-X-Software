@@ -3,7 +3,7 @@
 
 ProjectManager::ProjectManager(QWidget* parent) : QWidget(parent)
 {
-    SubProject = new QStackedWidget();
+    SubProject = new QStackedWidget(this);
 }
 
 void ProjectManager::InitTabManager(QTabWidget *tabWidget)
@@ -68,14 +68,11 @@ void ProjectManager::AddNewTab(QStackedWidget *stack,  int id, QString name = ""
     twProjectManager->setCurrentWidget(stack);
 }
 
-void ProjectManager::RemoveTab(int tabIndex)
-{
-
-}
 
 QString ProjectManager::GetProjectName(int index)
 {
-    return twProjectManager->tabText(index);
+    QWidget* page = twProjectManager ? twProjectManager->widget(index) : nullptr;
+    return page ? page->property("projectScope").toString() : QString();
 }
 
 QString ProjectManager::GetProjectName(QWidget *widget)
@@ -107,12 +104,13 @@ void ProjectManager::ChangeProjectTab(int index)
     }
     else
     {
-        CurrentRobotWindow = RobotWindows.at(index);
+        CurrentRobotWindow = index >= 0 && index < RobotWindows.size() ? RobotWindows.at(index) : nullptr;
     }
 }
 
 void ProjectManager::ChangeProjectName(int tabIndex)
 {
+    if (tabIndex < 0 || tabIndex >= RobotWindows.size()) return;
     QString oldTabName = twProjectManager->tabText(tabIndex);
 
     bool ok;
@@ -121,34 +119,45 @@ void ProjectManager::ChangeProjectName(int tabIndex)
     if (ok && !newTabName.isEmpty())
     {
         twProjectManager->setTabText(tabIndex, newTabName);
-//        RobotManagers[tabIndex]->Name = newTabName;
+        VariableManager::instance().updateVarScoped(RobotWindows.at(tabIndex)->ProjectName, "DisplayName", newTabName);
+        VariableManager::instance().scheduleSave();
     }
 }
 
 void ProjectManager::CloseProject(int tabIndex)
 {
-    QString projectName = twProjectManager->tabText(tabIndex);
-
-    QMessageBox::StandardButton reply;
-    reply = QMessageBox::question(this, projectName, "Do you want to close this project?",
-                                QMessageBox::Yes|QMessageBox::No);
-
-    if (reply == QMessageBox::Yes)
-    {
-        twProjectManager->removeTab(tabIndex);
-
-        VariableManager::instance().removeVar(QString("project") + QString::number(tabIndex));
-        delete SoftwareManager::GetInstance()->SoftwareProjectManager->RobotWindows.at(tabIndex);
-
-        SoftwareManager::GetInstance()->SoftwareProjectManager->RobotWindows.removeAt(tabIndex);
-    }
-    else
-    {
+    if (!twProjectManager || tabIndex < 0 || tabIndex >= RobotWindows.size()) return;
+    auto* project = RobotWindows.at(tabIndex);
+    if (SoftwareManager::GetInstance()->RunningScriptCount() > 0) {
+        QMessageBox::information(this, tr("Close cell"), tr("Stop running programs before closing a cell."));
         return;
     }
-
-    if (tabIndex > 0)
-    {
-        twProjectManager->setCurrentIndex(tabIndex - 1);
+    if (QMessageBox::question(this, twProjectManager->tabText(tabIndex),
+                              tr("Save and close this cell?")) != QMessageBox::Yes) return;
+    project->saveWorkspace();
+    auto& variables = VariableManager::instance();
+    const auto previousScopes = variables.getVar("Workspace.Projects").toStringList();
+    auto scopes = previousScopes;
+    scopes.removeAll(project->ProjectName);
+    variables.updateVar("Workspace.Projects", scopes);
+    QString error;
+    if(!variables.saveNow(&error)) {
+        variables.updateVar("Workspace.Projects",previousScopes);
+        QMessageBox::warning(this,tr("Cell not saved"),error);return;
     }
+    if (!project->prepareForDestruction(&error)) {
+        variables.updateVar("Workspace.Projects", previousScopes);
+        QString saveError;
+        if (!variables.saveNow(&saveError)) error += "\n" + saveError;
+        QMessageBox::warning(this, tr("Waiting for worker"), error);
+        return;
+    }
+    QWidget* page = twProjectManager->widget(tabIndex);
+    RobotWindows.removeAt(tabIndex);
+    CurrentRobotWindow = nullptr;
+    twProjectManager->removeTab(tabIndex);
+    delete page;
+    const int next = qMin(tabIndex, RobotWindows.size() - 1);
+    if (next >= 0) twProjectManager->setCurrentIndex(next);
+    ChangeProjectTab(next);
 }

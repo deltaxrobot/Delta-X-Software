@@ -2,6 +2,8 @@
 
 #include "CalibrationMath.h"
 #include "CameraCalibration.h"
+#include "CameraCalibrationStore.h"
+#include <QJsonArray>
 #include "CloudPointMapper.h"
 #include "PointCalculator.h"
 #include "VariableManager.h"
@@ -137,6 +139,18 @@ void CalibrationCoreTest::cameraProfileRoundTripsAndUndistorts()
     profile.maximumViewErrorPx = 0.4;
     profile.sampleCount = 12;
     profile.calibratedAt = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+
+    const auto encoded = CameraCalibration::toJson(profile);
+    CameraCalibration::Profile decoded;
+    QString codecError;
+    QVERIFY2(CameraCalibration::fromJson(encoded, decoded, &codecError), qPrintable(codecError));
+    QCOMPARE(decoded.cameraMatrix.at<double>(0, 0), 800.);
+    auto invalid = encoded;
+    auto matrix = invalid["cameraMatrix"].toArray(); matrix[0] = -1.; invalid["cameraMatrix"] = matrix;
+    QVERIFY(!CameraCalibration::fromJson(invalid, decoded, &codecError));
+    QCOMPARE(decoded.cameraMatrix.at<double>(0, 0), 800.); // Failure does not replace a valid profile.
+    invalid = encoded; invalid["schemaVersion"] = 999;
+    QVERIFY(!CameraCalibration::fromJson(invalid, decoded, &codecError));
 
     const QString project = QStringLiteral("CalibrationCoreTest.%1")
                                 .arg(QDateTime::currentMSecsSinceEpoch());

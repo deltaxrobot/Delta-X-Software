@@ -7,6 +7,7 @@
 #include <device/conveyor.h>
 #include <device/encoder.h>
 #include <QThread>
+#include "CellSimulation.h"
 
 class DeviceManager : public QObject
 {
@@ -21,7 +22,8 @@ public:
         DEVICE
     };
 
-    DeviceManager();
+    explicit DeviceManager(const QString& project = QStringLiteral("project0"));
+    static constexpr int MaxDevicesPerType = 32;
     ~DeviceManager();
 
     QList<Robot*> Robots;
@@ -29,7 +31,6 @@ public:
     QList<Device*> Devices;
     QList<Conveyor*> Conveyors;
     QList<Encoder*> Encoders;
-    QList<QThread*> Threads;
 
     int SelectedRobotID = 0;
     int SelectedSliderID = 0;
@@ -37,6 +38,7 @@ public:
     int SelectedConveyorID = 0;
     int SelectedEncoderID = 0;
     QString ProjectName = "project0";
+    std::shared_ptr<CellSimulation> simulation() const {return m_simulation;}
 signals:
     void GotEncoderPosition(int id, float position);
     void DeviceNotAvailable(QString device, QString reason);
@@ -45,6 +47,7 @@ signals:
     void Log(QString device, QString msg, int direction);
 
 public slots:
+    void shutdown();
     void SetSelectedDevice(int deviceType, int id);
     void SetRobotModel(int id, QString model);
     void SetEncoderLinkedConveyor(int encoderId, int conveyorId);
@@ -57,7 +60,11 @@ public slots:
     void RequestDeviceInfo(int deviceType);
     void SendGcode(int deviceType, QString gcode);
     void SendGcode(QString deviceName, QString gcode);
-    void GetCommand(QString cmd);
+private:
+    void publishSceneDevice(const QString& id, const QString& command = {});
+    QString m_sceneMoveCommand;
+    int m_encoderInterval = 0, m_encoderElapsed = 0;
+    std::shared_ptr<CellSimulation> m_simulation;
 };
 
 #endif // DEVICEMANAGER_H

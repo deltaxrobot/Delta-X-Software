@@ -1,4 +1,9 @@
 #include <QtTest>
+#include <QApplication>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QStandardPaths>
+#include <QUuid>
 
 #include <atomic>
 #include <future>
@@ -13,13 +18,18 @@ private slots:
     void init();
     void cleanup();
     void scopesAreIndependent();
+    void staleRevisionCannotOverwriteOrDelete();
+    void concurrentAddsPreserveAllUpdates();
     void removalRespectsKeyBoundaries();
     void runtimeValuesAreExcludedFromPersistenceSnapshot();
     void emitsAfterReleasingWriteLock();
     void objectSnapshotsAreCopiedAndScoped();
     void batchSnapshotsRemainAtomicUnderConcurrentAccess();
     void nonNumericCommaStringRemainsAString();
+    void typedStringsPreserveNumericCommaPayloads();
     void geometryPersistenceUsesExplicitTypeMetadata();
+    void scalarTypesSurviveFreshProcess();
+    void unchangedBatchDoesNotMarkWorkspaceDirty();
 
 private:
     const QString scopeA = "vm_test_a";
@@ -39,6 +49,85 @@ void VariableManagerTest::cleanup()
     VariableManager::instance().removeObjectSnapshot(scopeA, "Objects");
     VariableManager::instance().removeObjectSnapshot(scopeB, "Objects");
     VariableManager::instance().saveToQSettings();
+}
+
+void VariableManagerTest::unchangedBatchDoesNotMarkWorkspaceDirty()
+{
+    auto& variables = VariableManager::instance();
+    const QHash<QString, QVariant> values{{"Speed", 125}, {"Name", QString("robot")}};
+    QSignalSpy states(&variables, &VariableManager::SaveStateChanged);
+    variables.updateBatchScoped(scopeA, values);
+    QCOMPARE(states.size(), 1);
+    states.clear();
+    variables.updateBatchScoped(scopeA, values);
+    QVERIFY(states.isEmpty());
+    variables.updateBatchScoped(scopeA, {{"Speed", 126}});
+    QCOMPARE(states.size(), 1);
+    states.clear();
+    variables.updateBatchScoped(scopeA, values, VariableManager::Persistence::Runtime);
+    QVERIFY(states.isEmpty());
+    variables.updateBatchScoped(scopeA, values);
+    QCOMPARE(states.size(), 1); // Promoting runtime values is a persistent change.
+    states.clear();
+    variables.updateBatchScoped(scopeB, values, VariableManager::Persistence::Runtime);
+    variables.removeVarScoped(scopeB);
+    QVERIFY(states.isEmpty()); // Runtime-only removal does not change the saved workspace.
+    variables.updateVarScoped(scopeB, "Saved", true);
+    states.clear();
+    variables.removeVarScoped(scopeB);
+    QCOMPARE(states.size(), 1);
+}
+
+void VariableManagerTest::staleRevisionCannotOverwriteOrDelete()
+{
+    auto& vars = VariableManager::instance();
+    const auto runtime = VariableManager::Persistence::Runtime;
+    vars.updateTypedVarScoped(scopeA, "Count", 5, runtime);
+    const auto old = vars.readVersioned(scopeA, "Count");
+    QCOMPARE(old.value.toInt(), 5);
+    vars.updateTypedBatchScoped(scopeA, {{"Count", 6}}, runtime);
+    vars.updateTypedVarScoped(scopeA, "Count", 5, runtime);
+    QVERIFY(!vars.writeIfRevision(scopeA, "Count", old.revision, 9));
+    QVERIFY(!vars.removeIfRevision(scopeA + ".Count", old.revision));
+
+    const auto current = vars.readVersioned(scopeA, "Count");
+    QVERIFY(vars.writeIfRevision(scopeA, "Count", current.revision, 9));
+    QVERIFY(!vars.snapshot(false).contains(scopeA + ".Count"));
+    QVERIFY(!vars.removeIfRevision(scopeA + ".Count", current.revision));
+    const auto updated = vars.readVersioned(scopeA, "Count");
+    QVERIFY(vars.removeIfRevision(scopeA + ".Count", updated.revision));
+    QVERIFY(vars.writeIfRevision(scopeA, "Count", 0, 10));
+    QVERIFY(!vars.writeIfRevision(scopeA, "Count", updated.revision, 99));
+    QCOMPARE(vars.getVarScoped(scopeA, "Count").toInt(), 10);
+    vars.updateVarScoped(scopeA, "Saved", 1);
+    const auto saved = vars.readVersioned(scopeA, "Saved");
+    QVERIFY(!vars.writeBatchIfRevisions(scopeA, {{"Count", 11}, {"Saved", 2}},
+                                        {{"Count", updated.revision}, {"Saved", saved.revision}}, runtime));
+    QCOMPARE(vars.getVarScoped(scopeA, "Saved").toInt(), 1);
+    const auto recreated = vars.readVersioned(scopeA, "Count");
+    QVERIFY(vars.writeBatchIfRevisions(scopeA, {{"Count", 11}, {"Saved", 2}},
+                                       {{"Count", recreated.revision}, {"Saved", saved.revision}}, runtime));
+    QCOMPARE(vars.getVarScoped(scopeA, "Count").toInt(), 11);
+    QCOMPARE(vars.snapshot(false).value(scopeA + ".Saved").toInt(), 2);
+}
+
+void VariableManagerTest::concurrentAddsPreserveAllUpdates()
+{
+    auto& vars = VariableManager::instance();
+    vars.updateVarScoped(scopeA, "Count", 0, VariableManager::Persistence::Runtime);
+    const auto add = [&] {
+        for (int i = 0; i < 2000; ++i)
+            if (!vars.addNumberScoped(scopeA, "Count", 1)) return false;
+        return true;
+    };
+    auto a = std::async(std::launch::async, add);
+    auto b = std::async(std::launch::async, add);
+    const bool c = add();
+    QVERIFY(a.get());
+    QVERIFY(b.get());
+    QVERIFY(c);
+    QCOMPARE(vars.getVarScoped(scopeA, "Count").toInt(), 6000);
+    QVERIFY(!vars.snapshot(false).contains(scopeA + ".Count"));
 }
 
 void VariableManagerTest::scopesAreIndependent()
@@ -152,6 +241,20 @@ void VariableManagerTest::batchSnapshotsRemainAtomicUnderConcurrentAccess()
     QCOMPARE(variables.getVarScoped(scopeA, "Batch.Right").toInt(), 2000);
 }
 
+void VariableManagerTest::typedStringsPreserveNumericCommaPayloads()
+{
+    auto& vars=VariableManager::instance();
+    vars.updateTypedVarScoped(scopeA,"Scanner.Code",QString("12,34"));
+    vars.updateTypedVarScoped(scopeA,"Scanner.Runtime",QString("1,2,3"),VariableManager::Persistence::Runtime);
+    vars.updateVarScoped(scopeA,"Legacy.Point",QString("12,34"));
+    QCOMPARE(vars.getVarScoped(scopeA,"Scanner.Code").metaType().id(),int(QMetaType::QString));
+    QCOMPARE(vars.getVarScoped(scopeA,"Scanner.Code").toString(),QString("12,34"));
+    QCOMPARE(vars.getVarScoped(scopeA,"Scanner.Runtime").toString(),QString("1,2,3"));
+    QCOMPARE(vars.getVarScoped(scopeA,"Legacy.Point").toPointF(),QPointF(12,34));
+    vars.saveToQSettings();
+    QCOMPARE(vars.getSettings()->value("__variable_types/"+scopeA+".Scanner.Code").toString(),QString("QString"));
+    QVERIFY(!vars.getSettings()->contains(scopeA+".Scanner.Runtime"));
+}
 void VariableManagerTest::nonNumericCommaStringRemainsAString()
 {
     VariableManager& variables = VariableManager::instance();
@@ -177,5 +280,34 @@ void VariableManagerTest::geometryPersistenceUsesExplicitTypeMetadata()
              QString("QPolygonF"));
 }
 
-QTEST_MAIN(VariableManagerTest)
+void VariableManagerTest::scalarTypesSurviveFreshProcess()
+{
+    auto& v=VariableManager::instance();
+    v.updateTypedBatchScoped(scopeA, {{"valid",true},{"disabled",false},{"scale",1.25},{"home",-303.5f},{"count",42},{"wide",QVariant::fromValue<qulonglong>(9007199254740993ULL)},{"text",QString("00123")}});
+    QString error; QVERIFY2(v.saveNow(&error),qPrintable(error));
+    const auto portable = v.exportPortableScope(scopeA, &error);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QHash<QString, QVariant> decoded;
+    QVERIFY2(VariableManager::decodePortableScope(portable, &decoded, &error), qPrintable(error));
+    QCOMPARE(decoded.value("home").toDouble(), -303.5);
+    QProcess child; auto env=QProcessEnvironment::systemEnvironment();
+    env.insert("DELTA_VM_TEST_PROFILE",QCoreApplication::applicationName()); child.setProcessEnvironment(env);
+    child.start(QCoreApplication::applicationFilePath(),{"--verify-scalars"});
+    QVERIFY(child.waitForFinished(10000)); QCOMPARE(child.exitCode(),0);
+}
+int main(int argc, char** argv)
+{
+    QApplication app(argc,argv); QStandardPaths::setTestModeEnabled(true);
+    QCoreApplication::setOrganizationName("DeltaXTests");
+    QCoreApplication::setApplicationName(qEnvironmentVariable("DELTA_VM_TEST_PROFILE","vm-types-"+QUuid::createUuid().toString(QUuid::Id128)));
+    if (app.arguments().contains("--verify-scalars")) {
+        auto& v=VariableManager::instance(); v.loadFromQSettings();
+        const auto check=[&](const char* key,int type,QVariant expected) { const auto value=v.getVarScoped("vm_test_a",key); return value.metaType().id()==type && value==expected; };
+        return check("valid",QMetaType::Bool,true) && check("disabled",QMetaType::Bool,false) &&
+            check("scale",QMetaType::Double,1.25) && check("home",QMetaType::Double,-303.5) && check("count",QMetaType::Int,42) &&
+            check("wide",QMetaType::ULongLong,QVariant::fromValue<qulonglong>(9007199254740993ULL)) &&
+            check("text",QMetaType::QString,QString("00123")) ? 0 : 1;
+    }
+    VariableManagerTest test; return QTest::qExec(&test,argc,argv);
+}
 #include "tst_variable_manager.moc"

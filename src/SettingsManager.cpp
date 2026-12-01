@@ -1,10 +1,13 @@
 #include "SettingsManager.h"
+#include "StorageFiles.h"
 #include <QApplication>
 #include <QStandardPaths>
 #include <QDir>
 #include <QDebug>
 #include <QMessageBox>
 #include <QFile>
+#include <QSaveFile>
+#include <QFileInfo>
 #include <QTextStream>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -53,20 +56,27 @@ SettingsManager::SettingsManager(QObject* parent)
     m_settingsPath = getSettingsFilePath();
     m_settings = new QSettings(m_settingsPath, QSettings::IniFormat, this);
     
+    QByteArray initial;
+    StorageFiles::read(m_settingsPath,&initial,&m_loadError);
+    m_diskDigest=StorageFiles::digest(initial);
     setDefaults();
-    loadSettings();
+    if(!QFileInfo::exists(m_settingsPath)) {
+        const auto legacyPath=QFileInfo(m_settingsPath).absolutePath()+"/settings.ini";
+        QSettings legacy(legacyPath,QSettings::IniFormat);
+        auto* original=m_settings;m_settings=&legacy;loadSettings();m_settings=original;
+        if(!legacy.allKeys().isEmpty())saveSettings();
+    } else loadSettings();
 }
 
 SettingsManager::~SettingsManager()
 {
-    saveSettings();
 }
 
 QString SettingsManager::getSettingsFilePath() const
 {
     QString appDataPath = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     QDir().mkpath(appDataPath);
-    return appDataPath + "/settings.ini";
+    return appDataPath + "/preferences.ini";
 }
 
 QString SettingsManager::getBackupFilePath() const
@@ -88,6 +98,11 @@ void SettingsManager::setDefaults()
 
 void SettingsManager::loadSettings()
 {
+    m_settings->allKeys();
+    if(m_settings->status()!=QSettings::NoError) {
+        m_loadError="Application preferences could not be read; restore a backup before saving";
+        emit settingsError(m_loadError);return;
+    }
     try {
         loadCategory("General");
         loadCategory("Device");
@@ -103,22 +118,22 @@ void SettingsManager::loadSettings()
     }
 }
 
-void SettingsManager::saveSettings()
+bool SettingsManager::saveSettings()
 {
-    try {
-        saveCategory("General");
-        saveCategory("Device");
-        saveCategory("Camera");
-        saveCategory("Editor");
-        saveCategory("Advanced");
-        saveCategory("Authority");
-        
-        m_settings->sync();
-        emit settingsSaved();
+    if(!m_loadError.isEmpty()){emit settingsError(m_loadError);return false;}
+    QTemporaryDir dir;if(!dir.isValid()){emit settingsError("Cannot create temporary preferences file");return false;}
+    QSettings staged(dir.filePath("preferences.ini"),QSettings::IniFormat);
+    auto* original=m_settings;m_settings=&staged;
+    for(const auto& category:getSettingsCategories())saveCategory(category);
+    m_settings=original;staged.sync();
+    QByteArray bytes;QString error;
+    if(staged.status()!=QSettings::NoError||!StorageFiles::read(staged.fileName(),&bytes,&error)||
+       !StorageFiles::commit(m_settingsPath,bytes,m_diskDigest,&error)) {
+        emit settingsError(error.isEmpty()?"Could not save preferences":error);return false;
     }
-    catch (const std::exception& e) {
-        emit settingsError(QString("Failed to save settings: %1").arg(e.what()));
-    }
+    m_diskDigest=StorageFiles::digest(bytes);
+    delete m_settings;m_settings=new QSettings(m_settingsPath,QSettings::IniFormat,this);
+    emit settingsSaved();return true;
 }
 
 void SettingsManager::loadCategory(const QString& category)
@@ -337,10 +352,14 @@ QVariant SettingsManager::getSetting(const QString& category, const QString& key
 
 void SettingsManager::setSetting(const QString& category, const QString& key, const QVariant& value)
 {
-    m_settings->beginGroup(category);
-    m_settings->setValue(key, value);
-    m_settings->endGroup();
-    emit settingsChanged(category, key);
+    if(!getSettingsCategories().contains(category)||key.isEmpty()||key.contains('/')) {
+        emit settingsError("Unknown preference category or key");return;
+    }
+    QTemporaryDir dir;if(!dir.isValid()){emit settingsError("Cannot stage preferences");return;}
+    QSettings staged(dir.filePath("preferences.ini"),QSettings::IniFormat);
+    auto* original=m_settings;m_settings=&staged;
+    saveCategory(category);staged.setValue(category+"/"+key,value);loadCategory(category);m_settings=original;
+    if(saveSettings())emit settingsChanged(category,key);
 }
 
 void SettingsManager::resetToDefaults()
@@ -350,37 +369,60 @@ void SettingsManager::resetToDefaults()
     emit settingsChanged(QStringLiteral("General"), QStringLiteral("all"));
 }
 
-void SettingsManager::backupSettings(const QString& backupPath)
+bool SettingsManager::backupSettings(const QString& backupPath)
 {
-    QString targetPath = backupPath.isEmpty() ? getBackupFilePath() : backupPath;
-    
-    if (QFile::exists(targetPath)) {
-        QFile::remove(targetPath);
+    const QString target = backupPath.isEmpty() ? getBackupFilePath() : backupPath;
+    if(!saveSettings())return false;
+    if (QFileInfo(target).absoluteFilePath() == QFileInfo(m_settingsPath).absoluteFilePath()) {
+        emit settingsError("Backup must use a different file"); return false;
     }
-    
-    if (!QFile::copy(m_settingsPath, targetPath)) {
-        emit settingsError("Failed to backup settings");
+    QFile source(m_settingsPath); QSaveFile output(target);
+    if (!source.open(QIODevice::ReadOnly) || !output.open(QIODevice::WriteOnly)) {
+        emit settingsError("Could not open settings backup"); return false;
     }
+    const auto data = source.readAll();
+    if (output.write(data) != data.size() || !output.commit()) {
+        emit settingsError("Could not write settings backup"); return false;
+    }
+    return true;
 }
 
-void SettingsManager::restoreSettings(const QString& backupPath)
+bool SettingsManager::restoreSettings(const QString& backupPath)
 {
-    QString sourcePath = backupPath.isEmpty() ? getBackupFilePath() : backupPath;
-    
-    if (!QFile::exists(sourcePath)) {
-        emit settingsError("Backup file not found");
-        return;
+    const QString sourcePath = backupPath.isEmpty() ? getBackupFilePath() : backupPath;
+    if (QFileInfo(sourcePath).absoluteFilePath() == QFileInfo(m_settingsPath).absoluteFilePath()) {
+        emit settingsError("Restore must use a different file"); return false;
     }
-    
-    if (QFile::exists(m_settingsPath)) {
-        QFile::remove(m_settingsPath);
+    QFile input(sourcePath);
+    if (!input.open(QIODevice::ReadOnly) || input.size() > 16 * 1024 * 1024) {
+        emit settingsError("Cannot read settings backup"); return false;
     }
-    
-    if (QFile::copy(sourcePath, m_settingsPath)) {
-        loadSettings();
-    } else {
-        emit settingsError("Failed to restore settings");
+    const auto originalBytes=input.readAll();
+    const auto checksum=QFileInfo(sourcePath).completeBaseName().section('-',-1).toLatin1();
+    if(input.error()!=QFile::NoError || (checksum.size()==64 && StorageFiles::digest(originalBytes)!=checksum)) {
+        emit settingsError("Settings backup is damaged");return false;
     }
+    QSettings validation(sourcePath, QSettings::IniFormat);
+    if (validation.allKeys().isEmpty() || validation.status() != QSettings::NoError) {
+        emit settingsError("Invalid settings backup"); return false;
+    }
+    QMap<QString,QVariant> values;
+    for(const auto& category:getSettingsCategories()) {
+        validation.beginGroup(category);
+        for(const auto& key:validation.childKeys())values[category+"/"+key]=validation.value(key);
+        validation.endGroup();
+    }
+    if(values.isEmpty()){emit settingsError("Backup has no application preferences");return false;}
+    QByteArray bytes;QString error;
+    if(!StorageFiles::encodeIni(values,&bytes,&error)||!StorageFiles::commit(m_settingsPath,bytes,m_diskDigest,&error)) {
+        emit settingsError(error);return false;
+    }
+    m_diskDigest=StorageFiles::digest(bytes);m_loadError.clear();
+    delete m_settings;
+    m_settings = new QSettings(m_settingsPath, QSettings::IniFormat,this);
+    setDefaults();loadSettings();
+    emit settingsChanged("General", "all"); emit settingsChanged("Editor", "all");
+    return true;
 }
 
 QStringList SettingsManager::getSettingsCategories() const

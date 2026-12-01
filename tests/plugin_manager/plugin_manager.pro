@@ -1,3 +1,4 @@
+include($$PWD/../../config/warnings.pri)
 TEMPLATE = subdirs
 CONFIG += ordered
 

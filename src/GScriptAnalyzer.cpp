@@ -1,3 +1,4 @@
+#include "GScriptSyntax.h"
 #include "GScriptAnalyzer.h"
 #include "PluginExtensionRegistry.h"
 
@@ -21,21 +22,7 @@ struct Reference {
     int column = 1;
 };
 
-QString stripInlineComment(const QString& input)
-{
-    bool inSingleQuote = false;
-    bool inDoubleQuote = false;
-    for (int i = 0; i < input.size(); ++i) {
-        const QChar character = input.at(i);
-        if (character == '\'' && !inDoubleQuote)
-            inSingleQuote = !inSingleQuote;
-        else if (character == '"' && !inSingleQuote)
-            inDoubleQuote = !inDoubleQuote;
-        else if (character == ';' && !inSingleQuote && !inDoubleQuote)
-            return input.left(i);
-    }
-    return input;
-}
+using GScriptSyntax::stripInlineComment;
 
 QString statementWithoutLineNumber(const QString& input, int* lineNumber = nullptr)
 {
@@ -158,17 +145,22 @@ int argumentCount(const QString& statement)
     return count;
 }
 
-bool isBuiltInM98Target(const QString& rawTarget)
+}
+
+bool GScriptAnalyzer::isPrimitive(const QString& rawTarget)
 {
     QString target = rawTarget;
     target.remove('_');
     target = target.toLower();
 
     static const QSet<QString> exactTargets = {
-        "send", "assert", "waituntil", "updatetracking", "captureanddetect",
-        "claimobject", "releaseobject", "completeobject", "delay",
+        "send", "assert", "waituntil", "compareexchange", "atomicadd", "updatetracking", "captureanddetect",
+        "objectclaim", "objectrelease", "objectcomplete",
+        "claimobject", "releaseobject", "completeobject", "delay", "beltcycle", "beltata",
+        "pocketsetup", "pocketframe", "pocketclaim", "pocketrefresh", "pocketcomplete", "pocketrelease", "pocketarm", "pocketclear", "pocketstatus",
+        "visionroute","waitsignal","visionprofile","visionmove","visionpick", "visionrefresh", "visionconveyor", "visionrobotframe", "visionqueue", "visionqueuereset", "visionread", "visionobject", "visionwait", "visionclaim", "visionrelease", "visioncomplete", "visionstart", "visionstop",
         "addobject", "clearobjects", "deletefirstobject", "deleteobject",
-        "pausecamera", "capturecamera", "resumecamera", "logmessage",
+        "pausecamera", "capturecamera", "resumecamera", "logmessage", "cycleevent", "checkpoint", "resourcelock", "resourceunlock",
         "syncconveyor", "stopsyncconveyor", "sendgcode"
     };
     if (exactTargets.contains(target) ||
@@ -176,9 +168,8 @@ bool isBuiltInM98Target(const QString& rawTarget)
         return true;
 
     // Backward-compatible spellings supported by the runtime.
-    return QRegularExpression("^(updatetracking|captureanddetect)\\d+$")
-               .match(target).hasMatch();
-}
+    static const QRegularExpression numberedTracking("^(updatetracking|captureanddetect)\\d+$");
+    return numberedTracking.match(target).hasMatch();
 }
 
 QString GScriptDiagnostic::severityName() const
@@ -228,6 +219,22 @@ GScriptAnalysisResult GScriptAnalyzer::analyze(const QString& source)
     QHash<int, int> numberedLines;
     QHash<QString, int> labels;
     QHash<QString, int> functions;
+    QSet<QString> definedFunctions;
+    static const QRegularExpression definition(
+        R"rx(^\s*(?:N[0-9]+\s+)?FUNCTION\s+#?([A-Za-z_][A-Za-z0-9_]*))rx",
+        QRegularExpression::CaseInsensitiveOption);
+    for (const auto& line : lines) {
+        const auto match = definition.match(line);
+        if (match.hasMatch()) definedFunctions.insert(match.captured(1).toUpper());
+    }
+    const auto directPrimitive = [&](const QString& statement) {
+        const auto match = GScriptSyntax::directCallStart(statement);
+        auto name = match.captured(1);
+        if (name.isEmpty() || definedFunctions.contains(name.toUpper()) || !isPrimitive(name))
+            return QString();
+        return name.remove('_').toLower();
+    };
+    QSet<int> functionLines;
     QHash<QString, int> subprograms;
     QList<Reference> references;
     QStack<BlockEntry> blocks;
@@ -235,9 +242,12 @@ GScriptAnalysisResult GScriptAnalyzer::analyze(const QString& source)
 
     for (int index = 0; index < lines.size(); ++index) {
         const int sourceLine = index + 1;
+        QList<int> scope;
+        for (const auto& block : blocks) scope.append(block.line);
+        result.blockScopes.insert(sourceLine, scope);
         const QString uncommented = stripInlineComment(lines.at(index));
         int programLine = -1;
-        const QString statement = statementWithoutLineNumber(uncommented, &programLine);
+        QString statement = statementWithoutLineNumber(uncommented, &programLine);
         if (statement.isEmpty())
             continue;
         ++result.executableLineCount;
@@ -260,7 +270,9 @@ GScriptAnalysisResult GScriptAnalyzer::analyze(const QString& source)
         }
 
         validateDelimiters(statement, sourceLine, result);
-        const QString command = firstTokenUpper(statement);
+        QString directTarget = directPrimitive(statement);
+        QString command = directTarget.isEmpty() ? firstTokenUpper(statement) : QString();
+        QString inlineStatement;
 
         if (command == "IF") {
             const QRegularExpression conditionPattern(
@@ -271,20 +283,9 @@ GScriptAnalysisResult GScriptAnalyzer::analyze(const QString& source)
                 addDiagnostic(result, GScriptDiagnostic::Error, "GS1201", sourceLine, 1,
                               "IF has no condition.",
                               "Use IF condition, IF [condition] THEN, or IF condition THEN statement.");
-            const QRegularExpression inlinePattern(
-                "\\bTHEN\\b\\s*(.+)$", QRegularExpression::CaseInsensitiveOption);
-            const QRegularExpressionMatch inlineMatch = inlinePattern.match(statement);
-            if (inlineMatch.hasMatch()) {
-                const QString inlineStatement = inlineMatch.captured(1).trimmed();
-                const QRegularExpression gotoPattern(
-                    "^GOTO\\s+(\\d+)\\b", QRegularExpression::CaseInsensitiveOption);
-                const QRegularExpressionMatch gotoMatch = gotoPattern.match(inlineStatement);
-                if (gotoMatch.hasMatch())
-                    references.append({"LINE", gotoMatch.captured(1), sourceLine,
-                                       int(statement.indexOf(gotoMatch.captured(1)) + 1)});
-            } else {
-                blocks.push({"IF", sourceLine, false});
-            }
+            const int then = GScriptSyntax::keywordPosition(statement, "THEN");
+            inlineStatement = then >= 0 ? statement.mid(then + 4).trimmed() : QString();
+            if (inlineStatement.isEmpty()) blocks.push({"IF", sourceLine, false});
         } else if (command == "ELIF" || command == "ELSE") {
             if (blocks.isEmpty() || blocks.top().type != "IF") {
                 addDiagnostic(result, GScriptDiagnostic::Error, "GS1202", sourceLine, 1,
@@ -382,6 +383,7 @@ GScriptAnalysisResult GScriptAnalyzer::analyze(const QString& source)
             else
                 blocks.pop();
         } else if (command == "FUNCTION") {
+            functionLines.insert(sourceLine);
             const QString name = parseNamedTarget(statement, "FUNCTION");
             if (name.isEmpty()) {
                 addDiagnostic(result, GScriptDiagnostic::Error, "GS1401", sourceLine, 1,
@@ -393,7 +395,7 @@ GScriptAnalysisResult GScriptAnalyzer::analyze(const QString& source)
             } else {
                 functions.insert(name, sourceLine);
             }
-            if (!blocks.isEmpty() && blocks.top().type == "FUNCTION")
+            if (!blocks.isEmpty())
                 addDiagnostic(result, GScriptDiagnostic::Error, "GS1403", sourceLine, 1,
                               "Nested FUNCTION definitions are not supported.");
             blocks.push({"FUNCTION", sourceLine, false});
@@ -403,6 +405,17 @@ GScriptAnalysisResult GScriptAnalyzer::analyze(const QString& source)
                               "ENDFUNCTION has no matching FUNCTION.");
             else
                 blocks.pop();
+        } else if (command == "RETURN") {
+            const bool inside = std::any_of(blocks.cbegin(), blocks.cend(),
+                [](const BlockEntry& b) { return b.type == "FUNCTION"; });
+            if (!inside)
+                addDiagnostic(result, GScriptDiagnostic::Error, "GS1412", sourceLine, 1,
+                              "RETURN requires a FUNCTION; use M99 for a legacy subprogram.");
+        } else if (command == "SYNC") {
+            if (!QRegularExpression(R"rx(^SYNC\s+robot[0-9]+\s+(?:#[A-Za-z_][A-Za-z0-9_.]*|\(.+,.+,.+\))\s*$)rx",
+                                    QRegularExpression::CaseInsensitiveOption).match(statement).hasMatch())
+                addDiagnostic(result, GScriptDiagnostic::Error, "GS1803", sourceLine, 1,
+                              "SYNC requires robotN and a vector: SYNC robot0 (vx,vy,vz).");
         } else if (command == "LABEL") {
             const QString name = parseNamedTarget(statement, "LABEL");
             if (name.isEmpty()) {
@@ -432,7 +445,8 @@ GScriptAnalysisResult GScriptAnalyzer::analyze(const QString& source)
             else
                 references.append({"LINE", match.captured(1), sourceLine,
                                    int(match.capturedStart(1) + 1)});
-        } else if (command.startsWith('O') && command.size() > 1) {
+        } else if (command.startsWith('O') && command.size() > 1 &&
+                   !GScriptSyntax::directCallStart(statement).hasMatch()) {
             const QString name = command.mid(1).remove('_').toUpper();
             if (subprograms.contains(name))
                 addDiagnostic(result, GScriptDiagnostic::Error, "GS1701", sourceLine, 1,
@@ -465,6 +479,36 @@ GScriptAnalysisResult GScriptAnalyzer::analyze(const QString& source)
                               "Use LOCAL #name or LOCAL #name = expression.");
         }
 
+        if (command == "ELIF") {
+            const int then = GScriptSyntax::keywordPosition(statement, "THEN");
+            if (then >= 0) inlineStatement = statement.mid(then + 4).trimmed();
+        } else if (command == "ELSE") {
+            inlineStatement = statement.mid(4).trimmed();
+        }
+        if (!inlineStatement.isEmpty()) {
+            statement = inlineStatement;
+            directTarget = directPrimitive(statement);
+            command = directTarget.isEmpty() ? firstTokenUpper(statement) : QString();
+            const QSet<QString> structural{"IF", "ELIF", "ELSE", "ENDIF", "FOR", "ENDFOR", "WHILE", "ENDWHILE", "SWITCH", "CASE", "DEFAULT", "ENDSWITCH", "FUNCTION", "ENDFUNCTION", "LABEL"};
+            if (structural.contains(command))
+                addDiagnostic(result, GScriptDiagnostic::Error, "GS1207", sourceLine, 1,
+                              "Put structured blocks on separate source lines.");
+            if (command == "JUMP")
+                references.append({"LABEL", parseNamedTarget(statement, "JUMP"), sourceLine, 1});
+            if (command == "GOTO") {
+                const auto match = QRegularExpression(R"rx(^GOTO\s+(\d+)\s*$)rx", QRegularExpression::CaseInsensitiveOption).match(statement);
+                if (match.hasMatch()) references.append({"LINE", match.captured(1), sourceLine, 1});
+                else addDiagnostic(result, GScriptDiagnostic::Error, "GS1601", sourceLine, 1, "GOTO requires a numeric N target.");
+            }
+            if (command == "RETURN" || command == "BREAK" || command == "CONTINUE") {
+                const bool valid = std::any_of(blocks.cbegin(), blocks.cend(), [&](const BlockEntry& b) {
+                    return command == "RETURN" ? b.type == "FUNCTION" : b.type == "FOR" || b.type == "WHILE";
+                });
+                if (!valid) addDiagnostic(result, GScriptDiagnostic::Error, "GS1208", sourceLine, 1,
+                                         command + " has no enclosing function or loop.");
+            }
+        }
+
         const QRegularExpression explicitDevicePrefix(
             "^(ROBOT|CONVEYOR|ENCODER|SLIDER|DEVICE)",
             QRegularExpression::CaseInsensitiveOption);
@@ -485,7 +529,7 @@ GScriptAnalysisResult GScriptAnalyzer::analyze(const QString& source)
         if (command == "M98" && m98TargetMatch.hasMatch()) {
             QString target = m98TargetMatch.captured(1);
             target.remove('_');
-            if (!isBuiltInM98Target(target)) {
+            if (!isPrimitive(target)) {
                 references.append({"SUBPROGRAM", target.toUpper(), sourceLine,
                                    int(m98TargetMatch.capturedStart(1) + 1)});
             }
@@ -506,42 +550,58 @@ GScriptAnalysisResult GScriptAnalyzer::analyze(const QString& source)
                               "Use M98 PcompleteObject(...) after a confirmed pick.");
         }
 
-        const QString lower = statement.toLower();
-        if (lower.contains("m98 pclaimobject")) {
+        if (!directTarget.isEmpty()) {
+            const auto match = GScriptSyntax::directCallStart(statement);
+            if (!GScriptSyntax::endsWithCall(statement, match.capturedEnd() - 1))
+                addDiagnostic(result, GScriptDiagnostic::Error, "GS1704", sourceLine, match.capturedStart(1) + 1,
+                              "A direct call must be a complete statement.");
+        }
+
+        QString canonicalTarget = command == "M98" ? m98TargetMatch.captured(1).toLower() : directTarget;
+        canonicalTarget.remove('_');
+        if (canonicalTarget == "objectclaim" || canonicalTarget == "objectrelease" || canonicalTarget == "objectcomplete") {
+            const int count = argumentCount(statement);
+            if ((canonicalTarget == "objectclaim" && (count < 2 || count > 8)) ||
+                (canonicalTarget != "objectclaim" && count != 2))
+                addDiagnostic(result, GScriptDiagnostic::Error, "GS1917", sourceLine, 1,
+                              "Object commands require an explicit source and a result prefix.");
+        } else if (canonicalTarget == "claimobject") {
             const int count = argumentCount(statement);
             if (count < 7 || count > 9)
                 addDiagnostic(result, GScriptDiagnostic::Error, "GS1910", sourceLine, 1,
                               QString("claimObject expects 7 to 9 arguments; found %1.").arg(count));
-        } else if (lower.contains("m98 preleaseobject") ||
-                   lower.contains("m98 pcompleteobject")) {
+        } else if (canonicalTarget == "releaseobject" ||
+                   canonicalTarget == "completeobject") {
             const int count = argumentCount(statement);
             if (count != 3)
                 addDiagnostic(result, GScriptDiagnostic::Error, "GS1911", sourceLine, 1,
                               QString("Ownership command expects 3 arguments; found %1.").arg(count));
-        } else if (lower.contains("m98 pdelay")) {
+        } else if (canonicalTarget == "beltata" && argumentCount(statement) != 0) {
+            addDiagnostic(result, GScriptDiagnostic::Error, "GS1912", sourceLine, 1, "beltAtA takes no arguments.");
+        } else if (canonicalTarget == "delay" || canonicalTarget == "beltcycle") {
             const int count = argumentCount(statement);
             if (count != 1)
                 addDiagnostic(result, GScriptDiagnostic::Error, "GS1912", sourceLine, 1,
                               QString("delay expects one duration; found %1 arguments.").arg(count));
-        } else if (lower.contains("m98 psend")) {
+        } else if ((canonicalTarget == "send" || canonicalTarget == "sendgcode")) {
             const int count = argumentCount(statement);
             if (count < 2 || count > 4)
                 addDiagnostic(result, GScriptDiagnostic::Error, "GS1913", sourceLine, 1,
                               QString("send expects 2 to 4 arguments; found %1.").arg(count),
                               "Use Psend(device, command[, responseVariable[, timeoutMs]])." );
-        } else if (lower.contains("m98 passert")) {
+        } else if (canonicalTarget == "assert") {
             const int count = argumentCount(statement);
             if (count < 1 || count > 2)
                 addDiagnostic(result, GScriptDiagnostic::Error, "GS1914", sourceLine, 1,
                               QString("assert expects 1 or 2 arguments; found %1.").arg(count));
-        } else if (lower.contains("m98 pwaituntil")) {
+        } else if (canonicalTarget == "waituntil") {
             const int count = argumentCount(statement);
-            if (count < 2 || count > 4)
+            if (count < 2 || count > 5)
                 addDiagnostic(result, GScriptDiagnostic::Error, "GS1916", sourceLine, 1,
-                              QString("waitUntil expects 2 to 4 arguments; found %1.").arg(count),
-                              "Use PwaitUntil(condition, timeoutMs[, pollMs[, message]])." );
-        } else if (lower.contains("m98 pcaptureanddetect") ||
-                   lower.contains("m98 pupdatetracking")) {
+                              QString("waitUntil expects 2 to 5 arguments; found %1.").arg(count),
+                              "Use PwaitUntil(condition, timeoutMs[, pollMs[, message[, resultVariable]]])." );
+        } else if (canonicalTarget == "captureanddetect" ||
+                   canonicalTarget == "updatetracking") {
             const int count = argumentCount(statement);
             if (count > 1)
                 addDiagnostic(result, GScriptDiagnostic::Error, "GS1915", sourceLine, 1,
@@ -549,10 +609,27 @@ GScriptAnalysisResult GScriptAnalyzer::analyze(const QString& source)
                                   .arg(count));
         }
 
-        if (command == "M98" && m98TargetMatch.hasMatch()) {
-            QString dynamicTarget = m98TargetMatch.captured(1);
-            dynamicTarget.remove('_');
-            dynamicTarget = dynamicTarget.toLower();
+        if (!canonicalTarget.isEmpty()) {
+            const auto& dynamicTarget = canonicalTarget;
+            static const QHash<QString, QPair<int, int>> detectorArguments = {
+                {"cycleevent", {5, 5}}, {"checkpoint", {6, 6}}, {"resourcelock", {2, 2}}, {"resourceunlock", {1, 1}}, {"compareexchange", {4, 4}}, {"atomicadd", {2, 2}}, {"visionread", {2, 2}}, {"visionobject", {3, 3}}, {"visionwait", {3, 3}},
+                {"visionclaim", {2, 5}}, {"visionrelease", {2, 2}}, {"visioncomplete", {2, 2}},
+                {"visionstart", {1, 1}}, {"visionstop", {1, 1}},
+                {"pocketsetup",{12,12}}, {"pocketframe",{14,14}}, {"pocketclaim",{9,9}}, {"pocketrefresh",{3,3}}, {"pocketcomplete",{2,2}}, {"pocketrelease",{2,2}}, {"pocketarm",{1,1}}, {"pocketclear",{1,1}}, {"pocketstatus",{2,2}},
+                {"visionroute",{10,10}},{"waitsignal",{3,3}},{"visionprofile",{3,3}},{"visionmove",{3,3}},{"visionpick", {7, 12}}, {"visionrefresh", {3, 3}}, {"visionconveyor", {4, 6}}, {"visionrobotframe",{14,14}}, {"visionqueue",{4,4}}, {"visionqueuereset",{1,1}}
+            };
+            if (!directTarget.isEmpty() && GScriptSyntax::isBareLegacyPrimitive(dynamicTarget) &&
+                argumentCount(statement) != 0)
+                addDiagnostic(result, GScriptDiagnostic::Error, "GS1930", sourceLine, 1,
+                              QString("%1 takes no arguments.").arg(dynamicTarget));
+            if (detectorArguments.contains(dynamicTarget)) {
+                const auto bounds = detectorArguments.value(dynamicTarget);
+                const int count = argumentCount(statement);
+                if (count < bounds.first || count > bounds.second)
+                    addDiagnostic(result, GScriptDiagnostic::Error, "GS1930", sourceLine, 1,
+                                  QString("%1 expects %2..%3 arguments; found %4.")
+                                      .arg(dynamicTarget).arg(bounds.first).arg(bounds.second).arg(count));
+            }
             for (const PluginGScriptPrimitive& primitive :
                  PluginExtensionRegistry::instance().gscriptPrimitives()) {
                 if (primitive.name != dynamicTarget)
@@ -586,6 +663,23 @@ GScriptAnalysisResult GScriptAnalyzer::analyze(const QString& source)
     }
 
     for (const Reference& reference : references) {
+        const int targetLine = reference.kind == "LABEL" ? labels.value(reference.target, -1)
+                             : reference.kind == "LINE" ? numberedLines.value(reference.target.toInt(), -1) : -1;
+        if (targetLine > 0) {
+            const auto sourceScope = result.blockScopes.value(reference.line);
+            const auto targetScope = result.blockScopes.value(targetLine);
+            const auto functionScope = [&](const QList<int>& path) {
+                for (int block : path) if (functionLines.contains(block)) return block;
+                return -1;
+            };
+            bool entersBlock = targetScope.size() > sourceScope.size();
+            for (int n = 0; !entersBlock && n < targetScope.size(); ++n)
+                entersBlock = targetScope[n] != sourceScope[n];
+            if (entersBlock || functionScope(sourceScope) != functionScope(targetScope) || functionLines.contains(targetLine))
+                addDiagnostic(result, GScriptDiagnostic::Error, "GS1505", reference.line, reference.column,
+                              "Jump cannot enter a structured block or cross a FUNCTION boundary.",
+                              "Call the function, or jump to a label in the same or an enclosing block.");
+        }
         if (reference.kind == "LABEL" && !labels.contains(reference.target)) {
             addDiagnostic(result, GScriptDiagnostic::Error, "GS1504", reference.line,
                           reference.column,

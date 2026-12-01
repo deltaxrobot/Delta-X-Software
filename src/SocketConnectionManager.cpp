@@ -1,9 +1,15 @@
 #include "SocketConnectionManager.h"
+#include "HttpRequestParser.h"
+#include <QTimer>
+#include <memory>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QThread>
+#include <QUrl>
 #include <QSettings>
 #include <QtMath>
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <limits>
@@ -73,7 +79,6 @@ quint64 jsonUInt64(const QJsonObject& object, const QString& key, bool* ok)
 SocketConnectionManager::~SocketConnectionManager()
 {
     delete Server;
-    delete WebServer;
     delete BlocklyServer;
 }
 
@@ -102,10 +107,40 @@ QString SocketConnectionManager::printLocalIpAddresses() {
     return QStringLiteral("127.0.0.1");
 }
 
+QList<QPair<QString, QString>> SocketConnectionManager::webControlAddresses()
+{
+    QList<QPair<QString, QString>> physical, other;
+    QSet<QString> seen;
+    for (const auto& interface : QNetworkInterface::allInterfaces()) {
+        const auto flags = interface.flags();
+        if (!flags.testFlag(QNetworkInterface::IsUp) ||
+            !flags.testFlag(QNetworkInterface::IsRunning) ||
+            flags.testFlag(QNetworkInterface::IsLoopBack))
+            continue;
+
+        auto& addresses = interface.type() == QNetworkInterface::Wifi ||
+                          interface.type() == QNetworkInterface::Ethernet ? physical : other;
+        for (const auto& entry : interface.addressEntries()) {
+            const auto ip = entry.ip();
+            if (ip.protocol() != QAbstractSocket::IPv4Protocol ||
+                ip.isLoopback() || ip.isLinkLocal() || ip == QHostAddress::AnyIPv4)
+                continue;
+            const auto host = ip.toString();
+            if (!seen.contains(host)) {
+                addresses.append({interface.humanReadableName(), host});
+                seen.insert(host);
+            }
+        }
+    }
+    physical.append(other);
+    return physical;
+}
+
 SocketConnectionManager::SocketConnectionManager(const QString &address, int port, QObject *parent)
     : QObject(parent), hostAddress(address), port(port) {
 
     externalVisionClock.start();
+    m_socketApi = new SocketControlApi(this);
 
     if (hostAddress.isEmpty() || hostAddress == "0.0.0.0")
     {
@@ -121,11 +156,23 @@ SocketConnectionManager::SocketConnectionManager(const QString &address, int por
 
     Server = new QTcpServer(this);
     Connect(hostAddress, port);
+    { QWriteLocker lock(&endpointLock); endpointSnapshot = {hostAddress, Server->serverPort()}; }
 
-    WebServer = new QTcpServer(this);
-    bool result = WebServer->listen(QHostAddress(hostAddress), 5000);
+    m_webControl = new WebControlServer(this);
+    WebServer = m_webControl->server();
+    m_webAdvertisedHost = "127.0.0.1";
+    bool result = m_webControl->listen(QHostAddress::LocalHost);
     qDebug() << "Create web server: " << result;
-    connect(WebServer, &QTcpServer::newConnection, this, &SocketConnectionManager::newWebClientConnected);
+    connect(m_webControl, &WebControlServer::legacyRequest, this,
+        [this](QTcpSocket* socket, const QByteArray& method, const QByteArray& target, const QByteArray& body) {
+            const bool enabled = VariableManager::instance().getVarScoped(ProjectName,"Network.AllowLegacyRemoteControl",false).toBool();
+            if (!enabled) { respondHttp(socket,403,"Legacy remote control is disabled"); return; }
+            if (method == "POST") { processWebPostData(QString::fromUtf8(body)); respondHttp(socket,200,"OK"); return; }
+            if (target.split('?').first() == "/gscript") { respondHttp(socket,200,latestGscript.toUtf8()); return; }
+            QFile file(resolveIndexFile("script-example/blockly/blockly.html"));
+            if (!file.open(QIODevice::ReadOnly)) { respondHttp(socket,404,"File not found"); return; }
+            respondHttp(socket,200,file.readAll(),"text/html; charset=utf-8");
+        });
 
     BlocklyServer = new QTcpServer(this);
     const bool legacyBlocklyEnabled = QSettings().value(
@@ -143,19 +190,156 @@ SocketConnectionManager::SocketConnectionManager(const QString &address, int por
     }
 }
 
+void SocketConnectionManager::openWebControl()
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (!WebServer->isListening()) {
+        if (!m_webControl->listen(QHostAddress::LocalHost)) {
+            reportWebControl(WebServer->errorString());
+            return;
+        }
+        m_webAdvertisedHost = "127.0.0.1";
+        m_webControl->resetAccess();
+    }
+    reportWebControl();
+}
+
+void SocketConnectionManager::openWebControlPairing()
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (WebServer->isListening() && WebServer->serverAddress() == QHostAddress::AnyIPv4) {
+        const auto addresses = webControlAddresses();
+        const auto current = std::find_if(addresses.cbegin(), addresses.cend(),
+            [this](const auto& address) { return address.second == m_webAdvertisedHost; });
+        if (current != addresses.cend()) {
+            reportWebControl();
+            return;
+        }
+    }
+    configureWebControl(true);
+}
+
+void SocketConnectionManager::reportWebControl(const QString& error)
+{
+    emit webControlReady(WebServer->isListening() ? m_webControl->accessUrl(m_webAdvertisedHost) : QUrl(),
+                         error);
+}
+
+void SocketConnectionManager::configureWebControl(bool lan)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    QString host = "127.0.0.1";
+    QString notice;
+    if (lan) {
+        const auto addresses = webControlAddresses();
+        if (addresses.isEmpty()) {
+            lan = false;
+            notice = "Connect this computer to Wi-Fi or Ethernet, then enable Phone access.";
+        } else {
+            host = addresses.first().second;
+        }
+    }
+    const QHostAddress address(lan ? QHostAddress::AnyIPv4 : QHostAddress::LocalHost);
+    const auto previousAddress = WebServer->serverAddress();
+    const auto previousPort = WebServer->serverPort();
+    if (WebServer->isListening() && address == previousAddress && host == m_webAdvertisedHost) {
+        reportWebControl(notice);
+        return;
+    }
+    if (!m_webControl->listen(address, previousPort ? previousPort : 5000)) {
+        const auto error = WebServer->errorString();
+        if (previousPort)
+            m_webControl->listen(previousAddress, previousPort);
+        reportWebControl(error);
+        return;
+    }
+    m_webAdvertisedHost = host;
+    m_webControl->resetAccess();
+    reportWebControl(notice);
+}
+
+void SocketConnectionManager::setWebControlHost(QString host)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    const auto addresses = webControlAddresses();
+    const auto chosen = std::find_if(addresses.cbegin(), addresses.cend(),
+        [&host](const auto& address) { return address.second == host; });
+    if (chosen == addresses.cend() || WebServer->serverAddress() != QHostAddress::AnyIPv4) {
+        reportWebControl("Enable Phone access and select a current computer address.");
+        return;
+    }
+    m_webAdvertisedHost = chosen->second;
+    m_webControl->resetAccess();
+    reportWebControl();
+}
+
+void SocketConnectionManager::resetWebAccess()
+{
+    m_webControl->resetAccess(); openWebControl();
+}
+
+void SocketConnectionManager::setImageSendingMethod(int method)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    imageSendingMethod = qBound(0, method, 2);
+}
+
+void SocketConnectionManager::shutdown()
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    Server->close(); m_webControl->shutdown(); BlocklyServer->close();
+    for (auto* socket : findChildren<QTcpSocket*>()) socket->abort();
+}
+
 bool SocketConnectionManager::Connect(QString address, int port)
 {
+    hostAddress = address;
     for (int i = 0; i < 10; i++)
     {
         bool isSuccess = Server->listen(QHostAddress(hostAddress), port + i);
         if (isSuccess == true)
         {
-            connect(Server, &QTcpServer::newConnection, this, &SocketConnectionManager::newClientConnected);
+            connect(Server, &QTcpServer::newConnection, this, &SocketConnectionManager::newClientConnected, Qt::UniqueConnection);
             return true;
         }
     }
 
     return false;
+}
+
+void SocketConnectionManager::configureSocketAccess(bool lan, QString mode, QString selectedAddress)
+{
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (!QStringList{"read", "write", "control"}.contains(mode)) {
+        emit socketAccessChanged("Invalid access mode."); return;
+    }
+    const QString address = lan ? (selectedAddress.isEmpty() ? printLocalIpAddresses() : selectedAddress) : QStringLiteral("127.0.0.1");
+    if (lan) {
+        bool local = false;
+        for (const auto& interface : QNetworkInterface::allInterfaces()) {
+            if (!interface.flags().testFlag(QNetworkInterface::IsUp) || interface.flags().testFlag(QNetworkInterface::IsLoopBack)) continue;
+            for (const auto& entry : interface.addressEntries())
+                if (entry.ip().protocol() == QAbstractSocket::IPv4Protocol && entry.ip().toString() == address) local = true;
+        }
+        if (!local) { emit socketAccessChanged("Select a current computer network address."); return; }
+    }
+    if (lan && address == "127.0.0.1") { emit socketAccessChanged("Connect to Wi-Fi or Ethernet first."); return; }
+    const auto previous = Server->serverAddress();
+    const auto previousPort = Server->serverPort();
+    Server->close();
+    if (!Server->listen(QHostAddress(address), previousPort)) {
+        const auto error = Server->errorString();
+        if (previousPort && !previous.isNull()) Server->listen(previous, previousPort);
+        { QWriteLocker lock(&endpointLock); endpointSnapshot = {previous.toString(), Server->serverPort()}; }
+        emit socketAccessChanged(error); return;
+    }
+    hostAddress = address;
+    { QWriteLocker lock(&endpointLock); endpointSnapshot = {address, Server->serverPort()}; }
+    // Revoke all old sessions and external vision clients when access changes.
+    m_socketApi->configure(mode);
+    const auto previousClients = clients;
+    for (auto* socket : previousClients) socket->disconnectFromHost();
+    emit socketAccessChanged({});
 }
 
 QString SocketConnectionManager::resolveIndexFile(const QString &fileName) const
@@ -214,15 +398,20 @@ void SocketConnectionManager::setIndexFileName(const QString &fileName)
 
 void SocketConnectionManager::newClientConnected() {
     QTcpSocket* clientSocket = Server->nextPendingConnection();
+    if (!clientSocket) return;
+    if (clients.size() >= 64) { clientSocket->abort(); clientSocket->deleteLater(); return; }
+    clientSocket->setReadBufferSize(2 * kMaxVisionMessageBytes);
     clients.append(clientSocket);
 
     connect(clientSocket, &QTcpSocket::readyRead, this, &SocketConnectionManager::readFromClient);
 
     // Remove a destroyed client from the list.
-    connect(clientSocket, &QTcpSocket::disconnected, [this, clientSocket]() {
+    connect(clientSocket, &QTcpSocket::disconnected, this, [this, clientSocket]() {
         unregisterExternalVisionClient(clientSocket);
+        m_socketApi->remove(clientSocket);
         clients.removeOne(clientSocket);
         clientBuffers.remove(clientSocket);
+        clientSocket->deleteLater();
     });
 
     // Send the "deltax\n" greeting to the client.
@@ -302,178 +491,84 @@ void SocketConnectionManager::reportExternalVisionError(QTcpSocket* socket,
     writeFramedJson(socket, error);
 }
 
-void SocketConnectionManager::newWebClientConnected()
+void SocketConnectionManager::respondHttp(QTcpSocket* socket, int status,
+                                          const QByteArray& body, const QByteArray& contentType)
 {
-    QTcpSocket *socket = WebServer->nextPendingConnection();
-    connect(socket, &QTcpSocket::readyRead, [this, socket]() {
-        QByteArray requestData = socket->readAll();
-        QString request = QString::fromUtf8(requestData);
-        
-        qDebug() << "Web client request:" << request;
-        
-        // Check if it's a POST request
-        if (request.startsWith("POST")) {
-            // Extract the body from POST request
-            int bodyStart = request.indexOf("\r\n\r\n");
-            if (bodyStart != -1) {
-                QString body = request.mid(bodyStart + 4);
-                qDebug() << "POST body:" << body;
-                
-                // Process the POST data like a regular TCP client
-                processWebPostData(body);
-                
-                // Send HTTP response
-                QString httpResponse = "HTTP/1.1 200 OK\r\n";
-                httpResponse += "Content-Type: text/plain\r\n";
-                httpResponse += "Access-Control-Allow-Origin: *\r\n";
-                httpResponse += "Access-Control-Allow-Methods: POST, GET, OPTIONS\r\n";
-                httpResponse += "Access-Control-Allow-Headers: Content-Type\r\n";
-                httpResponse += "Content-Length: 2\r\n";
-                httpResponse += "\r\n";
-                httpResponse += "OK";
-                
-                socket->write(httpResponse.toUtf8());
-                socket->flush();
-                socket->waitForBytesWritten();
-            }
-            socket->disconnectFromHost();
-        }
-        // Handle CORS preflight request
-        else if (request.startsWith("OPTIONS")) {
-            QString httpResponse = "HTTP/1.1 200 OK\r\n";
-            httpResponse += "Access-Control-Allow-Origin: *\r\n";
-            httpResponse += "Access-Control-Allow-Methods: POST, GET, OPTIONS\r\n";
-            httpResponse += "Access-Control-Allow-Headers: Content-Type\r\n";
-            httpResponse += "Content-Length: 0\r\n";
-            httpResponse += "\r\n";
-            
-            socket->write(httpResponse.toUtf8());
-            socket->flush();
-            socket->waitForBytesWritten();
-            socket->disconnectFromHost();
-        }
-        else {
-            QString requestLine = request.section("\r\n", 0, 0);
-            QString targetPath = "/";
-            if (requestLine.startsWith("GET")) {
-                const QStringList tokens = requestLine.split(' ');
-                if (tokens.size() >= 2) {
-                    targetPath = tokens.at(1);
-                }
-            }
-            int queryIndex = targetPath.indexOf('?');
-            if (queryIndex != -1) {
-                targetPath = targetPath.left(queryIndex);
-            }
-
-            if (targetPath == "/gscript") {
-                QString script = latestGscript;
-                QByteArray body = script.toUtf8();
-                QString response = QString("HTTP/1.1 200 OK\r\n"
-                                           "Content-Type: text/plain; charset=utf-8\r\n"
-                                           "Access-Control-Allow-Origin: *\r\n"
-                                           "Content-Length: %1\r\n"
-                                           "\r\n").arg(body.size());
-                socket->write(response.toUtf8());
-                socket->write(body);
-                socket->flush();
-                socket->waitForBytesWritten();
-                socket->disconnectFromHost();
-                return;
-            }
-
-            QString fileToServe = indexPath;
-            if (targetPath.startsWith("/blockly")) {
-                fileToServe = resolveIndexFile(QStringLiteral("script-example/blockly/blockly.html"));
-            }
-
-            QFile file(fileToServe);
-            if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                qDebug() << "Could not open HTML file:" << fileToServe;
-                QString response = "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n\r\nFile not found";
-                socket->write(response.toUtf8());
-                socket->flush();
-                socket->waitForBytesWritten();
-                socket->disconnectFromHost();
-                return;
-            }
-
-            QTextStream in(&file);
-            QString htmlContent = in.readAll();
-            file.close();
-
-            QString response = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n" + htmlContent;
-            response.replace("127.0.0.1", hostAddress);
-            socket->write(response.toUtf8());
-            socket->flush();
-            socket->waitForBytesWritten();
-            socket->disconnectFromHost();
-        }
-    });
+    const QByteArray reason = status == 200 ? "OK" : status == 404 ? "Not Found" :
+        status == 408 ? "Request Timeout" : status == 413 ? "Payload Too Large" :
+        status == 431 ? "Request Header Fields Too Large" : status == 405 ? "Method Not Allowed" :
+        status == 411 ? "Length Required" : "Bad Request";
+    socket->write("HTTP/1.1 " + QByteArray::number(status) + " " + reason + "\r\n"
+                  "Connection: close\r\nContent-Type: " + contentType + "\r\n"
+                  "Access-Control-Allow-Origin: *\r\n"
+                  "Access-Control-Allow-Methods: POST, GET, OPTIONS\r\n"
+                  "Access-Control-Allow-Headers: Content-Type\r\nContent-Length: " +
+                  QByteArray::number(body.size()) + "\r\n\r\n" + body);
+    // Qt drains pending writes before disconnecting. Never block the input worker.
+    socket->disconnectFromHost();
 }
 
+void SocketConnectionManager::attachHttpClient(QTcpSocket* socket, bool blockly)
+{
+    if (!socket) return;
+    socket->setReadBufferSize(HttpRequestParser::MaxHeaderBytes + HttpRequestParser::MaxBodyBytes + 1);
+    auto request = std::make_shared<HttpRequestParser>();
+    auto* deadline = new QTimer(socket);
+    deadline->setSingleShot(true);
+    connect(deadline, &QTimer::timeout, this, [this, socket] {
+        socket->setProperty("httpResponded", true);
+        respondHttp(socket, 408, "Request timed out");
+        // A peer that does not read must not keep a timed-out socket alive.
+        QTimer::singleShot(1000, socket, [socket] { socket->abort(); });
+    });
+    connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+    connect(socket, &QTcpSocket::readyRead, this, [this, socket, request, deadline, blockly] {
+        if (socket->property("httpResponded").toBool()) return;
+        const auto state = request->append(socket->readAll());
+        if (state == HttpRequestParser::State::Pending) return;
+        socket->setProperty("httpResponded", true);
+        deadline->stop();
+        // Also bound the lifetime of a peer that stops consuming a response.
+        QTimer::singleShot(10000, socket, [socket] { socket->abort(); });
+        if (state == HttpRequestParser::State::Rejected) {
+            respondHttp(socket, request->statusCode, "Invalid request"); return;
+        }
+        if (request->method == "POST") {
+            processWebPostData(QString::fromUtf8(request->body));
+            respondHttp(socket, 200, "OK"); return;
+        }
+        if (request->method == "OPTIONS") { respondHttp(socket, 200, {}); return; }
+        if (blockly) { respondHttp(socket, 200, "Blockly endpoint"); return; }
+        const auto target = request->target.split('?').first();
+        if (target == "/gscript") { respondHttp(socket, 200, latestGscript.toUtf8()); return; }
+        const QString path = target.startsWith("/blockly")
+            ? resolveIndexFile(QStringLiteral("script-example/blockly/blockly.html")) : indexPath;
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+            respondHttp(socket, 404, "File not found"); return;
+        }
+        const auto html = QString::fromUtf8(file.readAll()).replace("127.0.0.1", hostAddress).toUtf8();
+        respondHttp(socket, 200, html, "text/html; charset=utf-8");
+    });
+    deadline->start(10000);
+}
+void SocketConnectionManager::newWebClientConnected()
+{
+    while (WebServer->hasPendingConnections()) attachHttpClient(WebServer->nextPendingConnection(), false);
+}
 void SocketConnectionManager::newBlocklyClientConnected()
 {
-    QTcpSocket *socket = BlocklyServer->nextPendingConnection();
-    connect(socket, &QTcpSocket::readyRead, [this, socket]() {
-        QByteArray requestData = socket->readAll();
-        QString request = QString::fromUtf8(requestData);
-
-        qDebug() << "Blockly client request:" << request;
-
-        if (request.startsWith("POST")) {
-            int bodyStart = request.indexOf("\r\n\r\n");
-            if (bodyStart != -1) {
-                QString body = request.mid(bodyStart + 4);
-                processWebPostData(body);
-
-                QString httpResponse = "HTTP/1.1 200 OK\r\n";
-                httpResponse += "Content-Type: text/plain\r\n";
-                httpResponse += "Access-Control-Allow-Origin: *\r\n";
-                httpResponse += "Access-Control-Allow-Methods: POST, GET, OPTIONS\r\n";
-                httpResponse += "Access-Control-Allow-Headers: Content-Type\r\n";
-                httpResponse += "Content-Length: 2\r\n";
-                httpResponse += "\r\n";
-                httpResponse += "OK";
-
-                socket->write(httpResponse.toUtf8());
-                socket->flush();
-                socket->waitForBytesWritten();
-            }
-            socket->disconnectFromHost();
-        }
-        else if (request.startsWith("OPTIONS")) {
-            QString httpResponse = "HTTP/1.1 200 OK\r\n";
-            httpResponse += "Access-Control-Allow-Origin: *\r\n";
-            httpResponse += "Access-Control-Allow-Methods: POST, GET, OPTIONS\r\n";
-            httpResponse += "Access-Control-Allow-Headers: Content-Type\r\n";
-            httpResponse += "Content-Length: 0\r\n";
-            httpResponse += "\r\n";
-
-            socket->write(httpResponse.toUtf8());
-            socket->flush();
-            socket->waitForBytesWritten();
-            socket->disconnectFromHost();
-        }
-        else {
-            QString httpResponse = "HTTP/1.1 200 OK\r\n";
-            httpResponse += "Content-Type: text/plain\r\n";
-            httpResponse += "Access-Control-Allow-Origin: *\r\n";
-            httpResponse += "Content-Length: 17\r\n";
-            httpResponse += "\r\n";
-            httpResponse += "Blockly endpoint";
-            socket->write(httpResponse.toUtf8());
-            socket->flush();
-            socket->waitForBytesWritten();
-            socket->disconnectFromHost();
-        }
-    });
+    while (BlocklyServer->hasPendingConnections()) attachHttpClient(BlocklyServer->nextPendingConnection(), true);
 }
 
 void SocketConnectionManager::readFromClient() {
     QTcpSocket* senderSocket = static_cast<QTcpSocket*>(sender());
     if (!senderSocket)
         return;
+
+    if (senderSocket->property("socketControlApi").toBool()) {
+        m_socketApi->consume(senderSocket, senderSocket->readAll()); return;
+    }
 
     QByteArray& buffer = clientBuffers[senderSocket];
     buffer.append(senderSocket->readAll());
@@ -487,6 +582,15 @@ void SocketConnectionManager::readFromClient() {
         const QByteArray registrationLine("ExternalVision DXV1\n");
         const QByteArray legacyRegistrationLine("ExternalScript\n");
         const QByteArray framedPrefix("DXV1 ");
+        const QByteArray controlPrefix("DXS1 ");
+        if (controlPrefix.startsWith(buffer) && buffer.size() < controlPrefix.size()) return;
+        if (buffer.startsWith(controlPrefix)) {
+            if (externalVisionClients.contains(senderSocket)) { senderSocket->abort(); return; }
+            senderSocket->setProperty("socketControlApi", true);
+            senderSocket->setReadBufferSize(2 * SocketControlApi::MaxMessageBytes + 64);
+            const auto input = buffer; buffer.clear();
+            m_socketApi->consume(senderSocket, input); return;
+        }
         if ((registrationLine.startsWith(buffer) && buffer.size() < registrationLine.size()) ||
             (legacyRegistrationLine.startsWith(buffer) &&
              buffer.size() < legacyRegistrationLine.size()) ||
@@ -868,44 +972,18 @@ void SocketConnectionManager::sendImageToImageClients(cv::Mat mat)
 
 void SocketConnectionManager::sendImageToExternalScript(cv::Mat input)
 {
-    for (QTcpSocket* client : clients) {
-        if (client->isOpen() == false)
-            continue;
-        if (client->objectName().contains("ImageClient")) {
-
-            if (client == NULL || input.empty())
-                return;
-
-            int paras[3];
-            paras[0] = input.cols;
-            paras[1] = input.rows;
-            paras[2] = input.channels();
-
-            int len = 3 * sizeof(int);
-
-            client->write((char*)paras, len);
-
-            int colByte = input.cols*input.channels() * sizeof(uchar);
-            for (int i = 0; i < input.rows; i++)
-            {
-                char* data = (char*)input.ptr<uchar>(i); //first address of the i-th line
-                int sedNum = 0;
-                char buf[1024] = { 0 };
-
-                while (sedNum < colByte)
-                {
-                    int sed = (1024 < colByte - sedNum) ? 1024 : (colByte - sedNum);
-                    memcpy(buf, &data[sedNum], sed);
-                    int SendSize = client->write(buf, sed);
-
-                    if (SendSize == -1)
-                        return;
-                    sedNum += SendSize;
-                }
-            }
+    Q_ASSERT(QThread::currentThread() == thread());
+    if (input.empty() || input.depth() != CV_8U || input.total() * input.elemSize() > kMaxVisionMessageBytes) return;
+    const int dimensions[] = {input.cols, input.rows, input.channels()};
+    for (auto* client : std::as_const(clients)) {
+        if (!client || !client->isOpen() || client->objectName() != "ImageClient" ||
+            client->bytesToWrite() > kMaxSocketBacklogBytes) continue;
+        if (client->write(reinterpret_cast<const char*>(dimensions), sizeof dimensions) != sizeof dimensions) continue;
+        for (int row = 0; row < input.rows; ++row) {
+            const qint64 bytes = input.cols * input.elemSize();
+            if (client->write(reinterpret_cast<const char*>(input.ptr(row)), bytes) != bytes) break;
         }
     }
-
 }
 
 void SocketConnectionManager::updateLatestGscript(const QString& script)

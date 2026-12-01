@@ -10,6 +10,9 @@ class GScriptAnalyzerTest : public QObject
     Q_OBJECT
 
 private slots:
+    void complexAutomationPreflight();
+    void directCallsUsePrimitiveValidationAndEditorHelp();
+    void detectorCommandsHaveValidationAndEditorHelp();
     void acceptsStructuredTrackingProgram();
     void acceptsLegacyInlineIf();
     void acceptsPlainBlockConditionUsedByBundledScripts();
@@ -27,6 +30,85 @@ private slots:
     void editorSupportExtractsOnlyCodeVariables();
     void generatedTemplatesPassPreflight();
 };
+
+
+void GScriptAnalyzerTest::directCallsUsePrimitiveValidationAndEditorHelp()
+{
+    const QStringList valid{
+        "N10 DELAY (5)",
+        R"rx(IF #Ready THEN send(encoder0, "M317; THEN", #Reply, 1000))rx",
+        "IF 0\nELIF 1 THEN atomicAdd(#Count, 1)\nELSE pauseCamera()\nENDIF",
+        "FUNCTION delay()\nRETURN 1\nENDFUNCTION\ndelay()\nM98 Pdelay(5)",
+        "delay()\nFUNCTION delay()\nRETURN 1\nENDFUNCTION",
+        "objectClaim(camera0, #Target)\nobjectClaim(camera0, #Target)",
+        "FUNCTION objectClaim()\nRETURN 1\nENDFUNCTION\nobjectClaim()\nobjectClaim()",
+        "clearObjects()\ndeleteFirstObject()\nupdateTracking0()"
+    };
+    for (const auto& source : valid)
+        QVERIFY2(!GScriptAnalyzer::analyze(source).hasErrors(), qPrintable(source));
+
+    const QStringList invalid{
+        "atomicAdd(#Count)", "delay()", "waitUntil(1)", "captureCamera(1)",
+        "visionRead(camera0)", "IF 1 THEN compareExchange(#Count, 0, 1)",
+        "delay(5) + delay(6)", "send(encoder0, \"M317\") trailing"
+    };
+    for (const auto& source : invalid)
+        QVERIFY2(GScriptAnalyzer::analyze(source).hasErrors(), qPrintable(source));
+
+    const auto completions = GScriptEditorSupport::builtInCompletions();
+    for (const auto& name : {"atomicAdd", "PvisionRead", "visionRead", "pocketClaim"})
+        QVERIFY(completions.contains(name));
+    const QString line = "N10 IF 1 THEN atomicAdd(#Count, ";
+    const auto help = GScriptEditorSupport::signatureHelp(line, line.size());
+    QVERIFY(help.startsWith("atomicAdd("));
+    QVERIFY(help.contains("parameter 2"));
+}
+
+void GScriptAnalyzerTest::complexAutomationPreflight()
+{
+    const QStringList invalid = {
+        "JUMP INNER\nIF 1\nLABEL INNER\nENDIF",
+        "FUNCTION f()\nLABEL INNER\nENDFUNCTION\nJUMP INNER",
+        "LABEL OUT\nFUNCTION f()\nJUMP OUT\nENDFUNCTION",
+        "RETURN 1", "SYNC", "SYNC robot0",
+        "IF 1 THEN M98 PdoesNotExist()", "IF 1 THEN RETURN 1", "IF 1 THEN BREAK",
+        "M98 Pwait_until(1)",
+        "FUNCTION f()\nIF 1\nFUNCTION g()\nENDFUNCTION\nENDIF\nENDFUNCTION",
+        "IF 1 THEN JUMP MISSING",
+        "M98 PcompareExchange(#a, 0, 1)",
+        "M98 PwaitUntil(1, 100, 5, \"timeout\", #ok, 0)"
+    };
+    for (const auto& source : invalid)
+        QVERIFY2(GScriptAnalyzer::analyze(source).hasErrors(), qPrintable(source));
+    QVERIFY(!GScriptAnalyzer::analyze("M98 PlogMessage(\"M98 Psend\")").hasErrors());
+    QVERIFY(!GScriptAnalyzer::analyze("M98 PwaitUntil(1, 100, 5, \"timeout\", #ok)").hasErrors());
+    QVERIFY(GScriptEditorSupport::builtInCompletions().contains("PcompareExchange"));
+    const QString call = "M98 PwaitUntil(1, 100, 5, \"timeout\", ";
+    QVERIFY(GScriptEditorSupport::signatureHelp(call, call.size()).contains("resultVariable"));
+}
+
+void GScriptAnalyzerTest::detectorCommandsHaveValidationAndEditorHelp()
+{
+    const QStringList calls = {
+        "PvisionPick(camera-a, #Pick, robot0, -10, 10, -10, 10)",
+        "PvisionRefresh(camera-a, #Pick.Token, #Pick)", "PvisionConveyor(camera-a, 0, 0, 1)",
+        "PvisionStart(camera-a)", "PvisionRead(camera-a, #Vision)",
+        "PvisionWait(camera-a, #Vision, 5000)", "PvisionObject(camera-a, 0, #Object)",
+        "PvisionClaim(camera-a, #Pick, Blob, -1, 5000)",
+        "PvisionRelease(camera-a, #Pick.Token)", "PvisionComplete(camera-a, #Pick.Token)",
+        "PvisionStop(camera-a)"};
+    for (const auto& call : calls) {
+        QVERIFY2(!GScriptAnalyzer::analyze("M98 " + call).hasErrors(), qPrintable(call));
+        const auto name = call.section('(', 0, 0);
+        QVERIFY(GScriptEditorSupport::builtInCompletions().contains(name));
+        const auto line = "M98 " + call;
+        QVERIFY(GScriptEditorSupport::signatureHelp(line, line.indexOf('(') + 1).contains(name));
+        const auto invalid = GScriptAnalyzer::analyze("M98 " + name + "()");
+        QVERIFY(invalid.hasErrors());
+        QVERIFY(std::any_of(invalid.diagnostics.cbegin(), invalid.diagnostics.cend(),
+                            [](const auto& d) { return d.code == "GS1930"; }));
+    }
+}
 
 void GScriptAnalyzerTest::acceptsStructuredTrackingProgram()
 {

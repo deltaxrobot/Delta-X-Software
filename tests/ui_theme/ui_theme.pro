@@ -1,3 +1,4 @@
+include($$PWD/../../config/warnings.pri)
 QT += core gui widgets multimedia network concurrent testlib
 CONFIG += console testcase c++17
 CONFIG -= app_bundle
@@ -38,3 +39,8 @@ HEADERS += $$PWD/../../include/UiTheme.h \
 FORMS += $$PWD/../../ui/RobotWindow.ui $$PWD/../../ui/MainWindow.ui \
     $$PWD/../../ui/FilterWindow.ui
 RESOURCES += $$PWD/../../resource.qrc
+
+SOURCES += $$PWD/../../src/CameraCaptureProcess.cpp
+HEADERS += $$PWD/../../include/CameraCaptureProcess.h
+
+QT += multimedia

@@ -1,6 +1,5 @@
 #include "CameraCalibration.h"
 
-#include "VariableManager.h"
 
 #include <QDateTime>
 #include <QJsonArray>
@@ -230,12 +229,10 @@ bool undistort(const Profile& profile, const cv::Mat& source, cv::Mat& destinati
     return !destination.empty();
 }
 
-bool saveToVariables(const QString& projectName, const QString& variableName,
-                     const Profile& profile)
+QJsonObject toJson(const Profile& profile)
 {
     if (!profile.isValid || !finiteMatrix(profile.cameraMatrix) ||
-        !finiteMatrix(profile.distortionCoefficients))
-        return false;
+        !finiteMatrix(profile.distortionCoefficients)) return {};
     QJsonObject json;
     json[QStringLiteral("schemaVersion")] = 1;
     json[QStringLiteral("cameraMatrix")] = matrixToJson(profile.cameraMatrix);
@@ -250,29 +247,11 @@ bool saveToVariables(const QString& projectName, const QString& variableName,
     json[QStringLiteral("maximumViewErrorPx")] = profile.maximumViewErrorPx;
     json[QStringLiteral("sampleCount")] = profile.sampleCount;
     json[QStringLiteral("calibratedAt")] = profile.calibratedAt;
-    VariableManager::instance().updateVarScoped(
-        projectName, variableName,
-        QString::fromUtf8(QJsonDocument(json).toJson(QJsonDocument::Compact)));
-    return true;
+    return json;
 }
 
-bool loadFromVariables(const QString& projectName, const QString& variableName,
-                       Profile& profile, QString* errorMessage)
+bool fromJson(const QJsonObject& json, Profile& profile, QString* errorMessage)
 {
-    const QVariant stored = VariableManager::instance().getVarScoped(projectName, variableName);
-    if (!stored.isValid() || stored.toString().trimmed().isEmpty()) {
-        if (errorMessage)
-            *errorMessage = QStringLiteral("No intrinsic camera profile is stored");
-        return false;
-    }
-    QJsonParseError parseError;
-    const QJsonDocument document = QJsonDocument::fromJson(stored.toString().toUtf8(), &parseError);
-    if (parseError.error != QJsonParseError::NoError || !document.isObject()) {
-        if (errorMessage)
-            *errorMessage = QStringLiteral("Intrinsic camera profile JSON is invalid");
-        return false;
-    }
-    const QJsonObject json = document.object();
     if (json.value(QStringLiteral("schemaVersion")).toInt() != 1) {
         if (errorMessage)
             *errorMessage = QStringLiteral("Intrinsic camera profile version is unsupported");
@@ -281,7 +260,7 @@ bool loadFromVariables(const QString& projectName, const QString& variableName,
     Profile parsed;
     const int distortionCount = json.value(QStringLiteral("distortionCount")).toInt();
     if (!jsonToMatrix(json.value(QStringLiteral("cameraMatrix")), 3, 3, parsed.cameraMatrix) ||
-        distortionCount < 4 || distortionCount > 14 ||
+        !QList<int>{4, 5, 8, 12, 14}.contains(distortionCount) ||
         !jsonToMatrix(json.value(QStringLiteral("distortionCoefficients")), 1,
                       distortionCount, parsed.distortionCoefficients)) {
         if (errorMessage)
@@ -300,7 +279,12 @@ bool loadFromVariables(const QString& projectName, const QString& variableName,
     parsed.isValid = parsed.imageSize.width() > 0 && parsed.imageSize.height() > 0 &&
                      parsed.sampleCount >= 8 && qIsFinite(parsed.rmsErrorPx) &&
                      parsed.rmsErrorPx >= 0.0 && finiteMatrix(parsed.cameraMatrix) &&
-                     finiteMatrix(parsed.distortionCoefficients);
+                     finiteMatrix(parsed.distortionCoefficients) &&
+                     parsed.cameraMatrix.at<double>(0, 0) > 0 &&
+                     parsed.cameraMatrix.at<double>(1, 1) > 0 &&
+                     qAbs(parsed.cameraMatrix.at<double>(2, 0)) < 1e-12 &&
+                     qAbs(parsed.cameraMatrix.at<double>(2, 1)) < 1e-12 &&
+                     qAbs(parsed.cameraMatrix.at<double>(2, 2) - 1.0) < 1e-12;
     if (!parsed.isValid) {
         if (errorMessage)
             *errorMessage = QStringLiteral("Intrinsic camera profile failed validation");

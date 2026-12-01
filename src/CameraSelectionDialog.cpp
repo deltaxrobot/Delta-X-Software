@@ -1,3 +1,5 @@
+#include "CameraCaptureProcess.h"
+#include <QTimer>
 #include "CameraSelectionDialog.h"
 #include "UiTheme.h"
 #include <QApplication>
@@ -227,42 +229,33 @@ void CameraSelectionDialog::loadAvailableCameras()
     qDebug() << "DirectShow enumeration found" << nativeCameras.size() << "camera source(s)";
 #endif
     
-    // The selected ID is consumed by OpenCV, so enumerate verified OpenCV
-    // indices. Qt Multimedia device ordering is not guaranteed to match it.
-    constexpr int maxProbeIndices = 10;
-    int verifiedOrdinal = 0;
-    for (int i = 0; i < maxProbeIndices; ++i) {
-        cv::VideoCapture probe;
-        bool opened = false;
-        QString backendName;
-        try {
-#ifdef Q_OS_WIN
-            opened = probe.open(i, cv::CAP_MSMF);
-            backendName = opened ? QStringLiteral("Media Foundation") : QString();
-            if (!opened) {
-                probe.release();
-                opened = probe.open(i, cv::CAP_DSHOW);
-                if (opened)
-                    backendName = QStringLiteral("DirectShow");
-            }
-#else
-            opened = probe.open(i);
-            if (opened)
-                backendName = QStringLiteral("OpenCV");
-#endif
-        } catch (const cv::Exception& error) {
-            qWarning() << "USB/UVC camera probe failed for index" << i
-                       << ":" << error.what();
-            opened = false;
-        }
-        if (!opened)
-            continue;
-        probe.set(cv::CAP_PROP_BUFFERSIZE, 1);
-        const int openedWidth = qRound(probe.get(cv::CAP_PROP_FRAME_WIDTH));
-        const int openedHeight = qRound(probe.get(cv::CAP_PROP_FRAME_HEIGHT));
-        const double openedFps = probe.get(cv::CAP_PROP_FPS);
-        probe.release();
+    m_probeIndex = 0;
+    m_verifiedOrdinal = 0;
+    m_matchedNativeCameras.clear();
+    probeNextCamera();
+}
 
+void CameraSelectionDialog::probeNextCamera()
+{
+    if (m_probeIndex >= 10 || (!m_availableCameras.isEmpty() &&
+                             m_verifiedOrdinal >= m_availableCameras.size())) {
+        finishCameraScan(); return;
+    }
+    const int i = m_probeIndex++;
+    m_statusLabel->setText(tr("Checking camera %1…").arg(i));
+    auto* probe = new CameraCaptureProcess(this);
+    auto advance = [this, probe] {
+        probe->stop(); probe->deleteLater();
+        QTimer::singleShot(0, this, &CameraSelectionDialog::probeNextCamera);
+    };
+    connect(probe, &CameraCaptureProcess::failed, this, [advance](const QString&) { advance(); });
+    connect(probe, &CameraCaptureProcess::opened, this,
+            [this, i, advance](int openedWidth, int openedHeight, int, double openedFps) {
+        const QString backendName = tr("Isolated OpenCV");
+        int& verifiedOrdinal = m_verifiedOrdinal;
+#ifdef Q_OS_WIN
+        const QList<NativeCameraInfo> nativeCameras = directShowVideoInputs();
+#endif
         QString description;
         QString deviceId;
         QString mode;
@@ -272,7 +265,7 @@ void CameraSelectionDialog::loadAvailableCameras()
         if (backendName == QStringLiteral("DirectShow") && i < nativeCameras.size()) {
             description = nativeCameras.at(i).name;
             deviceId = nativeCameras.at(i).deviceId;
-            matchedNativeCameras.insert(i);
+            m_matchedNativeCameras.insert(i);
             nativeIdentityUsed = true;
         }
 #endif
@@ -309,7 +302,7 @@ void CameraSelectionDialog::loadAvailableCameras()
         if (description.isEmpty() && i < nativeCameras.size()) {
             description = nativeCameras.at(i).name;
             deviceId = nativeCameras.at(i).deviceId;
-            matchedNativeCameras.insert(i);
+            m_matchedNativeCameras.insert(i);
         }
 #endif
         ++verifiedOrdinal;
@@ -330,21 +323,21 @@ void CameraSelectionDialog::loadAvailableCameras()
             description = tr("USB Camera %1").arg(i);
         addCameraItem(i, description, cameraTransport(description, deviceId),
                       backendName, mode, deviceId, isDefault);
-        QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
-#ifndef Q_OS_WIN
-        if (!m_availableCameras.isEmpty() && verifiedOrdinal >= m_availableCameras.size())
-            break;
-#else
-        if (!nativeCameras.isEmpty() && i + 1 >= nativeCameras.size() &&
-            verifiedOrdinal >= m_availableCameras.size())
-            break;
-#endif
-    }
+        advance();
+    });
+    probe->open({{"source", "USB camera"}, {"index", i}, {"width", 640}, {"height", 480}});
+}
 
+void CameraSelectionDialog::finishCameraScan()
+{
+    const int verifiedOrdinal = m_verifiedOrdinal;
+#ifdef Q_OS_WIN
+    const QList<NativeCameraInfo> nativeCameras = directShowVideoInputs();
+#endif
     const int verifiedCount = verifiedOrdinal;
 #ifdef Q_OS_WIN
     for (int i = 0; i < nativeCameras.size(); ++i) {
-        if (matchedNativeCameras.contains(i)) continue;
+        if (m_matchedNativeCameras.contains(i)) continue;
         const auto& camera = nativeCameras.at(i);
         addCameraItem(i, camera.name, cameraTransport(camera.name, camera.deviceId),
                       tr("Unavailable to OpenCV"), {}, camera.deviceId, false, false, i);

@@ -4,6 +4,8 @@ CONFIG += ordered
 SUBDIRS += \
     mouse_jog \
     phone_camera \
+    orange_pi_camera \
+    multi_camera_vision \
     drawing \
     cli_transport \
     cli_integration \
@@ -44,3 +46,15 @@ plugin_contract.file = $$PWD/plugin_contract/plugin_contract.pro
 plugin_manager.file = $$PWD/plugin_manager/plugin_manager.pro
 industrial_camera_optional_runtime.file = \
     $$PWD/industrial_camera_optional_runtime/industrial_camera_optional_runtime.pro
+
+orange_pi_camera.file = $$PWD/orange_pi_camera/orange_pi_camera.pro
+
+multi_camera_vision.file = $$PWD/multi_camera_vision/multi_camera_vision.pro
+
+SUBDIRS += automation_setup
+automation_setup.file = $$PWD/automation_setup/automation_setup.pro
+
+SUBDIRS += deployment
+
+SUBDIRS += cell_recovery
+cell_recovery.file = $$PWD/cell_recovery/cell_recovery.pro

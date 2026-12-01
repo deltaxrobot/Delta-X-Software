@@ -23,7 +23,7 @@ private:
         double t0, t;
         float j, a, v, p;
     };
-    profile_segment segment[7];
+    profile_segment segment[7]{};
     float max_jer = 255000;
     float max_vel = 500;
     float max_acc = 8000;
@@ -31,24 +31,24 @@ private:
     float vel_end = 40;
     double time_tick = 0.001;
 
-    static float profile_seg_pos(profile_segment &seg, double time)
+    static float profile_seg_pos(const profile_segment &seg, double time)
     {
         return seg.p + seg.v * time + 0.5 * seg.a * square(time) + one_sixth * seg.j * cubic(time);
     }
-    static float profile_seg_vel(profile_segment &seg, double time)
+    static float profile_seg_vel(const profile_segment &seg, double time)
     {
         return seg.v + seg.a * time + 0.5 * seg.j * square(time);
     }
-    static float profile_seg_acc(profile_segment &seg, double time)
+    static float profile_seg_acc(const profile_segment &seg, double time)
     {
         return seg.a + seg.j * time;
     }
-    static float profile_seg_jrk(profile_segment &seg, double /*time*/)
+    static float profile_seg_jrk(const profile_segment &seg, double /*time*/)
     {
         return seg.j;
     }
     // Find the seg index for an S-Curve for "time".
-    static int profile_index(profile_segment *curve, double time)
+    static int profile_index(const profile_segment *curve, double time)
     {
         int i;
         for (i = 1; i < 7; i++)
@@ -60,22 +60,22 @@ private:
     }
     // Get the current position, velocity, acceleration or jerk
     // for an S-Curve at the given time.
-    static float profile_pos(profile_segment *curve, double time)
+    static float profile_pos(const profile_segment *curve, double time)
     {
         auto i = profile_index(curve, time);
         return profile_seg_pos(curve[i], time - curve[i].t0);
     };
-    static float profile_vel(profile_segment *curve, double time)
+    static float profile_vel(const profile_segment *curve, double time)
     {
         auto i = profile_index(curve, time);
         return profile_seg_vel(curve[i], time - curve[i].t0);
     }
-    static float profile_acc(profile_segment *curve, double time)
+    static float profile_acc(const profile_segment *curve, double time)
     {
         auto i = profile_index(curve, time);
         return profile_seg_acc(curve[i], time - curve[i].t0);
     }
-    static float profile_jrk(profile_segment *curve, double time)
+    static float profile_jrk(const profile_segment *curve, double time)
     {
         auto i = profile_index(curve, time);
         return profile_seg_jrk(curve[i], time - curve[i].t0);
@@ -178,6 +178,14 @@ public:
     double t = 0;
     float p_target = 0;
     double t_target = 0;
+
+    double positionAt(double time) const
+    {
+        if (time <= 0) return 0;
+        if (time >= t_target) return p_target;
+        return profile_pos(segment,time);
+    }
+    double peakVelocity() const { return segment[3].v; }
 
     void setTarget(float t)
     {

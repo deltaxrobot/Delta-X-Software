@@ -176,6 +176,14 @@ void ImageViewer::Zoom(qreal value)
     setTransform(matrix);
 }
 
+void ImageViewer::SetPreviewImage(QPixmap pixmap)
+{
+    ImageItem->setPixmap(pixmap);
+    imgWidth = pixmap.width();
+    imgHeight = pixmap.height();
+    update();
+}
+
 void ImageViewer::SetImage(QPixmap pixmap)
 {
     ImageItem->setPixmap(pixmap);

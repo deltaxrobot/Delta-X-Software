@@ -2,6 +2,7 @@
 #define GSCRIPTANALYZER_H
 
 #include <QList>
+#include <QHash>
 #include <QMetaType>
 #include <QString>
 #include <QStringList>
@@ -30,6 +31,7 @@ Q_DECLARE_METATYPE(QList<GScriptDiagnostic>)
 struct GScriptAnalysisResult
 {
     QList<GScriptDiagnostic> diagnostics;
+    QHash<int, QList<int>> blockScopes; // One-based source line -> enclosing block lines.
     int executableLineCount = 0;
     int functionCount = 0;
     int labelCount = 0;
@@ -44,6 +46,7 @@ class GScriptAnalyzer final
 public:
     static GScriptAnalysisResult analyze(const QString& source);
     static QStringList knownKeywords();
+    static bool isPrimitive(const QString& name);
 
 private:
     GScriptAnalyzer() = delete;

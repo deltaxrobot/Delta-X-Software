@@ -6,7 +6,7 @@
 
 class QWidget;
 
-// Owns a foreground-only Windows raw mouse registration for the held gesture.
+// Foreground-only relative input; releases all native cursor state on stop.
 class RelativeMouseCapture : public QObject, public QAbstractNativeEventFilter
 {
     Q_OBJECT
@@ -17,6 +17,7 @@ public:
     virtual bool start(QWidget* pad);
     virtual void stop();
     bool active() const { return m_active; }
+    void setHoldRequired(bool required) { m_holdRequired = required; }
     bool nativeEventFilter(const QByteArray& type, void* message, qintptr* result) override;
 signals:
     void moved(QPoint counts);
@@ -24,6 +25,7 @@ signals:
     void failed(QString reason);
 protected:
     bool m_active = false;
+    bool m_holdRequired = true;
 private:
     struct NativeState;
     std::unique_ptr<NativeState> m_native;

@@ -1,3 +1,4 @@
+include($$PWD/../../config/warnings.pri)
 QT += core gui widgets svg testlib
 greaterThan(QT_MAJOR_VERSION, 5): QT += svgwidgets
 CONFIG += console testcase c++17

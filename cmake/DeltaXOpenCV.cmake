@@ -66,6 +66,12 @@ else()
         message(FATAL_ERROR "Delta X Software requires OpenCV 4.0 or newer")
     endif()
     target_include_directories(deltax_opencv INTERFACE ${OpenCV_INCLUDE_DIRS})
-    target_link_libraries(deltax_opencv INTERFACE ${OpenCV_LIBS})
+    if(OpenCV_VERSION VERSION_LESS "5.0" AND TARGET opencv_core AND NOT TARGET opencv_world)
+        # Link the modules used by the application instead of every contrib module.
+        target_link_libraries(deltax_opencv INTERFACE opencv_core opencv_imgproc opencv_imgcodecs
+            opencv_videoio opencv_dnn opencv_objdetect opencv_calib3d opencv_features2d)
+    else()
+        target_link_libraries(deltax_opencv INTERFACE ${OpenCV_LIBS})
+    endif()
     message(STATUS "OpenCV: package ${OpenCV_VERSION}")
 endif()

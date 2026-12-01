@@ -147,3 +147,7 @@ Before running an example:
 ## 7. Evolution path
 
 The analyzer, editor services, and interpreter are separated deliberately. Autocomplete, signature help, Watch, and templates do not modify runtime semantics. The next language-level evolution is a typed AST/IR shared by the interpreter, formatter, and simulator. The current compatibility and preflight layer supports that migration without breaking existing script libraries.
+
+## Complex automation audit (2026-10-06)
+
+The interpreter now yields between instruction slices, isolates structured control state per function call, unwinds blocks on validated outward jumps, and keeps quoted protocol payloads intact. Recoverable process waits have an optional result variable; device faults still stop. `PcompareExchange` performs one atomic project-scoped runtime-variable transition for worker handoffs. See [coverage and remaining limits](gscript-complex-automation.md).

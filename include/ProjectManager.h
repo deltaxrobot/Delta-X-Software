@@ -23,7 +23,6 @@ public:
     void InitAddNewTab(QWidget* addNewTab);
     void AddNewTab(QWidget* newTab = NULL, QStackedWidget* stack = NULL);
     void AddNewTab(QStackedWidget* stack, int id, QString name);
-    void RemoveTab(int tabIndex);
     QString GetProjectName(int index);
     QString GetProjectName(QWidget* widget);
     RobotWindow *GetProject(QString name);
@@ -33,7 +32,7 @@ public:
     bool IsNewTabSlotOutside = false;
 
 
-    RobotWindow* CurrentRobotWindow;
+    RobotWindow* CurrentRobotWindow = nullptr;
     QList<RobotWindow*> RobotWindows;
 
 public slots:
@@ -45,8 +44,8 @@ public slots:
     void NewTab_Signal(int index);
 
 private:
-    QTabWidget* twProjectManager;
-    QWidget* tabAddNewButton;
+    QTabWidget* twProjectManager = nullptr;
+    QWidget* tabAddNewButton = nullptr;
 };
 
 #endif // PROJECTMANAGER_H

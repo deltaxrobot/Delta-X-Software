@@ -1,5 +1,7 @@
 # External Vision (DXV1)
 
+For new per-camera integrations, use [External detectors](external-detector.md) in **Object Detector → Detect → External**. This document describes the retained DXV1 Shared source path.
+
 This guide explains how to use detections produced by an AI or vision process outside Delta X Software. In the application, select **Object Detection -> Algorithm -> External Script**, then click **?** to open this document.
 
 ## 1. Supported data flow

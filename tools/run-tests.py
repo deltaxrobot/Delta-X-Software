@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
+import time
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import shutil
@@ -25,6 +28,11 @@ class TestProject:
 
 
 TEST_PROJECTS = (
+    TestProject("cell_recovery", "tst_cell_recovery", "tests/cell_recovery/cell_recovery.pro"),
+    TestProject("deployment", "tst_deployment", "tests/deployment/deployment.pro"),
+    TestProject("automation_setup", "tst_automation_setup", "tests/automation_setup/automation_setup.pro"),
+    TestProject("multi_camera_vision", "tst_multi_camera_vision", "tests/multi_camera_vision/multi_camera_vision.pro"),
+    TestProject("orange_pi_camera", "tst_orange_pi_camera", "tests/orange_pi_camera/orange_pi_camera.pro"),
     TestProject("mouse_jog", "tst_mouse_jog", "tests/mouse_jog/mouse_jog.pro"),
     TestProject("phone_camera", "tst_phone_camera", "tests/phone_camera/phone_camera.pro"),
     TestProject("drawing", "tst_drawing", "tests/drawing/drawing.pro"),
@@ -62,6 +70,20 @@ TEST_PROJECTS = (
 )
 
 
+def positive_seconds(value: str) -> float:
+    seconds = float(value)
+    if not 0 < seconds <= 86400:
+        raise argparse.ArgumentTypeError("timeout must be greater than zero and at most 86400 seconds")
+    return seconds
+
+
+def positive_repetitions(value: str) -> int:
+    count = int(value)
+    if not 1 <= count <= 10000:
+        raise argparse.ArgumentTypeError("repeat must be between 1 and 10000")
+    return count
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qt-bin", type=Path, help="Directory containing qmake")
@@ -92,9 +114,21 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Fail instead of skipping when the industrial camera plugin is absent",
     )
+    parser.add_argument("--test-timeout", type=positive_seconds, default=900,
+                        help="Maximum seconds per test executable (default: 900)")
+    parser.add_argument("--repeat", type=positive_repetitions, default=1,
+                        help="Repeat each built suite in a fresh process, stopping that suite on failure")
+    parser.add_argument("--case", action="append", default=[],
+                        help="QtTest function to run; requires exactly one --test; may be repeated")
+    parser.add_argument("--report", type=Path, help="Write a JSON report with binary hashes and per-run evidence")
     parser.add_argument("--build-only", action="store_true")
     parser.add_argument("--verbose", action="store_true", help="Show successful compiler output")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.case and (not args.test or len(args.test) != 1 or args.build_only):
+        parser.error("--case requires exactly one --test and cannot be used with --build-only")
+    if any(case.startswith("-") for case in args.case):
+        parser.error("--case must name a QtTest function")
+    return args
 
 
 def find_qmake(explicit_qt_bin: Path | None, env: dict[str, str]) -> Path:
@@ -176,18 +210,21 @@ def msvc_environment(base_env: dict[str, str]) -> dict[str, str]:
     return {key.upper(): value for key, value in environment.items()}
 
 
-def run(command: list[str], cwd: Path, env: dict[str, str], capture: bool = False):
+def run(command: list[str], cwd: Path, env: dict[str, str], capture: bool = False,
+        timeout: float | None = None):
     print("+", subprocess.list2cmdline(command), flush=True)
-    return subprocess.run(
-        command,
-        cwd=cwd,
-        env=env,
-        check=False,
-        capture_output=capture,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
+    try:
+        return subprocess.run(
+            command, cwd=cwd, env=env, check=False, capture_output=capture,
+            text=True, encoding="utf-8", errors="replace", timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as error:
+        def decoded(value):
+            return value.decode("utf-8", errors="replace") if isinstance(value, bytes) else (value or "")
+        message = f"Test executable exceeded {timeout:g} seconds and was stopped."
+        print(message, file=sys.stderr, flush=True)
+        return subprocess.CompletedProcess(command, 124, decoded(error.stdout),
+                                           decoded(error.stderr) + "\n" + message)
 
 
 def test_executable(build_dir: Path, project: TestProject) -> Path:
@@ -288,6 +325,8 @@ def main() -> int:
     )
     build_fingerprint = {
         "platform": sys.platform,
+        "machine": platform.machine(),
+        "armHeaderWorkaround": sys.platform == "darwin" and platform.machine() == "arm64",
         "qmake": str(qmake),
         "configuration": "release",
         "opencvDir": (
@@ -306,6 +345,9 @@ def main() -> int:
         json.dumps(build_fingerprint, sort_keys=True).encode("utf-8")
     ).hexdigest()[:12]
     print(f"Build variant: {build_variant} ({build_fingerprint})", flush=True)
+    runs = []
+    started_at = datetime.now(timezone.utc).isoformat()
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + f"-{os.getpid()}"
     failures: list[str] = []
     skipped: list[str] = []
     passed: list[str] = []
@@ -326,6 +368,8 @@ def main() -> int:
             "CONFIG+=release",
             "CONFIG-=debug",
         ]
+        if sys.platform == "darwin" and platform.machine() == "arm64":
+            qmake_command.append("QMAKE_CXXFLAGS+=-include arm_acle.h")
         if os.name == "nt":
             qmake_command[2:2] = ["-spec", "win32-msvc"]
             qmake_command.extend(
@@ -360,9 +404,6 @@ def main() -> int:
             continue
 
         executable = test_executable(build_dir, project)
-        result_file = build_dir / "test-result.txt"
-        if result_file.exists():
-            result_file.unlink()
         test_env = environment.copy()
         if project.requires_plugin and plugin_path:
             test_env["DELTA_X_INDUSTRIAL_PLUGIN"] = str(plugin_path.resolve())
@@ -370,18 +411,29 @@ def main() -> int:
             test_env["DELTA_X_TEST_PLUGIN_DIR"] = str(build_dir / "plugins-v2")
             test_env["DELTA_X_TEST_PLUGIN_V3_DIR"] = str(build_dir / "plugins-v3")
             test_env["DELTA_X_BLOCK_PLUGIN_DIR"] = str(build_dir / "plugins-block")
-        completed = run(
-            [str(executable), "-o", f"{result_file},txt"],
-            build_dir,
-            test_env,
-            capture=True,
-        )
-        output = result_file.read_text(encoding="utf-8", errors="replace") if result_file.exists() else ""
-        total_line = next((line for line in output.splitlines() if line.startswith("Totals:")), "")
-        print(f"[{project.name}] {total_line or 'no QtTest summary'}")
-        if completed.returncode:
-            print(output or completed.stdout or completed.stderr)
-            failures.append(project.name)
+        run_dir = build_dir / "test-runs" / run_id
+        run_dir.mkdir(parents=True, exist_ok=True)
+        binary_hash = hashlib.sha256(executable.read_bytes()).hexdigest()
+        for iteration in range(1, args.repeat + 1):
+            result_file = run_dir / ("test-result.txt" if args.repeat == 1 else f"test-result-{iteration:04d}.txt")
+            result_file.unlink(missing_ok=True)
+            start = time.monotonic()
+            completed = run(
+                [str(executable), *args.case, "-o", f"{result_file},txt"],
+                build_dir, test_env, capture=True, timeout=args.test_timeout,
+            )
+            output = result_file.read_text(encoding="utf-8", errors="replace") if result_file.exists() else ""
+            total_line = next((line for line in output.splitlines() if line.startswith("Totals:")), "")
+            if result_file.exists():
+                shutil.copyfile(result_file, build_dir / "test-result.txt")
+            runs.append({"suite": project.name, "iteration": iteration,
+                         "exitCode": completed.returncode, "seconds": round(time.monotonic() - start, 3),
+                         "binarySha256": binary_hash, "log": str(result_file), "summary": total_line})
+            print(f"[{project.name} {iteration}/{args.repeat}] {total_line or 'no QtTest summary'}")
+            if completed.returncode:
+                print(output or completed.stdout or completed.stderr)
+                failures.append(f"{project.name} (timeout)" if completed.returncode == 124 else project.name)
+                break
         else:
             passed.append(project.name)
 
@@ -391,12 +443,23 @@ def main() -> int:
             repo_root,
             environment,
             capture=True,
+            timeout=args.test_timeout,
         )
         print(python_test.stdout or python_test.stderr)
         if python_test.returncode:
             failures.append("vision_protocol_python")
         else:
             passed.append("vision_protocol_python")
+
+    if args.report:
+        args.report.parent.mkdir(parents=True, exist_ok=True)
+        args.report.write_text(json.dumps({
+            "schema": 1, "startedAt": started_at, "finishedAt": datetime.now(timezone.utc).isoformat(),
+            "platform": platform.platform(), "build": build_fingerprint,
+            "requestedRepeat": args.repeat, "cases": args.case, "buildOnly": args.build_only,
+            "runs": runs, "passed": passed, "skipped": skipped, "failures": failures,
+            "hardwareAcceptance": "not assessed by this runner",
+        }, indent=2) + "\n", encoding="utf-8")
 
     print(f"PASS: {', '.join(passed) if passed else '-'}")
     print(f"SKIP: {', '.join(skipped) if skipped else '-'}")

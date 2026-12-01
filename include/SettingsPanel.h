@@ -39,10 +39,10 @@ public:
     void loadSettingsToUI();
     
     // Save UI values to settings
-    void saveUIToSettings();
+    bool saveUIToSettings();
     
     // Auto-save settings when needed (thread-safe)
-    void autoSaveSettings();
+    bool autoSaveSettings();
     
     // Reset to defaults
     void resetToDefaults();

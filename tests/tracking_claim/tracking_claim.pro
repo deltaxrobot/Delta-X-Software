@@ -1,4 +1,5 @@
-QT += core gui widgets testlib
+include($$PWD/../../config/warnings.pri)
+QT += core gui widgets network serialport testlib
 CONFIG += console testcase c++17
 CONFIG -= app_bundle
 TEMPLATE = app
@@ -21,3 +22,8 @@ HEADERS += \
 win32:msvc* {
     QMAKE_CXXFLAGS += /std:c++17 /Zc:__cplusplus
 }
+
+INCLUDEPATH += $$PWD/../../include/device
+SOURCES += $$PWD/../../src/device/device.cpp $$PWD/../../src/device/robot.cpp $$PWD/../../src/MovementTimeCalculator.cpp
+HEADERS += $$PWD/../../include/device/device.h $$PWD/../../include/device/robot.h
+SOURCES += $$PWD/../../src/FirmwareMotion.cpp

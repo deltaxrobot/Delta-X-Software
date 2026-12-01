@@ -5,21 +5,43 @@ control** in the Robot tab. The cell must be Ready with no pending commands.
 The selected robot remains exclusively reserved until the dialog closes and
 its committed motion, braking tail and profile reset have completed.
 
-- Hold the left button inside the pad and drag: right is +X, up is +Y.
-- While holding, wheel up/down changes Z by the configured step.
-- Release, lose window focus or press Esc to brake and stop.
-- After stopping, press again to establish a new cursor/robot origin.
+The control surface shows the X/Y directions, with XY sensitivity, wheel Z step,
+and speed limit grouped above it. **Ready**, **Following**, and **Braking** show
+whether a new drag can begin; settings are locked while following or braking.
+The distance to target uses acknowledged command endpoints, not encoder feedback.
+Release-to-brake guidance stays visible. Use **Options** for activation and capture settings; **?** opens setup,
+stopping behavior, and queue/braking details. Routine status guidance is hidden;
+fault messages stay visible. The pad follows the shared
+Dark/Light theme and the guide scrolls on smaller displays.
 
-On Windows, **Continuous mouse capture** is enabled by default. While holding,
-the cursor is hidden and raw relative mouse movement continues beyond the pad
-or screen edges. XY sensitivity defaults to 0.15 mm per raw mouse count;
-100 counts requests 15 mm independent of event batching. Physical mouse travel
-depends on the mouse DPI, not Windows pointer acceleration. Start with small
-movements and a low sensitivity when testing a different mouse.
+On macOS and Windows, the default is **Click to toggle** with **Continuous
+capture** enabled:
 
-Uncheck continuous capture to use pad mode, also used on other platforms.
-In pad mode, sensitivity is mm per screen pixel and leaving the pad stops motion.
-Release and press again inside the pad to continue moving farther.
+- Click once inside the pad, then move freely for X/Y without holding a button.
+- Scroll to change Z while control is active.
+- Click again, right-click, or press Esc to pause and brake. The cursor returns.
+- Switching windows, losing capture, or closing also stops input. Control never
+  resumes automatically; wait for Ready and click again.
+- Esc pauses an active session first. Pressing Esc while already paused closes
+  the dialog.
+
+Choose **Hold to move** to use the original press-and-hold gesture. With
+continuous capture, both modes keep receiving relative movement past pad and
+screen edges. The pointer is hidden and stays at the activation point until
+paused. Click to toggle requires successful capture; a capture failure leaves
+control paused and reports how to switch to pad mode.
+
+Windows uses foreground raw mouse input. macOS uses a local AppKit event monitor
+and [Quartz cursor disassociation](https://developer.apple.com/library/archive/documentation/GraphicsImaging/Conceptual/QuartzDisplayServicesConceptual/Articles/MouseCursor.html).
+It restores cursor association, the mouse grab, and the window's mouse-move
+setting on stop, focus loss, startup failure, and destruction. macOS deltas can
+be fractional; residual fractions accumulate instead of being discarded.
+Sensitivity defaults to 0.15 mm per relative count. Travel depends on the mouse
+or trackpad; use small movements when trying a different device.
+
+Turn off **Continuous capture** to use pad mode, which selects **Hold to move**.
+In this fallback, sensitivity is mm per screen pixel and leaving the pad stops
+motion. Release and press again inside the pad to continue moving farther.
 
 Wheel Z defaults to 1 mm per notch in both modes. The
 requested feed limit defaults to 100 mm/s (adjustable 10-150 mm/s). Actual
@@ -27,7 +49,7 @@ speed depends on segment length, acceleration, jerk and communications.
 
 ## Motion behavior
 
-The updated dialog identifies itself as **Adaptive follower v2**. It estimates
+The motion engine is **Adaptive follower v2**. It estimates
 mouse velocity, combines feed-forward with position-error catch-up, selects
 time-based segments and sends the next command near the end of the current one.
 It does not raise the existing F/A/J limits or discard accumulated displacement.
@@ -95,4 +117,9 @@ capture backend checks continuous input, capture failure and focus/Esc cleanup.
 Live-following regressions also cover moving straight/curved targets, velocity
 expiry, same-timestamp batches, final deceleration and stopping without releasing.
 Native Windows capture and cursor restoration still require an interactive test.
+For macOS capture checks without hardware, run the mouse test executable with
+`--capture-preview`; it uses the native input backend and a simulated robot.
+Regression tests cover click activation without a held button, input beyond the
+pad, pause via either mouse button/Esc/focus loss/ungrab/close/capture failure,
+and fallback after capture failure.
 Hardware smoothness, actual queue capacity and stop distance require measurement.

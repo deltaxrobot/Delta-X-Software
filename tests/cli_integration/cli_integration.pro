@@ -1,3 +1,4 @@
+include($$PWD/../../config/warnings.pri)
 # Exercise the actual application composition without opening hardware devices.
 include(../../DeltaRobotSoftware.pro)
 QT += testlib

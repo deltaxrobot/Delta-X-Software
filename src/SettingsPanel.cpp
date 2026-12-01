@@ -1,4 +1,5 @@
 #include "SettingsPanel.h"
+#include "StorageFiles.h"
 #include <QDebug>
 #include <QDateTime>
 #include <QFileDialog>
@@ -6,6 +7,7 @@
 #include <QFontDialog>
 #include <QColorDialog>
 #include <cmath>
+#include <stdexcept>
 
 SettingsPanel::SettingsPanel(QTabWidget* tabWidget, QObject* parent)
     : QObject(parent)
@@ -32,6 +34,10 @@ void SettingsPanel::initializePanel()
     createEditorSettingsTab();
     createAdvancedSettingsTab();
     createAuthoritySettingsTab();
+    for (const auto& name : {"tabDevice", "tabCamera", "tabAdvanced", "tabAuthority"}) {
+        auto* page = m_tabWidget->findChild<QWidget*>(name);
+        if (page) m_tabWidget->setTabVisible(m_tabWidget->indexOf(page), false);
+    }
 }
 
 void SettingsPanel::createGeneralSettingsTab()
@@ -299,6 +305,7 @@ QWidget* SettingsPanel::createSettingsGroup(const QString& title, QWidget* paren
     displayTitle.replace('&', QStringLiteral("&&"));
     QGroupBox* groupBox = new QGroupBox(displayTitle, parent);
     groupBox->setProperty("settingsGroup", true);
+    if (title == "Startup" || title == "File Management" || title == "Color Scheme") groupBox->hide();
     return groupBox;
 }
 
@@ -313,6 +320,10 @@ void SettingsPanel::addSettingsRow(QFormLayout* layout, const QString& label, QW
     }
     
     layout->addRow(labelWidget, control);
+    const QStringList supported = {"Theme:", "Enable auto-save:", "Auto-save interval:", "Python path:",
+        "Editor font:", "Word wrap:", "Tab size:"};
+    if (!supported.contains(label)) { control->hide(); labelWidget->hide(); }
+
 }
 
 void SettingsPanel::createEditorSettingsTab()
@@ -669,9 +680,9 @@ void SettingsPanel::loadSettingsToUI()
     if (m_spSessionTimeout) m_spSessionTimeout->setValue(authoritySettings.sessionTimeout);
 }
 
-void SettingsPanel::saveUIToSettings()
+bool SettingsPanel::saveUIToSettings()
 {
-    if (!m_settingsManager) return;
+    if (!m_settingsManager) return false;
     
     try {
         // Save General Settings
@@ -753,31 +764,32 @@ void SettingsPanel::saveUIToSettings()
         m_settingsManager->setAuthoritySettings(authoritySettings);
         
         // Save all settings to file
-        m_settingsManager->saveSettings();
+        return m_settingsManager->saveSettings();
         
     } catch (...) {
         // Silently ignore any errors when saving settings during destruction
         // This prevents crashes when widgets have been destroyed
     }
+    return false;
 }
 
-void SettingsPanel::autoSaveSettings()
+bool SettingsPanel::autoSaveSettings()
 {
     // This method can be called safely even during destruction
     // It only saves if all widgets are still valid
     if (m_settingsManager) {
         try {
-            saveUIToSettings();
+            return saveUIToSettings();
         } catch (...) {
             // Ignore errors during auto-save (widgets may be destroyed)
         }
     }
+    return false;
 }
 
 void SettingsPanel::onSaveSettings()
 {
-    saveUIToSettings();
-    emit settingsUpdated();
+    if(saveUIToSettings())emit settingsUpdated();
 }
 
 void SettingsPanel::onResetSettings()
@@ -804,12 +816,12 @@ void SettingsPanel::onBackupSettings()
 {
     QString fileName = QFileDialog::getSaveFileName(nullptr, 
         "Backup Settings", 
-        QString("settings_backup_%1.json").arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss")),
-        "JSON Files (*.json)");
+        QString("settings_backup_%1.ini").arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss")),
+        "Settings (*.ini)");
     
     if (!fileName.isEmpty()) {
         try {
-            m_settingsManager->backupSettings(fileName);
+            if (!m_settingsManager->backupSettings(fileName)) throw std::runtime_error("backup failed");
             QMessageBox::information(nullptr, "Backup Complete", 
                 QString("Settings backed up to:\n%1").arg(fileName));
         } catch (...) {
@@ -822,9 +834,9 @@ void SettingsPanel::onBackupSettings()
 void SettingsPanel::onRestoreSettings()
 {
     QString fileName = QFileDialog::getOpenFileName(nullptr, 
-        "Restore Settings", 
-        "", 
-        "JSON Files (*.json)");
+        "Restore Settings",
+        StorageFiles::historyDirectory(m_settingsManager->storagePath()),
+        "Settings (*.ini)");
     
     if (!fileName.isEmpty()) {
         int ret = QMessageBox::question(nullptr, "Restore Settings", 
@@ -833,11 +845,11 @@ void SettingsPanel::onRestoreSettings()
         
         if (ret == QMessageBox::Yes) {
             try {
-                m_settingsManager->restoreSettings(fileName);
+                if (!m_settingsManager->restoreSettings(fileName)) throw std::runtime_error("restore failed");
                 loadSettingsToUI();
                 emit settingsUpdated();
                 QMessageBox::information(nullptr, "Restore Complete", 
-                    "Settings restored successfully.");
+                    "Application preferences restored. Workspace data is unchanged.");
             } catch (...) {
                 QMessageBox::warning(nullptr, "Restore Failed", 
                     "Failed to restore settings. Please check the backup file.");

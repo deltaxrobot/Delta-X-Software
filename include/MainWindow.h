@@ -25,6 +25,7 @@
 #include <QFont>
 
 class SettingsPanel;
+class CustomerWorkspace;
 
 namespace Ui {
 class MainWindow;
@@ -52,6 +53,7 @@ public:
 
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow();
+    bool eventFilter(QObject* watched, QEvent* event) override;
 
     void InitVariables();
     void closeEvent(QCloseEvent *event);
@@ -60,6 +62,9 @@ public:
     void InitProjectToOperator();
     void SaveOperatorSettings();
     void LoadOperatorSettings();
+    bool saveWorkspaceNow(QString* error = nullptr);
+    bool restoreWorkspaceVersion(const QString& path, QString* error = nullptr);
+    void showWorkspaceHistory();
     void SetDefaultPage(PageType pageType);
     void InitVariableTreeView();
 
@@ -71,11 +76,15 @@ public:
     SettingsPanel* m_settingsPanel;
 
     QStandardItemModel VariableTreeModel;
+    quint64 variableEditRevision = 0;
 
 public slots:
     QStackedWidget* CreateNewProject(int index);
     RobotWindow *AddNewProjectAndRobot(int index);
+    RobotWindow* createSimulationCell(bool conveyorPacking = false);
+    RobotWindow* createLayoutCell(const QJsonObject& layout, RobotWindow* copyFrom = nullptr, bool movingPick = false, bool upstreamPick = false);
     void OpenProjectFromFile();
+    void ExportCellPackage();
     void SaveProjectToFile();
     void SelectedTab(QAbstractButton* tabButton);
     void Log(QString msg);
@@ -101,9 +110,7 @@ private slots:
 
     void on_cbOperatorProject_currentIndexChanged(int index);
 
-    void on_pbStartSystem_clicked();
 
-    void on_pbStopSystem_clicked();
 
     void on_pbAddOperatorGcodeProgram_clicked();
 
@@ -116,7 +123,12 @@ private slots:
     void on_pbDeleteSelectedVar_clicked();
 
 private:
+    void InitCustomerExperience();
+    void OpenCustomerSetup(const QString& scope, const QString& section);
+    CustomerWorkspace* m_customerWorkspace = nullptr;
+    RobotWindow* addProject(const QString& scope);
     QTimer timer1;
+    QLabel* m_saveStatus = nullptr;
 
     void openProject(QString fullName);
 

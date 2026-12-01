@@ -269,6 +269,12 @@ def main() -> int:
     if english_check.returncode != 0:
         output = (english_check.stdout + english_check.stderr).strip()
         errors.append(f"English-only policy failed:\n{output}")
+    architecture_check = subprocess.run(
+        [sys.executable, str(root / "tools/check-architecture.py")],
+        cwd=root, capture_output=True, text=True, encoding="utf-8",
+    )
+    if architecture_check.returncode:
+        errors.append("Architecture policy failed:\n" + architecture_check.stdout + architecture_check.stderr)
     generated_roots = ("build/", "build-tests/", "debug/", "release/", "dist/")
     for relative in tracked:
         normalized = relative.replace("\\", "/")

@@ -16,7 +16,9 @@
 #include <QTimer>
 
 #include "VisionTypes.h"
+#include "CameraCaptureProcess.h"
 #include "PhoneCameraServer.h"
+#include "OrangePiCameraClient.h"
 
 
 
@@ -27,9 +29,14 @@ public:
     explicit Camera(QObject *parent = nullptr);
     ~Camera() override;
 
+private:
     int RunningCamera = -1;
     bool IsCameraPause = false;
-    cv::VideoCapture* WebcamInstance;
+    CameraCaptureProcess* nativeCapture = nullptr;
+    int nativeOpenRequestId = 0;
+    bool nativeOpening = false, nativeCapturePending = false;
+    quint64 nativeRequestId = 0;
+    int nativeTrackingId = 0;
     cv::Mat CaptureImage;
     QList<cv::Mat> CaptureImages;
     float CameraFPS = 2;
@@ -39,20 +46,27 @@ public:
     int Width = 0;
     int Height = 0;
     QString Source = "Webcam";
+public:
     QString ProjectName = "project0";
+private:
     int FrameID = -1;
+public:
     PhoneCameraServer* phoneServer = nullptr;
 
 signals:
+    void RemotePreviewReady(QImage image, int requestId);
+    void RemoteCameraFailed(QString reason, int requestId);
     void StartedCapture(int tracking, quint64 frameId, quint64 requestId);
     void FrameCaptured(VisionFrame frame);
     void GotImage(cv::Mat);
     void RequestCapture();
     void StopCameraRequest();
     void connectedResult(bool isOpen, int requestId);
+    void openedDimensions(int width, int height, int requestId);
     void CaptureFailed(int trackingId, quint64 requestId, QString reason);
 
 public slots:
+    void OpenRemoteCamera(QUrl endpoint, int requestId);
     void OpenCamera(int id, int requestId = 0);
     void OpenCameraWithResolution(int id, int width, int height, int requestId = 0);
     void GetImageFromExternal(cv::Mat mat);
@@ -62,16 +76,20 @@ public slots:
     void CaptureAndDetect(quint64 requestId, int trackingId);
     void SetTracking(int id);
     void SetSource(QString source);
+    void SetPaused(bool paused);
+    void PreparePhoneCamera(int requestId);
+    void OpenVideoAsync(QString path, int width, int height, int requestId);
     void SetImages(QList<cv::Mat> images);
-    bool OpenVideoFile(QString path, int requestedWidth, int requestedHeight);
     void ReleaseCamera();
 
  private:
-    bool configureOpenedCameraResolution();
-    cv::Size GetMaxResolution(cv::VideoCapture* cap);
+    void openNative(QString source, QString address, int index, int width, int height, int requestId);
     void capture(quint64 requestId, int trackingId);
     void publishFrame(const cv::Mat& image, quint64 requestId, int trackingId);
     void failCapture(quint64 requestId, int trackingId, const QString& reason);
+    OrangePiCameraClient* remoteCamera = nullptr;
+    int remoteOpenRequestId = 0;
+    bool remoteOpening = false;
     int trackingThreadId = 0;
     quint64 nextFrameId = 1;
     bool industrialCapturePending = false;

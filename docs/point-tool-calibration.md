@@ -1,14 +1,17 @@
 # Camera-to-Robot Calibration Guide
 
-The **Calibration** workspace converts camera-image coordinates into robot-workspace
+The **Point tools** workspace converts camera-image coordinates into robot-workspace
 coordinates and provides the supporting direction-vector, verification, and
 tracking-runtime utilities used by a conveyor cell. Complete calibration with the production camera resolution,
 lens settings, mounting position, and conveyor height. Changing any of these
-invalidates the result.
+invalidates the result. These are manual transform utilities. For generated
+automation, use **Workflow calibration…** to measure and independently verify
+the camera, conveyor, robot and tool frames bound to that recipe.
 
 ## Before you start
 
-1. Mount the camera and robot rigidly and level the working conveyor plane.
+1. Mount the camera and robot rigidly and identify the working conveyor plane.
+   Use workflow calibration for inclined planes and multiple robots on one conveyor.
 2. Select the production camera resolution and disable any automatic crop or
    resize that will not be used during production.
 3. Home the robot, verify its tool center point, and use millimeters for robot
@@ -19,8 +22,8 @@ invalidates the result.
 
 ## Recommended workflow
 
-Open **Calibration** and follow the four steps shown in
-**Camera-to-Robot Calibration**.
+Open **Point tools**, select a transform model and use **Open Model**.
+The steps below describe the manual transform workflow.
 
 ### 1. Choose a mapping method
 

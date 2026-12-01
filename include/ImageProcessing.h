@@ -43,6 +43,7 @@ public:
     TaskNode* GetNode(QString name);
 
 public slots:
+    void shutdown();
     void SetObjectsName(QString name);
     void GotVisibleObjects(QVector<Object> objects);
     void GotImage(cv::Mat mat);

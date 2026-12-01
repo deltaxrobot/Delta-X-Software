@@ -1,0 +1,38 @@
+{
+  "format": "DeltaX.DetectorRecipe",
+  "version": 1,
+  "detector": {
+    "blobs": true,
+    "circles": false,
+    "templates": false,
+    "yolo": false,
+    "qr": false,
+    "orientation": true,
+    "threshold": 128,
+    "invert": false,
+    "minArea": 500,
+    "maxArea": 4000,
+    "confidence": 0.6,
+    "segmentation": {
+      "mode": "HSV",
+      "hMin": 0,
+      "hMax": 45,
+      "sMin": 40,
+      "sMax": 255,
+      "vMin": 100,
+      "vMax": 255,
+      "blur": 5,
+      "morphology": "Close",
+      "kernel": 11,
+      "iterations": 1,
+      "angleDirection": "Axis",
+      "pickPoint": "Centre"
+    },
+    "tracking": true,
+    "predictMotion": true,
+    "confirmFrames": 3,
+    "matchDistance": 60,
+    "maxMisses": 5
+  },
+  "templates": []
+}

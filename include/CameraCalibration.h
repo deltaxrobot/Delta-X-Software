@@ -4,6 +4,7 @@
 #include <QList>
 #include <QSize>
 #include <QString>
+#include <QJsonObject>
 
 #include <opencv2/core.hpp>
 
@@ -39,10 +40,8 @@ Result calibrate(const QList<cv::Mat>& images, const QSize& innerCornerCount,
 bool undistort(const Profile& profile, const cv::Mat& source, cv::Mat& destination,
                QString* errorMessage = nullptr);
 
-bool saveToVariables(const QString& projectName, const QString& variableName,
-                     const Profile& profile);
-bool loadFromVariables(const QString& projectName, const QString& variableName,
-                       Profile& profile, QString* errorMessage = nullptr);
+QJsonObject toJson(const Profile& profile);
+bool fromJson(const QJsonObject& json, Profile& profile, QString* errorMessage = nullptr);
 
 } // namespace CameraCalibration
 

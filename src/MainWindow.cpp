@@ -1,4 +1,17 @@
+#include <QUuid>
+#include "WorkcellLayoutWidget.h"
+#include "StorageFiles.h"
+#include <QDialogButtonBox>
+#include <QListWidget>
+#include <QStandardPaths>
+#include <QStatusBar>
+#include "CellPackage.h"
+#include <QRegularExpression>
 #include "MainWindow.h"
+#include "AutomationSetupDialog.h"
+#include "AutomationWorkflowDialog.h"
+#include "AutomationWorkflow.h"
+#include "AutomationRecipe.h"
 #include "SoftwareManager.h"
 #include "ui_MainWindow.h"
 #include "SettingsManager.h"
@@ -7,6 +20,11 @@
 #include "GScriptCliBridge.h"
 #include "sdk/DeltaXVersion.h"
 #include <QStyle>
+#include "CustomerWorkspace.h"
+#include <QTextBrowser>
+#include <QFileDialog>
+#include <QDesktopServices>
+#include <QKeyEvent>
 
 
 MainWindow::MainWindow(QWidget *parent) :
@@ -20,7 +38,8 @@ MainWindow::MainWindow(QWidget *parent) :
     ui->wgLeftPanel->setProperty("navigationRail", true);
     UiTheme::prepareForm(this);
     setWindowTitle(tr("Delta X Software - Version %1")
-                       .arg(QString::fromLatin1(DeltaXVersion::Application)));
+                       .arg(QString::fromLatin1(DeltaXVersion::Application)) +
+                   (qApp->property("deltaTraining").toBool()?tr(" · Training"):QString()));
     ui->teLoggingBox->setReadOnly(true);
     ui->teLoggingBox->setMinimumHeight(0);
     ui->teLoggingBox->setMaximumHeight(34);
@@ -28,10 +47,8 @@ MainWindow::MainWindow(QWidget *parent) :
     ui->tbExpandLoggingBox->setAccessibleName(tr("Toggle application logs"));
 
     InitVariables();
-    new GScriptCliBridge(SoftwareProjectManager, this);
+    if(!qApp->property("deltaTraining").toBool())new GScriptCliBridge(SoftwareProjectManager, this);
 
-    UiTheme::setControlRole(ui->pbStartSystem, QStringLiteral("success"));
-    UiTheme::setControlRole(ui->pbStopSystem, QStringLiteral("danger"));
     UiTheme::setControlRole(ui->pbSaveSetting, QStringLiteral("primary"));
     UiTheme::setControlRole(ui->pbApplyOperator, QStringLiteral("primary"));
     UiTheme::setControlRole(ui->pbResetSettings, QStringLiteral("danger"));
@@ -39,6 +56,33 @@ MainWindow::MainWindow(QWidget *parent) :
     UiTheme::setControlRole(ui->pbDeleteSelectedVar, QStringLiteral("danger"));
     UiTheme::setControlRole(ui->tbExpandLoggingBox, QStringLiteral("quiet"));
     UiTheme::polishWidgetTree(this);
+    qApp->installEventFilter(this);
+}
+
+bool MainWindow::eventFilter(QObject* watched, QEvent* event)
+{
+    if (event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress) {
+        auto* key = static_cast<QKeyEvent*>(event);
+        if (key->key() == Qt::Key_F8 && key->modifiers() == Qt::NoModifier) {
+            auto* widget = qobject_cast<QWidget*>(watched);
+            RobotWindow* owner = nullptr;
+            bool ours = false;
+            for (auto* ancestor = widget; ancestor; ancestor = ancestor->parentWidget()) {
+                if (!owner) owner = qobject_cast<RobotWindow*>(ancestor);
+                if (ancestor == this) { ours = true; break; }
+            }
+            if (ours) {
+                key->accept();
+                if (event->type() == QEvent::KeyPress && !key->isAutoRepeat()) {
+                    if (!owner && SoftwareProjectManager) owner = SoftwareProjectManager->CurrentRobotWindow;
+                    if (owner) owner->stopCustomerCell();
+                    if (m_customerWorkspace) m_customerWorkspace->refresh();
+                }
+                return true;
+            }
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
 }
 
 void MainWindow::InitVariables()
@@ -51,9 +95,26 @@ void MainWindow::InitVariables()
     // Initialize and style the variable tree view
     InitVariableTreeView();
 
+    m_saveStatus = new QLabel(tr("Saved"),this);
+    m_saveStatus->setObjectName("workspaceSaveStatus");
+    m_saveStatus->setTextFormat(Qt::PlainText);
+    statusBar()->addPermanentWidget(m_saveStatus);
+    connect(&VariableManager::instance(),&VariableManager::SaveStateChanged,this,[this](const QString& state,const QString& detail){
+        const QMap<QString,QString> labels{{"saved",tr("Saved")},{"unsaved",tr("Unsaved")},{"saving",tr("Saving…")},{"error",tr("Save failed")}};
+        m_saveStatus->setText(labels.value(state,state));m_saveStatus->setToolTip(detail);
+        UiTheme::setStatusRole(m_saveStatus,state=="error"?"danger":state=="unsaved"?"warning":"muted");
+    });
+    connect(&VariableManager::instance(), &VariableManager::SaveFailed, this, [this](const QString& reason) {
+        statusBar()->showMessage(reason);
+        Log(reason + "\n");
+    });
     VariableManager::instance().loadFromQSettings();
 
     connect(ui->tvVariables, &QTreeView::clicked, this, &MainWindow::onTreeViewItemClicked);
+    connect(ui->leUpdateKey, &QLineEdit::textEdited, this, [this] {
+        // Typing a key is for creation. Select an existing row to edit its captured revision.
+        variableEditRevision = 0;
+    });
     
     // Enable context menu for better user interaction
     ui->tvVariables->setContextMenuPolicy(Qt::ActionsContextMenu);
@@ -106,7 +167,16 @@ void MainWindow::InitVariables()
 
     // ----- Init Settings Panel -----
     m_settingsPanel = new SettingsPanel(ui->twSettingsCategories, this);
+    connect(&SettingsManager::instance(),&SettingsManager::settingsError,this,[this](const QString& error){
+        statusBar()->showMessage(error);m_saveStatus->setText(tr("Save failed"));m_saveStatus->setToolTip(error);UiTheme::setStatusRole(m_saveStatus,"danger");
+    });
     
+    if(!SettingsManager::instance().storageError().isEmpty()) {
+        m_saveStatus->setText(tr("Save failed"));m_saveStatus->setToolTip(SettingsManager::instance().storageError());
+        UiTheme::setStatusRole(m_saveStatus,"danger");
+    }
+    ui->pbBackupSettings->setToolTip(tr("Back up application preferences. Use Export cell for project programs, configuration and assets."));
+    ui->pbRestoreSettings->setToolTip(tr("Restore application preferences. Project data and recovery records are unchanged."));
     // Connect settings buttons
     connect(ui->pbSaveSetting, &QPushButton::clicked, m_settingsPanel, &SettingsPanel::onSaveSettings);
     connect(ui->pbResetSettings, &QPushButton::clicked, m_settingsPanel, &SettingsPanel::onResetSettings);
@@ -114,9 +184,8 @@ void MainWindow::InitVariables()
     connect(ui->pbRestoreSettings, &QPushButton::clicked, m_settingsPanel, &SettingsPanel::onRestoreSettings);
 
     //------- Dasboard --------
-    Dashboard = new TabDashboard();
+    Dashboard = new TabDashboard(this);
     Dashboard->InitPanel(ui->wgLeftPanel, ui->swPageStack);
-    Dashboard->InitPage(ui->tbHome, ui->pOperator);
     Dashboard->InitPage(ui->tbProject, ui->pProject);
     Dashboard->InitPage(ui->tbVariable, ui->pVariable);
     Dashboard->InitPage(ui->tbSetting, ui->pSetting);
@@ -128,8 +197,6 @@ void MainWindow::InitVariables()
 
     InitVisible();
     
-    // Set Project page as default startup page
-    SetDefaultPage(PAGE_PROJECT);
 
 //    ui->tbHome->click();
 
@@ -141,31 +208,62 @@ void MainWindow::InitVariables()
 
 
     //------- Project Manager --------
-    SoftwareProjectManager = new ProjectManager();
+    SoftwareProjectManager = new ProjectManager(this);
     SoftwareProjectManager->InitTabManager(ui->twProjectManager);
     SoftwareProjectManager->InitAddNewTab(ui->tabAddNewButton);
     SoftwareProjectManager->IsNewTabSlotOutside = true;
 
     SoftwareManager::GetInstance()->SoftwareProjectManager = SoftwareProjectManager;
+    connect(&VariableManager::instance(),&VariableManager::WorkspaceAboutToReload,this,[this]{
+        timer1.stop();
+        SoftwareProjectManager->CurrentRobotWindow=nullptr;
+        const auto cells=SoftwareProjectManager->RobotWindows;
+        SoftwareProjectManager->RobotWindows.clear();
+        QSignalBlocker block(ui->twProjectManager);
+        for(auto* cell:cells) {
+            cell->prepareShutdown();
+            auto* page=ui->twProjectManager->widget(0);
+            ui->twProjectManager->removeTab(0);delete page;
+        }
+    });
+    connect(&VariableManager::instance(),&VariableManager::WorkspaceReloaded,this,[this]{
+        const auto scopes=VariableManager::instance().getVar("Workspace.Projects").toStringList();
+        for(const auto& scope:scopes)
+            if(QRegularExpression("^(project[0-9]+|cell_[a-f0-9]{32})$").match(scope).hasMatch()&&!SoftwareProjectManager->GetProject(scope))addProject(scope);
+        LoadOperatorSettings();
+        if(SettingsManager::instance().getGeneralSettings().autoSaveProject)timer1.start();
+        if(m_customerWorkspace)m_customerWorkspace->refresh();
+    });
 
     connect(SoftwareProjectManager, SIGNAL(NewTab_Signal(int)), SLOT(AddNewProjectAndRobot(int)));
 
-    QString projectPrefix = "project";
-    for (int i = 0; i < 10; i++)
-    {
-        QString projectName = projectPrefix + QString::number(i);
-
-        if (VariableManager::instance().containsSubKey(projectName) == true)
-        {
-            RobotWindow* robotWindow = AddNewProjectAndRobot(i);
+    auto& variables = VariableManager::instance();
+    QStringList scopes = variables.getVar("Workspace.Projects").toStringList();
+    if (!variables.containsFullKey("Workspace.Projects")) {
+        // Migrate every legacy scope, including gaps left by older versions.
+        for (const auto& key : variables.keys({}, false)) {
+            const QString root = key.section('.', 0, 0);
+            if (QRegularExpression("^project[0-9]+$").match(root).hasMatch() && !scopes.contains(root))
+                scopes.append(root);
         }
-        else
-        {
-            break;
-        }
-    }    
+        scopes.sort();
+    }
+    for (const auto& scope : scopes) {
+        if (QRegularExpression("^(project[0-9]+|cell_[a-f0-9]{32})$").match(scope).hasMatch() &&
+            !SoftwareProjectManager->GetProject(scope)) addProject(scope);
+    }
+    variables.updateVar("Workspace.Projects", scopes);
 
     InitProjectUX();
+    LoadOperatorSettings();
+    auto applyAutosave = [this] {
+        const auto general = SettingsManager::instance().getGeneralSettings();
+        timer1.setInterval(qBound(1000, general.autoSaveInterval, 60000));
+        if (general.autoSaveProject) timer1.start(); else timer1.stop();
+    };
+    applyAutosave();
+    connect(&SettingsManager::instance(), &SettingsManager::settingsChanged, this,
+            [applyAutosave](const QString& category, const QString&) { if (category == "General") applyAutosave(); });
 
     //------------- Init Widgets -----------
     // Expand only top level items for better performance
@@ -176,7 +274,7 @@ void MainWindow::InitVariables()
     CloseDialog->SetType(CloseDialog->CLOSE_DIALOG);
 
     //--------- Authority ---------
-    SoftwareAuthority = new Authority();
+    SoftwareAuthority = new Authority(this);
     SoftwareAuthority->wgOperatorDisplay = ui->wgOperatorDisplay;
     SoftwareAuthority->gvOperatorViewer = ui->gvOperatorViewer;
     SoftwareAuthority->twOperatorParameter = ui->twOperatorParameter;
@@ -188,8 +286,18 @@ void MainWindow::InitVariables()
 
 
     connect(&VariableManager::instance(), SIGNAL(varUpdated(QString, QVariant)), SoftwareAuthority, SLOT(UpdateVariableToDisplay(QString, QVariant)));
+    connect(&VariableManager::instance(), &VariableManager::varsUpdated, SoftwareAuthority,
+            [this](const QHash<QString, QVariant>& values) {
+        for (auto entry = values.cbegin(); entry != values.cend(); ++entry)
+            SoftwareAuthority->UpdateVariableToDisplay(entry.key(), entry.value());
+    });
 
     Dashboard->SoftwareAuthority = SoftwareAuthority;
+    InitCustomerExperience();
+    QTimer::singleShot(0, this, [this] {
+        for (auto* cell : SoftwareProjectManager->RobotWindows)
+            cell->restoreStartupConnections();
+    });
 
 //    InitProjectToOperator();
 
@@ -213,11 +321,19 @@ void MainWindow::closeEvent(QCloseEvent *event)
     }
     else
     {
-        // Auto-save settings before closing
-        if (m_settingsPanel) {
-            m_settingsPanel->autoSaveSettings();
+        for (auto* cell : SoftwareProjectManager->RobotWindows) cell->prepareShutdown();
+        QString error;
+        if(!saveWorkspaceNow(&error) || (m_settingsPanel && !m_settingsPanel->autoSaveSettings())) {
+            QMessageBox::warning(this,tr("Not saved"),error.isEmpty()?tr("Could not save preferences. The application remains open."):error);
+            event->ignore();return;
         }
         
+        for (auto* cell : SoftwareProjectManager->RobotWindows) {
+            if (!cell->prepareForDestruction(&error)) {
+                QMessageBox::warning(this, tr("Waiting for worker"), error);
+                event->ignore(); return;
+            }
+        }
         qDebug() << "MainWindow::closeEvent accepting and calling qApp->exit()";
         qApp->exit();
         event->accept();
@@ -226,20 +342,51 @@ void MainWindow::closeEvent(QCloseEvent *event)
 
 void MainWindow::InitProjectUX()
 {
-//    connect(ui->tbOpenProject, SIGNAL(clicked()), this, SLOT(OpenProjectFromFile()));
+    connect(ui->tbOpenProject, &QPushButton::clicked, this, &MainWindow::OpenProjectFromFile);
+    ui->tbOpenProject->setToolTip(tr("Import cell · menu: reopen a saved cell"));
+    auto* openMenu = new QMenu(ui->tbOpenProject);
+    auto* reopen = openMenu->addAction(tr("Reopen cell…"));
+    ui->tbOpenProject->setMenu(openMenu);
+    ui->tbOpenProject->setPopupMode(QToolButton::MenuButtonPopup);
+    connect(reopen, &QAction::triggered, this, [this] {
+        QStringList scopes, names;
+        for (const auto& key : VariableManager::instance().keys({}, false)) {
+            const QString scope = key.section('.', 0, 0);
+            if (!QRegularExpression("^(project[0-9]+|cell_[a-f0-9]{32})$").match(scope).hasMatch() ||
+                scopes.contains(scope) || SoftwareProjectManager->GetProject(scope)) continue;
+            scopes.append(scope);
+            names.append(VariableManager::instance().getVarScoped(scope, "DisplayName", scope).toString() + " · " + scope.right(8));
+        }
+        if (scopes.isEmpty()) { QMessageBox::information(this, tr("Reopen cell"), tr("No closed cells.")); return; }
+        bool accepted = false;
+        const QString choice = QInputDialog::getItem(this, tr("Reopen cell"), tr("Cell"), names, 0, false, &accepted);
+        if (accepted) addProject(scopes.at(names.indexOf(choice)));
+    });
+    auto* exportCell = new QAction(tr("Export cell…"), this);
+    ui->tbSaveProject->setContextMenuPolicy(Qt::ActionsContextMenu);
+    ui->tbSaveProject->addAction(exportCell);
+    auto* saveMenu = new QMenu(ui->tbSaveProject);
+    saveMenu->addAction(exportCell);
+    auto* history=saveMenu->addAction(tr("History…"));
+    history->setObjectName("workspaceHistory");
+    connect(history,&QAction::triggered,this,&MainWindow::showWorkspaceHistory);
+    ui->tbSaveProject->setMenu(saveMenu);
+    ui->tbSaveProject->setPopupMode(QToolButton::MenuButtonPopup);
+    connect(exportCell, &QAction::triggered, this, &MainWindow::ExportCellPackage);
+    ui->tbSaveProject->setToolTip(tr("Save workspace · menu: export a portable cell package"));
     connect(ui->tbSaveProject, SIGNAL(clicked()), this, SLOT(SaveProjectToFile()));
 }
 
 void MainWindow::InitVisible()
 {
-    ui->tbSetting->setVisible(false);
-    ui->tbHome->setVisible(false);
+    ui->tbSetting->setVisible(true);
+    ui->tbHome->setVisible(true);
     ui->tbCommunity->setVisible(false);
-    ui->tbDocument->setVisible(false);
+    ui->tbDocument->setVisible(true);
     ui->tbMarket->setVisible(false);
     ui->tbAuthority->setVisible(false);
     ui->tbSaveProject->setVisible(true);
-    ui->tbOpenProject->setVisible(false);
+    ui->tbOpenProject->setVisible(true);
 
     // ----- Load custom UI ----
 //    QSettings settings("customUI.ini", QSettings::IniFormat);
@@ -253,6 +400,164 @@ void MainWindow::InitVisible()
 //    ui->lbOperatorTitile->setText(systemName);
 
 //    LoadOperatorSettings();
+}
+
+void MainWindow::InitCustomerExperience()
+{
+    ui->tbHome->setText(tr("Operate"));
+    ui->tbHome->setToolTip(tr("Run configured jobs and monitor each cell"));
+    ui->tbProject->setText(tr("Setup"));
+    ui->tbProject->setToolTip(tr("Devices, cameras, calibration and programs"));
+    ui->tbVariable->setText(tr("Advanced"));
+    ui->tbVariable->setToolTip(tr("Advanced: inspect and edit application variables"));
+    ui->tbDocument->setText(tr("Help"));
+    ui->tbDocument->setToolTip(tr("Offline guides and customer diagnostics"));
+    ui->tbSaveProject->setAccessibleName(tr("Save workspace"));
+    ui->tbOpenProject->setAccessibleName(tr("Import or reopen a cell"));
+    ui->tbSetting->setText(tr("Settings"));
+    ui->tbSaveProject->setText(tr("Save"));
+    ui->tbOpenProject->setText(tr("Open"));
+    ui->tbSaveProject->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+    ui->tbOpenProject->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+    ui->verticalSpacer_5->changeSize(0,12,QSizePolicy::Minimum,QSizePolicy::Fixed);
+    ui->verticalSpacer_3->changeSize(0,16,QSizePolicy::Minimum,QSizePolicy::Fixed);
+    m_customerWorkspace = new CustomerWorkspace(SoftwareProjectManager, ui->swPageStack);
+    ui->swPageStack->addWidget(m_customerWorkspace);
+    Dashboard->InitPage(ui->tbHome, m_customerWorkspace);
+    connect(m_customerWorkspace, &CustomerWorkspace::newCellRequested, this, [this] {
+        auto* cell = AddNewProjectAndRobot(0);
+        m_customerWorkspace->selectCell(cell->ProjectName);
+        OpenCustomerSetup(cell->ProjectName, "devices");
+    });
+    connect(m_customerWorkspace, &CustomerWorkspace::importCellRequested, this, &MainWindow::OpenProjectFromFile);
+    connect(m_customerWorkspace,&CustomerWorkspace::buildCellRequested,this,[this]{
+        WorkcellLayoutDialog dialog({},this);
+        if(dialog.exec()==QDialog::Accepted)createLayoutCell(dialog.scene());
+    });
+    connect(m_customerWorkspace,&CustomerWorkspace::simulationRequested,this,[this]{auto* cell=createSimulationCell();OpenCustomerSetup(cell->ProjectName,"feeder");});
+    connect(m_customerWorkspace,&CustomerWorkspace::orientedPickRequested,this,[this]{
+        createLayoutCell(WorkcellScene::orientedStarter(),nullptr,false,true);
+    });
+    connect(m_customerWorkspace,&CustomerWorkspace::runDemoRequested,this,[this]{
+        auto* demo = createLayoutCell(WorkcellScene::orientedStarter(), nullptr, false, true);
+        if (demo) {
+            if (auto* run = demo->findChild<QPushButton*>("runInclinedPick"))
+                run->click();
+        }
+    });
+    connect(m_customerWorkspace,&CustomerWorkspace::diagonalPickRequested,this,[this]{
+        createLayoutCell(WorkcellScene::diagonalStarter(),nullptr,false,true);
+    });
+    connect(m_customerWorkspace,&CustomerWorkspace::inclinedPickRequested,this,[this]{
+        createLayoutCell(WorkcellScene::inclinedStarter(),nullptr,false,true);
+    });
+    connect(m_customerWorkspace,&CustomerWorkspace::upstreamPickRequested,this,[this]{
+        createLayoutCell(WorkcellScene::upstreamStarter(),nullptr,false,true);
+    });
+    connect(m_customerWorkspace,&CustomerWorkspace::rotatingPickRequested,this,[this]{
+        auto layout=WorkcellScene::starter();auto robot=layout["robot0"].toObject();
+        robot["model"]="Delta X S V6";layout["robot0"]=robot;
+        layout["encoder0"]=WorkcellScene::defaults("encoder0");
+        createLayoutCell(layout,nullptr,true);
+    });
+    connect(m_customerWorkspace,&CustomerWorkspace::conveyorSimulationRequested,this,[this]{auto* cell=createSimulationCell(true);OpenCustomerSetup(cell->ProjectName,"feeder");});
+    connect(m_customerWorkspace, &CustomerWorkspace::setupRequested, this, &MainWindow::OpenCustomerSetup);
+    connect(m_customerWorkspace, &CustomerWorkspace::cellSelected, this, [this](const QString& scope) {
+        auto* cell = SoftwareProjectManager->GetProject(scope); if (!cell) return;
+        const int index = SoftwareProjectManager->RobotWindows.indexOf(cell);
+        ui->twProjectManager->setCurrentIndex(index); SoftwareProjectManager->ChangeProjectTab(index);
+    });
+    if (auto* cell = SoftwareProjectManager->CurrentRobotWindow) m_customerWorkspace->selectCell(cell->ProjectName);
+    auto* layout = new QVBoxLayout(ui->pDocument); layout->setContentsMargins(24,20,24,20);
+    auto* row = new QHBoxLayout;
+    auto* topic = new QComboBox(ui->pDocument); topic->setObjectName("customerHelpTopic");
+    const QList<QPair<QString,QString>> guides = {
+        {tr("Getting started"), "customer-guide.md"}, {tr("Automation workflows"), "automation-setup.md"},
+        {tr("Delta X 2 · Conveyor tutorial"), "delta-x2-conveyor-tutorial.md"},
+        {tr("Delta X 2 · Conveyor tutorial (VI)"), "delta-x2-conveyor-tutorial-vi.md"},
+        {tr("Workflow Composer"), "workflow-composer.md"},
+        {tr("Spoons → moving boxes"), "spoon-two-belts-operator-guide.md"},
+        {tr("Calibration"), "automation-calibration.md"}, {tr("Cameras & detection"), "multi-camera-vision.md"},
+        {tr("Vision pick & place"), "object-detector-pick-place.md"}, {tr("G-Script"), "gscript-runtime.md"},
+        {tr("Complex automation"), "gscript-complex-automation.md"}, {tr("Socket API"), "socket-api.md"}, {tr("External detectors"), "external-detector.md"}, {tr("Phone control"), "web-control.md"}, {tr("Phone camera"), "phone-camera.md"},
+        {tr("Deployment"), "deployment.md"}};
+    for (const auto& guide : guides) topic->addItem(guide.first, guide.second);
+    topic->setAccessibleName(tr("Help topic")); row->addWidget(topic);
+    auto* search = new QLineEdit(ui->pDocument); search->setPlaceholderText(tr("Find in guide"));
+    search->setAccessibleName(tr("Find text in the current guide")); row->addWidget(search,1);
+    auto* support = new QPushButton(tr("Export diagnostics"),ui->pDocument);
+    support->setObjectName("customerExportDiagnostics");
+    support->setToolTip(tr("Save version, system and cell/worker status to a JSON file for support. Excludes source code, variables, connection addresses and raw logs."));
+    auto* starter=new QPushButton(tr("Use recipe"),ui->pDocument);starter->setObjectName("spoonGuideUseRecipe");
+    starter->setToolTip(tr("Open the uncalibrated two-robot, two-encoder spoon recipe in the selected cell. It stays in Logic preview."));
+    row->addWidget(starter);
+    auto updateStarter=[topic,starter]{starter->setVisible(topic->currentData().toString()=="spoon-two-belts-operator-guide.md");};
+    connect(topic,&QComboBox::currentIndexChanged,starter,[updateStarter]{updateStarter();});updateStarter();
+    connect(starter,&QPushButton::clicked,this,[this]{
+        RobotWindow* cell=nullptr;const auto scope=m_customerWorkspace->selectedScope();
+        for(auto* candidate:SoftwareProjectManager->RobotWindows)if(candidate->ProjectName==scope)cell=candidate;
+        if(!cell){QMessageBox::information(this,tr("Use recipe"),tr("Create or select a cell first."));return;}
+        if(cell->customerStatus()["runningPrograms"].toInt()>0){QMessageBox::information(this,tr("Use recipe"),tr("Stop programs before loading a recipe."));return;}
+        QFile file(":/docs/examples/spoon-two-belts.recipe.json");Automation::Recipe recipe;QString error;
+        if(!file.open(QIODevice::ReadOnly)||!Automation::Recipe::fromJson(QJsonDocument::fromJson(file.readAll()).object(),&recipe,&error)) {QMessageBox::warning(this,tr("Use recipe"),error.isEmpty()?tr("Recipe unavailable"):error);return;}
+        cell->ShowAutomationSetup();
+        if(auto* dialog=cell->findChild<AutomationSetupDialog*>())dialog->setRecipe(recipe);
+    });
+    row->addWidget(support); layout->addLayout(row);
+    auto* browser = new QTextBrowser(ui->pDocument); browser->setObjectName("customerHelpBrowser");
+    browser->setOpenLinks(false); layout->addWidget(browser,1);
+    auto load = [topic,browser] {
+        QFile file(":/docs/"+topic->currentData().toString());
+        if(file.open(QIODevice::ReadOnly)) {
+            browser->document()->setBaseUrl(QUrl("qrc:/docs/"));
+            browser->setMarkdown(QString::fromUtf8(file.readAll()));
+        }
+        else browser->setPlainText(QObject::tr("This guide is unavailable in this build."));
+    };
+    connect(topic,&QComboBox::currentIndexChanged,browser,[load]{load();}); load();
+    connect(search,&QLineEdit::returnPressed,browser,[search,browser] {
+        if(!browser->find(search->text())) {browser->moveCursor(QTextCursor::Start);browser->find(search->text());}
+    });
+    connect(browser,&QTextBrowser::anchorClicked,this,[this,topic,starter](const QUrl& url) {
+        if(url.scheme()=="https"||url.scheme()=="http") {QDesktopServices::openUrl(url);return;}
+        if (QFileInfo(url.path()).fileName() == "object-detector-parts.png") {
+            const auto destination = QFileDialog::getSaveFileName(this, tr("Save practice image"),
+                "object-detector-parts.png", tr("PNG image (*.png)"));
+            if (destination.isEmpty()) return;
+            QFile sample(":/docs/assets/object-detector-parts.png");
+            QString error;
+            if (!sample.open(QIODevice::ReadOnly) || !StorageFiles::atomic(destination, sample.readAll(), &error))
+                QMessageBox::warning(this, tr("Save practice image"),
+                    error.isEmpty() ? tr("This practice image is unavailable.") : error);
+            return;
+        }
+        if(QFileInfo(url.path()).fileName()=="inspection-station.workflow.json") {
+            auto* cell=SoftwareProjectManager->GetProject(m_customerWorkspace->selectedScope());if(!cell)return;
+            QFile file(":/docs/examples/inspection-station.workflow.json");Automation::Workflow::Document doc;QString error;
+            if(!file.open(QIODevice::ReadOnly)||!Automation::Workflow::Document::fromJson(QJsonDocument::fromJson(file.readAll()).object(),&doc,&error))return;
+            doc.dryRun=true;
+            // Populate before exposing the native accessibility tree / first paint.
+            auto* composer=cell->createAutomationWorkflowEditor();composer->persistDraft();composer->setDocument(doc);composer->persistDraft();composer->show();composer->raise();composer->activateWindow();return;
+        }
+        if(QFileInfo(url.path()).fileName()=="spoon-two-belts.recipe.json") {starter->click();return;}
+        const int index=topic->findData(QFileInfo(url.path()).fileName());if(index>=0)topic->setCurrentIndex(index);
+    });
+    connect(support,&QPushButton::clicked,this,[this] {
+        const auto path=QFileDialog::getSaveFileName(this,tr("Export diagnostics"),"DeltaX-diagnostics.json",tr("JSON (*.json)"));
+        if(path.isEmpty())return;
+        QString error;
+        if(!m_customerWorkspace->exportDiagnostics(path,&error))QMessageBox::warning(this,tr("Export diagnostics"),error);
+        else statusBar()->showMessage(tr("Diagnostics saved"),5000);
+    });
+    SetDefaultPage(PAGE_OPERATOR);
+}
+
+void MainWindow::OpenCustomerSetup(const QString& scope,const QString& section)
+{
+    auto* cell=SoftwareProjectManager->GetProject(scope);if(!cell)return;
+    const int index=SoftwareProjectManager->RobotWindows.indexOf(cell);
+    ui->twProjectManager->setCurrentIndex(index);SoftwareProjectManager->ChangeProjectTab(index);
+    SetDefaultPage(PAGE_PROJECT);cell->openCustomerSetup(section);
 }
 
 void MainWindow::InitProjectToOperator()
@@ -279,52 +584,49 @@ void MainWindow::InitProjectToOperator()
 
 void MainWindow::SaveOperatorSettings()
 {
-    const QString settingsPath =
-        QCoreApplication::applicationDirPath() + "/customUI.ini";
-    QFile file(settingsPath);
-    if (!file.exists())
-    {
-        if (!file.open(QIODevice::WriteOnly))
-        {
-            qWarning() << "Unable to create operator settings:" << settingsPath
-                       << file.errorString();
-            return;
-        }
-        file.close();
-    }
-
-    QSettings settings(settingsPath, QSettings::IniFormat);
-    settings.setValue("AdminPassword", ui->leAuthorityPassword->text());
+    auto& variables=VariableManager::instance();
+    auto set=[&](const QString& key,const QVariant& value){variables.updateTypedVarScoped({},"Operator."+key,value);};
+    set("AdminPassword", ui->leAuthorityPassword->text());
 
     QString widgetList = "";
     for (int i = 0; i < ui->lwOperatorDisplayWidget->count(); i++)
     {
         widgetList += ui->lwOperatorDisplayWidget->item(i)->text() + "\n";
     }
-    settings.setValue("OperatorDisplayWidget", widgetList);
+    set("OperatorDisplayWidget", widgetList);
 
     QString variableList = "";
     for (int i = 0; i < ui->lwOperatorDisplayVariable->count(); i++)
     {
         variableList += ui->lwOperatorDisplayVariable->item(i)->text() + "\n";
     }
-    settings.setValue("OperatorDisplayVariable", variableList);
+    set("OperatorDisplayVariable", variableList);
 
     QString propramList = "";
     for (int i = 0; i < ui->lwOperatorRobotGcodeProgram->count(); i++)
     {
         propramList += ui->lwOperatorRobotGcodeProgram->item(i)->text() + "\n";
     }
-    settings.setValue("OperatorRobotGcodeProgram", propramList);
+    set("OperatorRobotGcodeProgram", propramList);
 }
 
 void MainWindow::LoadOperatorSettings()
 {
-    QSettings settings("customUI.ini", QSettings::IniFormat);
+    auto& variables=VariableManager::instance();
+    if(!variables.containsFullKey("Operator.AdminPassword")) {
+        const QStringList candidates{QCoreApplication::applicationDirPath()+"/customUI.ini",QDir::current().filePath("customUI.ini")};
+        for(const auto& file:candidates)if(QFileInfo(file).isFile()) {
+            QSettings legacy(file,QSettings::IniFormat);
+            for(const auto& key:legacy.allKeys())variables.updateTypedVarScoped({},"Operator."+key,legacy.value(key));
+            break;
+        }
+    }
+    auto value=[&](const QString& key,const QVariant& fallback){return variables.getVar("Operator."+key,fallback);};
+    ui->lwOperatorDisplayWidget->clear();ui->lwOperatorDisplayVariable->clear();ui->lwOperatorRobotGcodeProgram->clear();
 
-    ui->leAuthorityPassword->setText(settings.value("AdminPassword", "1234").toString());
+    ui->leAuthorityPassword->setText(value("AdminPassword", "1234").toString());
 
-    QString widgetList = settings.value("OperatorDisplayWidget", "").toString();
+    QString widgetList = value("OperatorDisplayWidget", "").toString();
 
     foreach(QString str, widgetList.split('\n'))
     {
@@ -334,7 +636,7 @@ void MainWindow::LoadOperatorSettings()
         ui->lwOperatorDisplayWidget->addItem(str);
     }
 
-    QString variableList = settings.value("OperatorDisplayVariable", "").toString();
+    QString variableList = value("OperatorDisplayVariable", "").toString();
 
     foreach(QString str, variableList.split('\n'))
     {
@@ -344,7 +646,7 @@ void MainWindow::LoadOperatorSettings()
         ui->lwOperatorDisplayVariable->addItem(str);
     }
 
-    QString propramList = settings.value("OperatorRobotGcodeProgram", "").toString();
+    QString propramList = value("OperatorRobotGcodeProgram", "").toString();
 
     foreach(QString str, propramList.split('\n'))
     {
@@ -357,57 +659,169 @@ void MainWindow::LoadOperatorSettings()
 
 QStackedWidget* MainWindow::CreateNewProject(int index)
 {
-    QStackedWidget* stack = new QStackedWidget();
-    int projectTabID = ui->twProjectManager->count() - 1;
-    QString projectName = QString("project") + QString::number(projectTabID);
-    SoftwareProjectManager->AddNewTab(stack, projectTabID, projectName);
-
+    Q_UNUSED(index);
+    auto* stack = new QStackedWidget();
+    const QString scope = "cell_" + QUuid::createUuid().toString(QUuid::Id128);
+    stack->setProperty("projectScope", scope);
+    SoftwareProjectManager->AddNewTab(stack, ui->twProjectManager->count() - 1, tr("Cell"));
     return stack;
 }
 
-RobotWindow *MainWindow::AddNewProjectAndRobot(int index)
+RobotWindow* MainWindow::AddNewProjectAndRobot(int index)
 {
-    QStackedWidget *stack = CreateNewProject(index);
+    Q_UNUSED(index);
+    return addProject("cell_" + QUuid::createUuid().toString(QUuid::Id128));
+}
 
-    RobotWindow* robotWindow = new RobotWindow(this, SoftwareProjectManager->GetProjectName(index));
+RobotWindow* MainWindow::createSimulationCell(bool conveyorPacking)
+{
+    const auto scope="cell_"+QUuid::createUuid().toString(QUuid::Id128);
+    auto& variables=VariableManager::instance();
+    variables.updateVarScoped(scope,"Simulation.Enabled",true);
+    variables.updateVarScoped(scope,"Simulation.Scenario",conveyorPacking ? "conveyor-box" : "feeder-tray");
+    const QString base=conveyorPacking ? tr("Conveyor → Box · Simulation") : tr("Feeder → Tray · Simulation");QString display=base;int number=2;
+    QStringList names;for(const auto& existing:variables.getVar("Workspace.Projects").toStringList())names.append(variables.getVarScoped(existing,"DisplayName").toString());
+    while(names.contains(display))display=base+QString(" %1").arg(number++);
+    variables.updateVarScoped(scope,"DisplayName",display);
+    auto camera = CellSimulation::cameraConfig(scope); if (conveyorPacking) camera.name = "Cake conveyor camera";
+    variables.updateTypedVarScoped(scope,"Vision.Cameras",QString::fromUtf8(QJsonDocument(QJsonArray{camera.toJson()}).toJson(QJsonDocument::Compact)));
+    auto* cell=addProject(scope);m_customerWorkspace->selectCell(scope);return cell;
+}
+RobotWindow* MainWindow::addProject(const QString& scope)
+{
+    auto& variables = VariableManager::instance();
+    auto* stack = new QStackedWidget();
+    stack->setProperty("projectScope", scope);
+    QStringList usedNames;
+    for (const auto& key : variables.keys({}, false))
+        if (key.endsWith(".DisplayName")) usedNames.append(variables.getVar(key).toString());
+    int number = 1;
+    while (usedNames.contains(tr("Cell %1").arg(number))) ++number;
+    const QString display = variables.getVarScoped(scope, "DisplayName", tr("Cell %1").arg(number)).toString();
+    SoftwareProjectManager->AddNewTab(stack, ui->twProjectManager->count() - 1, display);
+    auto* robotWindow = new RobotWindow(this, scope);
+    connect(robotWindow, &RobotWindow::objectDetectorGuideRequested, this, [this] {
+        auto* topic = ui->pDocument->findChild<QComboBox*>("customerHelpTopic");
+        if (topic)
+            topic->setCurrentIndex(topic->findData("multi-camera-vision.md"));
+        SetDefaultPage(PAGE_DOCUMENT);
+    });
+    connect(robotWindow,&RobotWindow::hardwareCopyRequested,this,[this,robotWindow]{
+        auto sim=robotWindow->DeviceManagerInstance->simulation();
+        if(sim && sim->customScene()) createLayoutCell(sim->snapshot()["layout"].toObject(),robotWindow);
+    });
     SoftwareProjectManager->RobotWindows.append(robotWindow);
-
+    SoftwareProjectManager->CurrentRobotWindow = robotWindow;
     robotWindow->SetMainStackedWidgetAndPages(ui->stackedWidget, ui->page, ui->pFullTabDisplay, ui->layoutFullTabDisplay);
     robotWindow->SetSubStackedWidget(ui->swPageStack);
-
     stack->addWidget(robotWindow);
     stack->setCurrentWidget(robotWindow);
-
+    variables.updateVarScoped(scope, "DisplayName", display);
+    auto scopes = variables.getVar("Workspace.Projects").toStringList();
+    if (!scopes.contains(scope)) scopes.append(scope);
+    variables.updateVar("Workspace.Projects", scopes);
+    variables.scheduleSave();
+    robotWindow->restorePrograms(QJsonArray::fromVariantList(variables.getVarScoped(scope, "Programs.Sources").toList()));
     return robotWindow;
 }
 
 void MainWindow::OpenProjectFromFile()
 {
-//    QDir dir = QCoreApplication::applicationDirPath() + "/project/";
-//    if (!dir.exists())
-//        dir.mkpath(".");
-
-//    QString fileName = QFileDialog::getOpenFileName(this,
-//        tr("Open Delta X Project"), dir.path(), tr("Project File (*.prx)"));
-
-//    if (fileName.isEmpty())
-//        return;
-
-//    openProject(fileName);
+    if (SoftwareManager::GetInstance()->RunningScriptCount() > 0) {
+        QMessageBox::information(this, tr("Import cell"), tr("Stop programs before importing a cell.")); return;
+    }
+    const QString path = QFileDialog::getOpenFileName(this, tr("Import cell"), {}, tr("Delta X cell (*.dxcell)"));
+    if (path.isEmpty()) return;
+    CellPackage::Contents contents; QString error;
+    const QString scope = "cell_" + QUuid::createUuid().toString(QUuid::Id128);
+    const QString assets = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/cells/" + scope;
+    if (!CellPackage::read(path, &contents, &error) || !CellPackage::install(contents, scope, assets, &error)) {
+        QMessageBox::warning(this, tr("Import cell"), error); return;
+    }
+    addProject(scope);
+    if (m_customerWorkspace) { m_customerWorkspace->selectCell(scope); OpenCustomerSetup(scope, "programs"); }
+    if(!VariableManager::instance().saveNow(&error)) {QMessageBox::warning(this,tr("Cell not saved"),error);return;}
+    QMessageBox::information(this, tr("Cell imported"), tr("Review device addresses, program dependencies and calibration before Run. Automation Setup opens in Simulation."));
 }
 
-void MainWindow::SaveProjectToFile()
+void MainWindow::ExportCellPackage()
 {
-    if (SoftwareManager::GetInstance()->RunningScriptCount() > 0)
-        return;
+    if (SoftwareManager::GetInstance()->RunningScriptCount() > 0) {
+        QMessageBox::information(this, tr("Export cell"), tr("Stop programs before exporting a cell.")); return;
+    }
+    const int index = ui->twProjectManager->currentIndex();
+    if (index < 0 || index >= SoftwareProjectManager->RobotWindows.size()) return;
+    auto* cell = SoftwareProjectManager->RobotWindows.at(index);
+    cell->saveWorkspace();
+    const QString path = QFileDialog::getSaveFileName(this, tr("Export cell"), "cell.dxcell", tr("Delta X cell (*.dxcell)"));
+    if (path.isEmpty()) return;
+    const auto recipe=VariableManager::instance().automationDraft(cell->ProjectName);
+    QString error;
+    if (!CellPackage::save(path, cell->ProjectName, ui->twProjectManager->tabText(index), cell->programSnapshot(), recipe, &error))
+        QMessageBox::warning(this, tr("Export cell"), error);
+}
 
-    VariableManager::instance().scheduleSave(750);
-
+bool MainWindow::saveWorkspaceNow(QString* error)
+{
+    for(auto* cell:SoftwareProjectManager->RobotWindows)cell->saveWorkspace();
     SaveOperatorSettings();
+    return VariableManager::instance().saveNow(error);
+}
+void MainWindow::SaveProjectToFile() { saveWorkspaceNow(); }
+
+bool MainWindow::restoreWorkspaceVersion(const QString& path,QString* error)
+{
+    if(SoftwareManager::GetInstance()->RunningScriptCount()>0) {if(error)*error=tr("Stop programs before restoring a version.");return false;}
+    for(auto* cell:SoftwareProjectManager->RobotWindows) {
+        const auto status=cell->customerStatus();
+        if(status["runningPrograms"].toInt()||status["queueDepth"].toInt()||status["recoveryRequired"].toBool()||cell->cellStateName()=="Manual") {
+            if(error)*error=tr("Stop devices and resolve Recovery before restoring a version.");return false;
+        }
+    }
+    // Reject invalid backups before irreversibly quiescing the current cells.
+    if (!VariableManager::validateVersion(path, error)) return false;
+    for (auto* cell : SoftwareProjectManager->RobotWindows) cell->saveWorkspace();
+    for (auto* cell : SoftwareProjectManager->RobotWindows)
+        if (!cell->prepareForDestruction(error)) return false;
+    if (VariableManager::instance().restoreVersion(path, error)) return true;
+    // A disk conflict/failure can still occur after validation. Rebuild the
+    // now-stopped views from the unchanged in-memory workspace, preserving edits.
+    emit VariableManager::instance().WorkspaceAboutToReload();
+    emit VariableManager::instance().WorkspaceReloaded();
+    return false;
+}
+void MainWindow::showWorkspaceHistory()
+{
+    auto& variables=VariableManager::instance();
+    QDialog dialog(this);dialog.setObjectName("workspaceHistoryDialog");dialog.setWindowTitle(tr("Workspace history"));dialog.resize(610,420);
+    auto* layout=new QVBoxLayout(&dialog);
+    auto* list=new QListWidget(&dialog);list->setObjectName("workspaceVersions");
+    list->setToolTip(tr("Up to 20 previous workspace versions, including programs, cell configuration and automation drafts. External assets retain their paths; use Export cell to transfer assets. Recovery checkpoints are kept separately."));
+    const auto directory=StorageFiles::historyDirectory(variables.storagePath());
+    for(const auto& name:StorageFiles::versions(variables.storagePath())) {
+        auto* item=new QListWidgetItem(QDateTime::fromString(name.section('-',0,0),"yyyyMMddTHHmmsszzz").toString("yyyy-MM-dd HH:mm:ss.zzz")+" UTC",list);
+        item->setData(Qt::UserRole,QDir(directory).filePath(name));item->setToolTip(name);
+    }
+    layout->addWidget(list);
+    auto* buttons=new QDialogButtonBox(QDialogButtonBox::Close,&dialog);
+    auto* restore=buttons->addButton(tr("Restore"),QDialogButtonBox::ActionRole);restore->setEnabled(false);
+    UiTheme::setControlRole(restore,"warning");
+    connect(list,&QListWidget::currentRowChanged,&dialog,[=](int row){restore->setEnabled(row>=0);});
+    connect(restore,&QPushButton::clicked,&dialog,[&]{
+        if(QMessageBox::question(&dialog,tr("Restore workspace"),tr("Replace the current workspace with this version? Unsaved edits will be discarded."))!=QMessageBox::Yes)return;
+        QString error;if(!restoreWorkspaceVersion(list->currentItem()->data(Qt::UserRole).toString(),&error))QMessageBox::warning(&dialog,tr("Restore failed"),error);
+        else dialog.accept();
+    });
+    connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);layout->addWidget(buttons);dialog.exec();
 }
 
 void MainWindow::SelectedTab(QAbstractButton *tabButton)
 {
+    ui->fFileMenu->setVisible(tabButton != ui->tbHome && tabButton != ui->tbDocument);
+    if (tabButton == ui->tbHome && m_customerWorkspace) {
+        if (auto* cell = SoftwareProjectManager->CurrentRobotWindow) m_customerWorkspace->selectCell(cell->ProjectName);
+        m_customerWorkspace->refresh();
+    }
     if (tabButton->text() == "Admin")
     {
         QString currentProject = ui->cbOperatorProject->currentText();
@@ -573,24 +987,21 @@ void MainWindow::onTreeViewItemClicked(const QModelIndex &index)
         return;
     }
 
-    QString value = valueItem->text();
-    if (value.isEmpty()) {
-        return;
-    }
-
+    const auto entry = VariableManager::instance().readVersioned({}, key);
+    if (!entry.revision) return;
     ui->leUpdateKey->setText(key);
-    ui->leUpdateValue->setText(value);
+    ui->leUpdateValue->setText(entry.value.canConvert<QString>() ? entry.value.toString() : valueItem->text());
+    variableEditRevision = entry.revision;
 }
 
 
 MainWindow::~MainWindow()
 {
     qDebug() << "MainWindow::~MainWindow";
-    // Auto-save settings before destroying
-    if (m_settingsPanel) {
-        m_settingsPanel->autoSaveSettings();
-    }
     
+    for (auto* cell : std::as_const(SoftwareProjectManager->RobotWindows)) delete cell;
+    SoftwareProjectManager->RobotWindows.clear();
+    teSoftwareLog = nullptr;
     delete ui;
 }
 
@@ -686,38 +1097,7 @@ void MainWindow::on_cbOperatorProject_currentIndexChanged(int index)
 //    ui->cbOperatorGcodeProgram->addItems("");
 }
 
-void MainWindow::on_pbStartSystem_clicked()
-{
-//    if (SoftwareAuthority->robotManager == NULL)
-//        return;
 
-    for(int i = 0; i < SoftwareAuthority->RobotEnableList.count(); i++)
-    {
-        QCheckBox* robotEnable = SoftwareAuthority->RobotEnableList.at(i);
-        if (robotEnable->isChecked() == false)
-            continue;
-
-//        RobotWindow* robotWindow = SoftwareAuthority->robotManager->GetRobot(robotEnable->text());
-
-//        foreach(QString robotGcode, SoftwareAuthority->operatorGcodeProgram)
-//        {
-//            QStringList paras = robotGcode.split(':');
-//            if (robotWindow->Name == paras[0])
-//            {
-//                robotWindow->ClickExecuteButton(true);
-//            }
-//        }
-
-    }
-}
-
-void MainWindow::on_pbStopSystem_clicked()
-{
-//    if (SoftwareAuthority->robotManager == NULL)
-//        return;
-
-//    SoftwareAuthority->robotManager->Stop();
-}
 
 void MainWindow::openProject(QString fullName)
 {
@@ -783,29 +1163,39 @@ void MainWindow::on_tbExpandLoggingBox_clicked()
 
 void MainWindow::on_pbUpdateVarDisplay_clicked()
 {
-    VariableManager::instance().updateVar(ui->leUpdateKey->text(), ui->leUpdateValue->text());
+    auto& variables = VariableManager::instance();
+    const auto key = ui->leUpdateKey->text();
+    if (VariableManager::normalizeKey(key).isEmpty()) return;
+    if (!variables.writeIfRevision({}, key, variableEditRevision, ui->leUpdateValue->text(),
+                                   VariableManager::Persistence::Persistent, true)) {
+        statusBar()->showMessage(tr("Variable changed. Select its row again before applying."), 6000);
+        return;
+    }
+    variableEditRevision = 0; // Select again to begin another edit with a fresh value.
 }
-
 
 void MainWindow::on_pbDeleteSelectedVar_clicked()
 {
-    QModelIndexList selectedIndexes = ui->tvVariables->selectionModel()->selectedIndexes();
-    if(!selectedIndexes.isEmpty())
-    {
-        // Assuming you are using QStandardItemModel
-        QStandardItemModel* model = qobject_cast<QStandardItemModel*>(ui->tvVariables->model());
-        if(model)
-        {
-            // Get the index of the selected item
-            QModelIndex index = selectedIndexes.first();
-            // Get the item of the model
-            QStandardItem* item = model->itemFromIndex(index);
-            // Remove the item
-            model->removeRow(item->row(), index.parent());
-
-            VariableManager::instance().removeVar(ui->leUpdateKey->text());
-        }
+    const auto selected = ui->tvVariables->selectionModel()->selectedRows();
+    if (selected.isEmpty() || !variableEditRevision) return;
+    const auto index = selected.first();
+    auto* item = VariableTreeModel.itemFromIndex(index);
+    if (!item) return;
+    QString key = item->text();
+    for (auto* parent = item->parent(); parent; parent = parent->parent())
+        key.prepend(parent->text() + '.');
+    if (key != VariableManager::normalizeKey(ui->leUpdateKey->text())) return;
+    if (!VariableManager::instance().removeIfRevision(key, variableEditRevision)) {
+        statusBar()->showMessage(tr("Variable changed. Select its row again before deleting."), 6000);
+        return;
     }
+    if (!item->hasChildren())
+        VariableTreeModel.removeRow(index.row(), index.parent());
+    else if (auto* value = VariableTreeModel.itemFromIndex(index.siblingAtColumn(1)))
+        value->setText({});
+    variableEditRevision = 0;
+    ui->leUpdateKey->clear();
+    ui->leUpdateValue->clear();
 }
 
 void MainWindow::SetDefaultPage(PageType pageType)
@@ -819,7 +1209,7 @@ void MainWindow::SetDefaultPage(PageType pageType)
             targetButton = ui->tbVariable;
             break;
         case PAGE_OPERATOR:
-            targetPage = ui->pOperator;
+            targetPage = m_customerWorkspace ? static_cast<QWidget*>(m_customerWorkspace) : ui->pOperator;
             targetButton = ui->tbHome; // Note: tbHome shows Operator page
             break;
         case PAGE_HOME:
@@ -855,6 +1245,7 @@ void MainWindow::SetDefaultPage(PageType pageType)
             break;
     }
     
+    ui->fFileMenu->setVisible(pageType != PAGE_OPERATOR && pageType != PAGE_DOCUMENT);
     if (targetPage) {
         ui->swPageStack->setCurrentWidget(targetPage);
     }

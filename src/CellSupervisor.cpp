@@ -34,8 +34,7 @@ QStringList CellSupervisor::activeOwners() const
 
 bool CellSupervisor::automationAllowed() const
 {
-    return m_state != State::Faulted && m_state != State::Offline &&
-           m_state != State::Recovering;
+    return m_state == State::Ready || m_state == State::AutoRunning;
 }
 
 bool CellSupervisor::BeginAutomation(const QString& owner)
@@ -68,6 +67,8 @@ void CellSupervisor::EndAutomation(const QString& owner)
 
 void CellSupervisor::ReportFault(const QString& reason)
 {
+    // A late device reply cannot reopen a cell that is shutting down.
+    if (m_state == State::Offline) return;
     const QString fault = reason.trimmed().isEmpty()
         ? QStringLiteral("Unspecified automation fault") : reason.trimmed();
     const bool alreadyFaulted = m_state == State::Faulted;
@@ -81,10 +82,28 @@ void CellSupervisor::RequestPause(const QString& reason)
 {
     if (m_state != State::AutoRunning)
         return;
-    setState(State::Paused, reason.trimmed().isEmpty()
-                           ? QStringLiteral("Cell paused") : reason.trimmed());
+    RequestStop(reason);
+}
+
+void CellSupervisor::RequestStop(const QString& reason)
+{
+    if (m_state == State::Offline) return;
+    if (m_state != State::Faulted && m_state != State::Recovering)
+        setState(State::Paused, reason.trimmed().isEmpty()
+                           ? QStringLiteral("Cell stopped") : reason.trimmed());
     emit ControlledStopRequested(reason.trimmed().isEmpty()
-                                 ? QStringLiteral("Cell paused") : reason.trimmed());
+                                 ? QStringLiteral("Cell stopped") : reason.trimmed());
+}
+
+void CellSupervisor::BeginRecovery()
+{
+    if (!m_activeOwners.isEmpty() || m_state == State::Offline) return;
+    setState(State::Recovering, QStringLiteral("Manual reconciliation; automation remains blocked"));
+}
+void CellSupervisor::CompleteRecovery()
+{
+    if (!m_activeOwners.isEmpty() || m_state != State::Recovering) return;
+    m_faultReason.clear();setState(State::Ready);
 }
 
 void CellSupervisor::ResetFault()
@@ -93,22 +112,33 @@ void CellSupervisor::ResetFault()
         return;
     m_faultReason.clear();
     setState(State::Recovering, QStringLiteral("Operator acknowledged software fault"));
-    QTimer::singleShot(0, this, [this]() {
-        if (m_state == State::Recovering)
+    const quint64 resetRevision = m_stateRevision;
+    QTimer::singleShot(0, this, [this, resetRevision]() {
+        if (m_state == State::Recovering && m_stateRevision == resetRevision)
             setState(State::Ready);
     });
 }
 
 void CellSupervisor::SetManualMode()
 {
-    if (!m_activeOwners.isEmpty() || m_state == State::Faulted)
+    if (!m_activeOwners.isEmpty() ||
+        (m_state != State::Ready && m_state != State::Manual))
         return;
     setState(State::Manual);
 }
 
+void CellSupervisor::SetOffline(const QString& reason)
+{
+    if (m_state == State::Offline) return;
+    const QString message = reason.isEmpty() ? QStringLiteral("Cell offline") : reason;
+    setState(State::Offline, message);
+    emit ControlledStopRequested(message);
+}
+
 void CellSupervisor::SetReady()
 {
-    if (!m_activeOwners.isEmpty() || m_state == State::Faulted)
+    if (!m_activeOwners.isEmpty() ||
+        (m_state != State::Ready && m_state != State::Manual && m_state != State::Paused))
         return;
     setState(State::Ready);
 }
@@ -117,6 +147,7 @@ void CellSupervisor::setState(State state, const QString& reason)
 {
     if (m_state == state && reason.isEmpty())
         return;
+    ++m_stateRevision;
     m_state = state;
     emit StateChanged(m_state, stateName(), reason);
 }

@@ -34,11 +34,17 @@ public:
     QString GetSerialPortName();
     int GetSerialPortBaudrate();
     bool IsOpen();
+    quint64 connectionEpoch() const { return connectionGeneration.load(); }
     int ID();
     void SetIDName(QString idName);
     QSerialPort* GetPort();
     // Optional: set socket endpoint explicitly
     void SetSocketAddress(const QString& host, int port);
+    // Thread-safe admission/cancellation. Never touch IO objects from the caller thread.
+    quint64 PrepareConnectionAttempt();
+    quint64 CancelConnectionAttempt();
+    void OpenAtAddressForAttempt(QString address, int rate, quint64 attempt);
+    void CloseCancelledConnection(quint64 attempt);
     ConnectionType connectionType() const
     {
         return connType.load(std::memory_order_acquire);
@@ -61,6 +67,7 @@ signals:
 public slots:
     void Run();
     void OpenAtAddress(QString address);
+    void OpenAtAddressWithBaudrate(QString address, int rate);
     void Connect();
     void Disconnect();
 
@@ -90,9 +97,12 @@ private:
     int tcpPort = 0;
     std::atomic<ConnectionType> connType{ConnectionType::None};
     std::atomic_bool connectionOpen{false};
+    std::atomic<quint64> connectionGeneration{0};
     mutable QReadWriteLock stateLock;
 
     QIODevice* activeIODevice() const;
+    void connectForAttempt(quint64 attempt);
+    void closeTransport(bool publish = true);
 };
 
 #endif // DEVICE_H

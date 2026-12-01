@@ -926,6 +926,8 @@ public slots:
     void SelectNoTool();
 
     void SetImage(QPixmap pixmap);
+    // Display only: do not initialize or persist local calibration geometry.
+    void SetPreviewImage(QPixmap pixmap);
 
     void SetQuadrangle(QPolygonF poly);
 

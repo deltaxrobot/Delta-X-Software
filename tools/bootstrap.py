@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -316,7 +317,7 @@ def dependency_hint() -> str:
         )
     if sys.platform == "darwin":
         return (
-            "Run 'xcode-select --install', install Homebrew, then run "
+            "Install Qt and dependencies: run 'xcode-select --install', install Homebrew, then run "
             "'brew install cmake ninja qt opencv python'."
         )
     return (
@@ -412,6 +413,8 @@ def run_tests(
     command = [
         sys.executable,
         str(repo_root / "tools/run-tests.py"),
+        "--report",
+        str(repo_root / "build" / "test-report.json"),
         "--qt-bin",
         str(qt.bin_dir),
         "--jobs",
@@ -451,6 +454,12 @@ def run_application(
 def package(build_dir: Path, repo_root: Path, environment: dict[str, str]) -> None:
     output_dir = repo_root / "dist"
     output_dir.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "darwin":
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        stage = output_dir / ("DeltaXSoftware-macOS-" + platform.machine() + "-" + stamp)
+        run_checked([sys.executable, str(repo_root / "tools/package-macos.py"),
+                     "--build-dir", str(build_dir), "--stage-dir", str(stage)], repo_root, environment)
+        return
     previous = {
         path: path.stat().st_mtime_ns for path in output_dir.iterdir() if path.is_file()
     }

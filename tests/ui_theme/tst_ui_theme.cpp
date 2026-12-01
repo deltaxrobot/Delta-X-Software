@@ -63,6 +63,18 @@ class UiThemeTest : public QObject
             QFont::insertSubstitution(family, "Segoe UI");
 #endif
     }
+    void collapsedSectionsRemainCompact()
+    {
+        QWidget host;auto* layout=new QVBoxLayout(&host);
+        auto* group=new QGroupBox("Transform",&host);group->setCheckable(true);group->setChecked(false);
+        group->setProperty("collapsibleSection",true);auto* contents=new QVBoxLayout(group);
+        auto* field=new QLineEdit(group);contents->addWidget(field);field->hide();layout->addWidget(group);
+        for(const auto& theme:QStringList{"Dark","Light"}) {
+            UiTheme::apply(*qApp,theme);UiTheme::polishWidgetTree(&host);host.show();QTest::qWait(20);
+            QVERIFY(group->height()<=qMax(30,group->fontMetrics().height()+16));
+            QVERIFY(field->isHidden());
+        }
+    }
     void themes_data()
     {
         QTest::addColumn<QString>("theme");
@@ -196,7 +208,7 @@ class UiThemeTest : public QObject
         snapshot(dialog, theme + "-phone-camera");
         // Missing credentials should show the setup without blocking on the UI thread.
         start->click();
-        QVERIFY(setup->isVisible());
+        QTRY_VERIFY(setup->isVisible());
         QVERIFY(!server.isListening());
     }
     void phoneCameraQr()
@@ -222,7 +234,7 @@ class UiThemeTest : public QObject
         network->setCurrentIndex(network->count() - 1);
         dialog.show();
         dialog.findChild<QPushButton*>("phoneCameraStart")->click();
-        QVERIFY(server.isListening());
+        QTRY_VERIFY(server.isListening());
 #if CV_VERSION_MAJOR > 4 || (CV_VERSION_MAJOR == 4 && \
     (CV_VERSION_MINOR > 5 || (CV_VERSION_MINOR == 5 && CV_VERSION_REVISION >= 5)))
         const QImage qr = dialog.findChild<QLabel*>("phoneCameraQr")
@@ -424,6 +436,21 @@ class UiThemeTest : public QObject
         auto* tabs = ui.tRobot->findChild<QTabWidget*>("robotControlTabs");
         QVERIFY(tabs);
         QCOMPARE(tabs->count(), 3);
+        auto* step = ui.tRobot->findChild<QWidget*>("robotJogStep");
+        QVERIFY(step);
+        const auto presets = ui.jogStepGroup->buttons();
+        QCOMPARE(presets.size(), 7);
+        QCOMPARE(ui.jogStepGroup->checkedButton(), ui.rb100);
+        ui.rb05->click();
+        QCOMPARE(ui.jogStepGroup->checkedButton(), ui.rb05);
+        QVERIFY(!ui.rb100->isChecked());
+        ui.rb05->click();
+        QVERIFY(ui.rb05->isChecked());
+        ui.rb50->setChecked(true);
+        QCOMPARE(ui.jogStepGroup->checkedButton(), ui.rb50);
+        auto* stop = ui.tRobot->findChild<QPushButton*>("pbRobotStopCell");
+        QVERIFY(stop);
+        QSignalSpy stopCommands(stop, &QPushButton::clicked);
         ui.tRobot->setParent(nullptr);
         QScopedPointer<QWidget> panel(ui.tRobot);
         ui.pbConnectRobot->setText("Disconnect");
@@ -434,7 +461,7 @@ class UiThemeTest : public QObject
             ui.cbRobotDOF->setCurrentIndex(dof); // Isolated form: no device/controller.
             for (int width : {380, 480, 720})
             {
-                panel->resize(width, 850);
+                panel->resize(width, 550);
                 QTest::qWait(20);
                 QCOMPARE(panel->width(), width);
                 QVERIFY(ui.cbSelectedRobot->width() >= ui.cbSelectedRobot->sizeHint().width());
@@ -452,6 +479,18 @@ class UiThemeTest : public QObject
                                             .arg(scroll->horizontalScrollBar()->maximum())));
                     if (index == 0)
                     {
+                        QCOMPARE(ui.leX->mapTo(ui.frame_28, QPoint()).y(),
+                                 ui.leZ->mapTo(ui.frame_28, QPoint()).y());
+                        if (dof == 3) {
+                            QVERIFY(ui.leW->mapTo(ui.frame_28, QPoint()).y() >
+                                    ui.leX->mapTo(ui.frame_28, QPoint()).y());
+                            QCOMPARE(ui.leW->mapTo(ui.frame_28, QPoint()).y(),
+                                     ui.leV->mapTo(ui.frame_28, QPoint()).y());
+                        }
+                        if (width >= 480 || dof == 0)
+                            QVERIFY2(scroll->verticalScrollBar()->maximum() == 0,
+                                     qPrintable(QString("Control needs scrolling at %1x550, DOF %2: %3")
+                                         .arg(width).arg(dof).arg(scroll->verticalScrollBar()->maximum())));
                         for (QToolButton* button : ui.frame_31->findChildren<QToolButton*>())
                         {
                             if (!button->isVisible())
@@ -461,6 +500,11 @@ class UiThemeTest : public QObject
                                      qPrintable(button->objectName() + " escapes jogging panel"));
                         }
                         QVERIFY(!ui.frame_31->geometry().intersects(ui.frame_32->geometry()));
+                        for (auto* preset : presets) {
+                            QVERIFY(preset->isVisible());
+                            QVERIFY(step->rect().contains(QRect(preset->mapTo(step, QPoint()), preset->size())));
+                        }
+                        QCOMPARE(presets.first()->geometry().top(), presets.last()->geometry().top());
                     }
                     snapshot(*panel,
                              theme + QString("-robot-%1-%2-%3").arg(dof).arg(width).arg(index));
@@ -475,6 +519,7 @@ class UiThemeTest : public QObject
         QCOMPARE(homeCommands.count(), 0);
         QCOMPARE(jogCommands.count(), 0);
         QCOMPARE(outputCommands.count(), 0);
+        QCOMPARE(stopCommands.count(), 0);
     }
     void robotConnectionAndProgramControls_data()
     {

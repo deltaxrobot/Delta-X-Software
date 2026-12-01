@@ -1,5 +1,6 @@
 #include "robot.h"
 #include <QRegularExpression>
+#include <limits>
 
 Robot::Robot(QString COM, int baudrate, bool is_open, QObject *parent) : Device(COM, baudrate, "IsDelta", "YesDelta", is_open, parent)
 {
@@ -16,16 +17,16 @@ Robot::Robot(QString COM, int baudrate, bool is_open, QObject *parent) : Device(
     W = 0;
     U = 0;
     V = 0;
-    F = 500;
-    A = 8000;
-    S = 30;
-    E = 40;
-    J = 255000;
+    robotModel.clear();
+    SetRobotModel("Delta X 2");
 
     done_msg = "Ok";
 
     path_type = "line";
-    path_vel = 100;
+    path_vel = 0;
+    path_angle = 0;
+    home_X = home_Y = home_Z = home_W = home_U = home_V = 0;
+    old_X = old_Y = old_Z = 0;
 
     jsonObject["device"] = "robot";
 
@@ -54,6 +55,11 @@ QString Robot::SendGcode(QString gcode, bool is_wait, int time_out)
     }
 
     gcode = syncGcode(gcode);
+    if (gcode.startsWith("error:")) {
+        IsGcodeDone = true;
+        emit receivedMsg(idName, gcode);
+        return gcode;
+    }
 
     WriteData(gcode);
     emit Log(idName, gcode, 1);
@@ -90,7 +96,12 @@ QString Robot::SendGcode(QString gcode, bool is_wait, int time_out)
 }
 
 void Robot::ProcessResponse(QString id, QString response) {
-
+    if(robotModel=="Delta X S V6" && response.startsWith("Payload:"))
+        FirmwareMotion::updateControllerRates(FirmwareMotion::Model::XS6,"M214 P"+response.mid(8),timingRates);
+    if (response.startsWith("error:", Qt::CaseInsensitive)) {
+        StepVector = {};
+        IsGcodeDone = true;
+    }
     jsonObject["response"] = response;
 //    emit Log(idName, response, 0);
 
@@ -106,7 +117,18 @@ void Robot::ProcessResponse(QString id, QString response) {
 
     if (now_gcode.count("Position") > 0) {
         if (response.count(",") > 1) {
-            QStringList paras = response.split(",");
+            const QStringList paras = response.split(",");
+            bool valid = paras.size() >= 3 && paras.size() <= 6;
+            for (const QString& axis : paras) {
+                bool parsed = false;
+                const float coordinate = axis.toFloat(&parsed);
+                valid &= parsed && std::isfinite(coordinate);
+            }
+            if (!valid) {
+                QMutexLocker lock(&motionMutex);
+                positionEpoch = std::numeric_limits<quint64>::max();
+                return;
+            }
             if (last_gcode.count("G28") > 0)
             {
                 for (int i = 0; i < paras.size(); i++)
@@ -166,6 +188,7 @@ void Robot::ProcessResponse(QString id, QString response) {
                 }
             }
 
+            { QMutexLocker lock(&motionMutex); positionEpoch=connectionEpoch(); }
             saveParaVar();
 
             GetInfo();
@@ -175,11 +198,37 @@ void Robot::ProcessResponse(QString id, QString response) {
 
 bool Robot::getPara(QString gcode)
 {
-    QStringList paras = gcode.split(" ");
-
-    if (paras[0].indexOf("G01") < 0 && paras[0].indexOf("G1") < 0 && paras[0].indexOf("M203") < 0 && paras[0].indexOf("M204") < 0 && paras[0].indexOf("M205") < 0)
+    QStringList paras = gcode.simplified().toUpper().split(' ');
+    if (paras[0] == "G90" || paras[0] == "G91")
+    {
+        absoluteMode = paras[0] == "G90";
         return false;
-
+    }
+    auto m = FirmwareMotion::model(robotModel);
+    if (FirmwareMotion::updateControllerRates(m, gcode, timingRates))
+    {
+        if (paras[0] == "M204")
+            legacyAccel = timingRates.a;
+        if (paras[0] == "M205" && m == FirmwareMotion::Model::X2)
+            legacyBegin = timingRates.s;
+        if (m != FirmwareMotion::Model::X1 && m != FirmwareMotion::Model::X2)
+        {
+            if (paras[0] == "M204" || paras[0] == "M210")
+                A = timingRates.a;
+            if (paras[0] == "M203" || paras[0] == "M210")
+                J = timingRates.j;
+            if (paras[0] == "M205" || paras[0] == "M210")
+            {
+                S = timingRates.s;
+                E = timingRates.e;
+            }
+            if (paras[0] == "M210")
+                F = timingRates.f;
+        }
+        return false;
+    }
+    if (!QStringList{"G0", "G00", "G1", "G01"}.contains(paras.first()))
+        return false;
     old_X = X;
     old_Y = Y;
     old_Z = Z;
@@ -189,17 +238,17 @@ bool Robot::getPara(QString gcode)
         QString para = paras.at(i);
         float value = para.mid(1).toFloat();
         if (para[0] == 'X')
-            X = value;
+            X = absoluteMode?value:X+value;
         else if (para[0] == 'Y')
-            Y = value;
+            Y = absoluteMode?value:Y+value;
         else if (para[0] == 'Z')
-            Z = value;
+            Z = absoluteMode?value:Z+value;
         else if (para[0] == 'W')
-            W = value;
+            W = absoluteMode || m==FirmwareMotion::Model::X1 || m==FirmwareMotion::Model::X2 ? value : W+value;
         else if (para[0] == 'U')
-            U = value;
+            U = absoluteMode?value:U+value;
         else if (para[0] == 'V')
-            V = value;
+            V = absoluteMode?value:V+value;
         else if (para[0] == 'F')
         {
 //            if (isSyncDelay == false)
@@ -215,6 +264,7 @@ bool Robot::getPara(QString gcode)
             J = value;
     }
 
+    timingRates.f=F;timingRates.a=A;timingRates.j=J;timingRates.s=S;timingRates.e=E;
     saveParaVar();
 
     scurve_tool.setMaxAcc(A);
@@ -269,7 +319,7 @@ bool Robot::checkSetSyncPathCmd(QString cmd)
         float z = list[5].toFloat();
         sync_vector = QVector3D(x, y, z);
         path_vel = sync_vector.length();
-        path_angle = qAcos(x / path_vel);
+        path_angle = path_vel > 0 ? qAcos(qBound(-1.0f, x / path_vel, 1.0f)) : 0;
     }
 
     // Print the results
@@ -279,66 +329,101 @@ bool Robot::checkSetSyncPathCmd(QString cmd)
 
 QString Robot::syncGcode(QString cmd)
 {
-    if (!cmd.contains("SYNC"))
+    if (!cmd.contains("SYNC", Qt::CaseInsensitive))
         return cmd;
 
-    QString result = cmd;
-    QStringList params = cmd.split(' ');
-
-    old_X = X;
-    old_Y = Y;
-    old_Z = Z;
-
-    if (cmd.contains("G01"))
+    const auto words = cmd.simplified().toUpper().split(' ');
+    if (words.first() == "G01" || words.first() == "G1" || words.first() == "G0" ||
+        words.first() == "G00")
     {
-        // Extract the values of X, Y, Z, W, U, V, F, A, and J from the command string
-        for (int i = 1; i < params.size(); i++)
+        const auto model = FirmwareMotion::model(robotModel);
+        if (sync_vector.isNull() && model != FirmwareMotion::Model::X1 &&
+            model != FirmwareMotion::Model::X2)
         {
-            QString param = params[i];
-            if (param.startsWith("X"))
+            auto stationary = words;
+            stationary.removeAll("SYNC");
+            return stationary.join(' ');
+        }
+        const bool legacy =
+            model == FirmwareMotion::Model::X1 || model == FirmwareMotion::Model::X2;
+        FirmwareMotion::Pose from{{X, Y, Z}, W}, to = from, contact;
+        auto rates = timingRates;
+        rates.f = F;
+        rates.a = legacy ? legacyAccel : A;
+        rates.s = legacy ? legacyBegin : S;
+        rates.e = E;
+        rates.j = J;
+        bool hasW = false;
+        QStringList params;
+        for (auto word : words.mid(1))
+        {
+            if (word == "SYNC")
+                continue;
+            bool ok = false;
+            double n = word.mid(1).toDouble(&ok);
+            if (!ok || !std::isfinite(n))
+                return "error: invalid synchronous move";
+            auto axis = word.front();
+            if (axis == 'X' || axis == 'Y' || axis == 'Z')
             {
-                X = param.mid(1).toFloat();
-            } else if (param.startsWith("Y"))
-            {
-                Y = param.mid(1).toFloat();
-            } else if (param.startsWith("Z"))
-            {
-                Z = param.mid(1).toFloat();
-            } else if (param.startsWith("W"))
-            {
-                W = param.mid(1).toFloat();
-            } else if (param.startsWith("U"))
-            {
-                U = param.mid(1).toFloat();
-            } else if (param.startsWith("V"))
-            {
-                V = param.mid(1).toFloat();
-            } else if (param.startsWith("F"))
-            {
-                F = param.mid(1).toFloat();
-            } else if (param.startsWith("A"))
-            {
-                A = param.mid(1).toFloat();
-            } else if (param.startsWith("J"))
-            {
-                J = param.mid(1).toFloat();
+                int i = QStringLiteral("XYZ").indexOf(axis);
+                to.xyz[i] = absoluteMode ? n : from.xyz[i] + n;
             }
-        }        
-
-        QVector3D newPosition = calculateSyncPosition(QVector3D(old_X, old_Y, old_Z), QVector3D(X, Y, Z), sync_vector);
-
-        if (robotModel == "Delta X S" || robotModel == "Delta X 3")
-        {
-            return QString("G01 X%1 Y%2 Z%3 W%4 F%5 A%6 S%7 E%8 J%9").arg(newPosition.x()).arg(newPosition.y()).arg(newPosition.z()).arg(W).arg(F).arg(A).arg(S).arg(E).arg(J);
+            else if (axis == 'W')
+            {
+                to.w = absoluteMode || legacy ? n : from.w + n;
+                hasW = true;
+            }
+            else if (axis == 'F')
+                rates.f = n;
+            else if (axis == 'A')
+            {
+                if (!legacy)
+                    rates.a = n;
+            }
+            else if (axis == 'S')
+            {
+                if (!legacy)
+                    rates.s = n;
+            }
+            else if (axis == 'E')
+            {
+                if (!legacy)
+                    rates.e = n;
+            }
+            else if (axis == 'J')
+            {
+                if (!legacy)
+                    rates.j = n;
+            }
+            else if (axis == 'U' || axis == 'V')
+            {
+                if ((absoluteMode ? n - (axis == 'U' ? U : V) : n) != 0)
+                    return "error: coordinated U/V timing is unavailable for conveyor interception";
+                if (!legacy)
+                    params << word;
+            }
+            else
+                return "error: unsupported synchronous move parameter";
+            if (!legacy && QStringLiteral("ASEJ").contains(axis))
+                params << word;
         }
-        else if (robotModel == "Delta X 2")
-        {
-            return QString("G01 X%1 Y%2 Z%3").arg(newPosition.x()).arg(newPosition.y()).arg(newPosition.z());
-        }
-        else if (robotModel == "Delta X 1")
-        {
-            return QString("G01 X%1 Y%2 Z%3").arg(newPosition.x()).arg(newPosition.y()).arg(newPosition.z());
-        }
+        if (legacy)
+            to.w = std::trunc(to.w);
+        FirmwareMotion::Plan motion;
+        if (!FirmwareMotion::intercept(model, from, to, sync_vector, rates, contact, motion))
+            return "error: Conveyor intercept is unreachable; check robot pose, W duration and "
+                   "belt speed";
+        const auto endpoint = absoluteMode ? contact.xyz : contact.xyz - from.xyz;
+        QString wire = QString("G01 X%1 Y%2 Z%3")
+                           .arg(endpoint.x(), 0, 'g', 9)
+                           .arg(endpoint.y(), 0, 'g', 9)
+                           .arg(endpoint.z(), 0, 'g', 9);
+        if (hasW)
+            wire += QString(" W%1").arg(absoluteMode || legacy ? to.w : to.w - from.w);
+        if (!params.isEmpty())
+            wire += " " + params.join(' ');
+        return wire + QString(" F%1").arg(rates.f);
     }
     else if (cmd.contains("G04"))
     {
@@ -365,97 +450,24 @@ QString Robot::syncGcode(QString cmd)
     return cmd;
 }
 
-double Robot::calculateMovingTime(double distance)
+FirmwareMotion::State Robot::motionState() const
 {
-    if (robotModel == "Delta X S" || robotModel == "Delta X 3")
-    {
-        scurve_tool.setMaxVel(F);
-        scurve_tool.setMaxAcc(A);
-        scurve_tool.setVelStart(S);
-        scurve_tool.setVelEnd(E);
-        scurve_tool.setMaxJerk(J);
-        scurve_tool.p_target = distance;
-
-        scurve_tool.start();
-
-        return scurve_tool.t_target;
-    }
-    else if (robotModel == "Delta X 2")
-    {
-        request.startVelocity = S;     // mm/s
-        request.endVelocity = E;
-        request.commandedVelocity = F; // mm/s
-        request.acceleration = A;     // mm/s^2
-        request.distance = distance;          // mm
-
-        double seconds = calculateMovementTime(request);
-        return seconds;
-    }
-    else
-    {
-        float t1, t2, t3, t_total;
-        float v_max = F;
-        float a_max = A;
-        float s = distance;
-
-        t1 = (v_max) / a_max;
-        t3 = (v_max) / a_max;
-
-        float s1, s3;
-        s1 = s3 = 0.5 * a_max * t1 * t1;
-
-        if (s > s1 + s3)
-        {
-            float s2 = s - s1 - s3;
-            t2 = s2 / v_max;
-
-            t_total = t1 + t2 + t3;
-        }
-        else
-        {
-            float new_v_max = sqrt(a_max * s);
-            float t1 = (new_v_max) / a_max;
-
-            t_total = t1 * 2;
-        }
-
-        return t_total;
-    }
-    
-}
-
-QVector3D Robot::calculateSyncPosition(QVector3D robotPos, QVector3D objectPos, QVector3D beltVelocity, double tolerance) {
-    double t, t_new, distance_initial, distance_new;
-    QVector3D estimatedObjectPos;
-
-    // Estimate the initial distance and travel time.
-    distance_initial = (objectPos - robotPos).length();
-    t = calculateMovingTime(distance_initial);
-
-    do {
-        // Update the object's predicted position.
-        estimatedObjectPos = objectPos + beltVelocity * t;
-
-        // Calculate the updated distance.
-        distance_new = (estimatedObjectPos - robotPos).length();
-
-        // Update the time estimate.
-        t_new = calculateMovingTime(distance_new);
-
-        // Check the termination condition.
-        if (std::abs(t_new - t) < tolerance) {
-            break;
-        }
-
-        t = t_new;
-
-    } while (true);
-
-    return estimatedObjectPos;
+    QMutexLocker lock(&motionMutex);
+    return positionEpoch == connectionEpoch() ? cachedMotion : FirmwareMotion::State{};
 }
 
 QString Robot::GetInfo()
 {
+    {
+        QMutexLocker lock(&motionMutex);
+        const auto model = FirmwareMotion::model(robotModel);
+        auto rates = timingRates;
+        rates.f=F; rates.a=A; rates.s=S; rates.e=E; rates.j=J;
+        if (model == FirmwareMotion::Model::X1 || model == FirmwareMotion::Model::X2) {
+            rates.a=legacyAccel; rates.s=legacyBegin;
+        }
+        cachedMotion={model,{{X,Y,Z},W},rates,absoluteMode};
+    }
     jsonObject["id"] = ID();
     jsonObject["id_name"] = idName;
     jsonObject["home_x"] = home_X;
@@ -553,93 +565,43 @@ void Robot::Sleep(int time_ms=1000, bool sync=false)
         new_x = X + moving.x();
         new_y = Y + moving.y();
         old_F = F;
-        Move(round(float(new_x)), round(float(new_y)), NULL, NULL, NULL, NULL, F, NULL, NULL, NULL, NULL, false, 0);
+        Move(round(float(new_x)), round(float(new_y)), Unchanged, Unchanged, Unchanged, Unchanged, F, Unchanged, Unchanged, Unchanged, Unchanged, false, 0);
         F = old_F;
         scurve_tool.setMaxVel(F);
     }
 }
 
-void Robot::Move(float x = 0, float y = 0, float z = 0, float w = 0, float u = 0, float v = 0, float f = 0, float a = 0, float s = 0, float e = 0, float j = 0, bool sync = false, float time_offset = 0)
+void Robot::Move(float x, float y, float z, float w, float u, float v, float f, float a, float s, float e, float j, bool sync, float time_offset)
 {
     QString gcode = "G01";
-    old_X = X;
-    old_Y = Y;
-    old_Z = Z;
-
-    if (x != NULL)
+    if (sync)
     {
-        X = x;
-        gcode += " X" + QString::number(X);
+        QVector3D target(std::isfinite(x) ? x : (absoluteMode ? X : 0),
+                         std::isfinite(y) ? y : (absoluteMode ? Y : 0),
+                         std::isfinite(z) ? z : (absoluteMode ? Z : 0));
+        if (!std::isfinite(time_offset) || std::abs(time_offset) > 30)
+        {
+            emit receivedMsg(idName, "error: invalid conveyor offset");
+            return;
+        }
+        target += sync_vector * time_offset;
+        gcode += QString(" X%1 Y%2 Z%3").arg(target.x()).arg(target.y()).arg(target.z());
+        const float values[] = {w, u, v, f, a, s, e, j};
+        const QString keys = "WUVFASEJ";
+        for (int i = 0; i < 8; ++i)
+            if (std::isfinite(values[i]))
+                gcode += " " + keys.mid(i, 1) + QString::number(values[i]);
+        const auto error = SendGcode(gcode + " SYNC");
+        if (error.startsWith("error:"))
+            emit Log(idName, error, 0);
+        return;
     }
-    if (y != NULL)
-    {
-        Y = y;
-        gcode += " Y" + QString::number(Y);
-    }
-    if (z != NULL)
-    {
-        Z = z;
-        gcode += " Z" + QString::number(Z);
-    }
-    if (w != NULL)
-    {
-        W = w;
-        gcode += " W" + QString::number(W);
-    }
-    if (u != NULL)
-    {
-        U = u;
-        gcode += " U" + QString::number(U);
-    }
-    if (v != NULL)
-    {
-        V = v;
-        gcode += " V" + QString::number(V);
-    }
-    if (f != NULL)
-    {
-        F = f;
-        scurve_tool.setMaxVel(F);
-        gcode += " F" + QString::number(F);
-    }
-    if (a != NULL)
-    {
-        A = a;
-        scurve_tool.setMaxAcc(A);
-        gcode += " A" + QString::number(A);
-    }
-    if (s != NULL)
-    {
-        S = s;
-        scurve_tool.setVelStart(S);
-        gcode += " S" + QString::number(S);
-    }
-    if (E != NULL)
-    {
-        E = E;
-        scurve_tool.setVelEnd(E);
-        gcode += " E" + QString::number(E);
-    }
-    if (J != NULL)
-    {
-        J = J;
-        scurve_tool.setMaxJerk(J);
-        gcode += " J" + QString::number(J);
-    }
-
-    if (!sync)
-    {
-        SendGcode(gcode);
-    }
-    else
-    {
-        float new_x, new_y;
-        std::pair<double, double> new_point = scurve_tool.find_sync_point(old_X, old_Y, old_Z, X, Y, Z, path_vel, path_angle, time_offset);
-        new_x = round(float(new_point.first) * 100) / 100;
-        new_y = round(float(new_point.second) * 100) / 100;
-
-        SendGcode(QString("G01 X%1 Y%2 Z%3 W%4 F%5 A%6 S%7 E%8 J%9").arg(new_x).arg(new_y).arg(Z).arg(W).arg(F).arg(A).arg(S).arg(E).arg(J));
-    }
+    const float values[] = {x, y, z, w, u, v, f, a, s, e, j};
+    const QString keys = "XYZWUVFASEJ";
+    for (int i = 0; i < keys.size(); ++i)
+        if (std::isfinite(values[i]))
+            gcode += " " + keys.mid(i, 1) + QString::number(values[i]);
+    SendGcode(gcode);
 }
 
 void Robot::MoveStep(QString direction, float step) {
@@ -677,6 +639,17 @@ void Robot::MovePoint(QVector3D point)
 
 void Robot::SetRobotModel(QString robot)
 {
+    if (robot != robotModel)
+    {
+        timingRates = FirmwareMotion::defaults(FirmwareMotion::model(robot));
+        F = timingRates.f;
+        A = timingRates.a;
+        J = timingRates.j;
+        S = timingRates.s;
+        E = timingRates.e;
+        legacyAccel = A;
+        legacyBegin = S;
+    }
     robotModel = robot;
 }
 

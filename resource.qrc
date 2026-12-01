@@ -1,5 +1,10 @@
 <RCC>
     <qresource prefix="/">
+        <file>script-example/object-detector-pick-place/upstream-speed-only.gcode</file>
+        <file>script-example/object-detector-pick-place/belt-speed-tune.gcode</file>
+        <file>script-example/conveyor-w-pick.gcode</file>
+        <file>resources/simulation/conveyor-preview.png</file>
+        <file compress="9" threshold="0">resources/simulation/delta-x2.mesh</file>
         <file>icon/theme/up-light.svg</file>
         <file>icon/theme/down-light.svg</file>
         <file>icon/theme/up-dark.svg</file>
@@ -160,13 +165,44 @@
         <file>icon/Distance-Threshold.png</file>
         <file>icon/IoU-threshold.png</file>
         <file>Jogging.html</file>
+        <file>resources/web-control/control.css</file>
+        <file>resources/web-control/control.js</file>
         <file>GScript_Documentation.html</file>
+        <file>docs/deployment.md</file>
+        <file>docs/customer-guide.md</file>
+        <file>docs/delta-x2-conveyor-tutorial.md</file>
+        <file>docs/delta-x2-conveyor-tutorial-vi.md</file>
+        <file>docs/assets/oriented-conveyor/reference-marks-vi.png</file>
+        <file>docs/assets/oriented-conveyor/detector-vi.png</file>
+        <file>docs/assets/oriented-conveyor/install.png</file>
+        <file>docs/assets/oriented-conveyor/reference-marks.png</file>
+        <file>docs/assets/oriented-conveyor/detector.png</file>
+        <file>docs/assets/oriented-conveyor/workers.png</file>
+        <file>docs/assets/oriented-conveyor/pick-marks.png</file>
+        <file>docs/assets/oriented-conveyor/frame.png</file>
+        <file>docs/assets/oriented-conveyor/belt.png</file>
+        <file>docs/assets/oriented-conveyor/placed.png</file>
+        <file>docs/spoon-two-belts-operator-guide.md</file>
+        <file>docs/examples/spoon-two-belts.recipe.json</file>
+        <file>docs/automation-setup.md</file>
+        <file>docs/workflow-composer.md</file>
+        <file>docs/examples/inspection-station.workflow.json</file>
+        <file>docs/automation-calibration.md</file>
+        <file>docs/multi-camera-vision.md</file>
+        <file>docs/assets/object-detector-parts.png</file>
+        <file>docs/orange-pi-camera.md</file>
+        <file>docs/orange-pi-robot.md</file>
+        <file>docs/external-detector.md</file>
         <file>docs/external-vision.md</file>
         <file>docs/gscript-runtime.md</file>
+        <file>docs/gscript-complex-automation.md</file>
+        <file>docs/object-detector-pick-place.md</file>
         <file>docs/gscript-command-tour.md</file>
         <file>docs/cli.md</file>
         <file>docs/drawing.md</file>
         <file>docs/phone-camera.md</file>
+        <file>docs/web-control.md</file>
+        <file>docs/socket-api.md</file>
         <file alias="phone-camera/index.html">resources/phone-camera/index.html</file>
         <file>icon/icons8-blockly-100.png</file>
         <file>script-example/blockly/blockly.html</file>

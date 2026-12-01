@@ -4,6 +4,11 @@
 // ========== SYSTEM INCLUDES ==========
 #include <stdio.h>
 #include <random>
+#include <memory>
+class CellRecovery;
+class QDoubleSpinBox;
+class AutomationSetupDialog;
+class AutomationWorkflowDialog;
 
 // ========== QT INCLUDES ==========
 #include <QObject>
@@ -12,6 +17,7 @@
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QCheckBox>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDialogButtonBox>
@@ -52,7 +58,6 @@
 #include <QTextStream>
 #include <QTimer>
 #include <QTime>
-#include <QElapsedTimer>
 #include <QUrl>
 #include <QUrlQuery>
 #include <QVBoxLayout>
@@ -70,7 +75,6 @@
 // ========== PROJECT INCLUDES ==========
 #include <SocketConnectionManager.h>
 #include <UnityTool.h>
-#include <DeltaVisualizer.h>
 #include <FilterWindow.h>
 #include <ImageUnity.h>
 #include <GcodeReference.h>
@@ -91,9 +95,11 @@
 #include "ImageProcessing.h"
 #include "GcodeScript.h"
 #include "GScriptAnalyzer.h"
+#include "WorkerThreadGroup.h"
 #include "ImagePipelineController.h"
 #include "DeviceCommandBroker.h"
 #include "CellSupervisor.h"
+#include "CellController.h"
 
 // ========== DEFINES AND CONSTANTS ==========
 #define DEFAULT_BAUDRATE 115200
@@ -131,14 +137,9 @@ class RobotWindow : public QMainWindow
 public:
     // ========== CONSTRUCTORS/DESTRUCTORS ==========
     explicit RobotWindow(QWidget *parent = 0, QString projectName = "project0");
-    ~RobotWindow();
+    ~RobotWindow() override;
 
     // ========== INITIALIZATION METHODS ==========
-    void setupUiBasic();           // Phase-0
-    void createCoreManagers();     // Phase-1
-    void initModules();            // Phase-2
-    void wireUiEvents();           // Phase-3
-    void loadSettings();
 
     void InitOtherThreadObjects();
 	void InitEvents();
@@ -150,10 +151,14 @@ public:
     void InitGScriptHelp();
     void InitGScriptWorkspace();
     void InitControlPlane();
+    void RestoreRobotMotionLimits();
+    void ShowRobotMotionLimits();
     void InitUIController();
     void LoadPlugin();
     void InitScriptThread();
     void AddScriptThread();
+    void ConnectDetectorScript(GcodeScript* script);
+    void ConnectDetectorEncoder(Tracking* tracking);
     void LoadScriptThread();
     void InitTrackingThread();
     void AddTrackingThread();
@@ -162,18 +167,18 @@ public:
 
     // ========== SETTINGS MANAGEMENT ==========
     void LoadSettings();
-    void LoadGeneralSettings();
-    void LoadJoggingSettings(QSettings* setting);
-    void Load2DSettings(QSettings* setting);
-    void Load3DSettings(QSettings* setting);
     void LoadExternalDeviceSettings();
     void LoadRobotSettings();
-    void LoadTerminalSettings(QSettings* setting);
-    void LoadGcodeEditorSettings(QSettings* setting);
     void LoadObjectDetectorSetting();
     void LoadDrawingSetting(QSettings* setting);
     void LoadPluginSetting(QSettings* setting);
 
+    void prepareShutdown(bool final = false);
+    bool prepareForDestruction(QString* error = nullptr, int timeoutMs = 2000);
+    void saveWorkspace();
+    void restoreStartupConnections();
+    QJsonArray programSnapshot() const;
+    void restorePrograms(const QJsonArray& programs);
     void SaveSettings(QSettings* setting);
     void SaveGeneralSettings(QSettings* setting);
     void SaveJoggingSettings(QSettings* setting);
@@ -198,17 +203,18 @@ public:
     // ========== EVENT HANDLING ==========
     void DisablePositionUpdatingEvents();
     void EnablePositionUpdatingEvents();
-    void closeEvent(QCloseEvent *event);
+    void closeEvent(QCloseEvent *event) override;
 
     // ========== PUBLIC MEMBER VARIABLES ==========
     SocketConnectionManager* ConnectionManager;
-    DeviceManager* DeviceManagerInstance;
+    DeviceManager* DeviceManagerInstance = nullptr;
     QNetworkAccessManager HttpManager;
     QProcess* ExternalScriptProcess;
     
     QList<GcodeScript*> GcodeScripts;
     QTimer* UIEvent;
     QString m_cleanGcodeText;
+    int m_editorThreadIndex = -1;
     int baseFontSize;
     
     int RbID = 0;
@@ -269,9 +275,29 @@ public:
 public slots:
     // ========== EXTERNAL CONTROL SLOTS ==========
     bool startGScript(int workerIndex, const QString& source, QString* error,
-                      bool interactive = true, bool allowUnhomed = false);
+                      bool interactive = true, bool allowUnhomed = false, bool preserveProgram = false);
+    QJsonObject customerStatus() const;
+    QJsonObject recoveryStatus() const;
+    void showRecoveryDialog();
+    void showProductionDialog();
+    bool reconcileRecovery(qint64 revision, const QJsonObject& decisions, const QString& operatorName, const QString& note, bool archiveDamaged, QString* error = nullptr);
+    QString customerStartIssue(const QList<int>& workers,
+                               bool* simulationResetRequired = nullptr) const;
+    bool startCustomerPrograms(const QList<int>& workers, QString* error = nullptr);
+    void stopCustomerCell();
+    QJsonObject webControlState() const;
+    void handleWebControlAction(QString request, QJsonObject action, qint64 deadline);
+    void InitWebControl();
+    void InitCameraPositionRead();
+    void InitSocketApi();
+    void showSocketAccess();
+    void handleSocketRequest(QString ticket, QString owner, QString method, QJsonObject params, qint64 deadline, quint64 generation);
+    void showWebControlAccess(const QUrl& url, const QString& error);
+    void openCustomerSetup(const QString& section);
+    void initLayoutTab();
     bool requestRobotAutoConnect(QString* error = nullptr);
     bool resetCellFault(bool operatorConfirmedSafe, QString* error = nullptr);
+    QString confirmClearCellStop(QWidget* parent);
     QString cellStateName() const;
     QString cellFaultReason() const;
     bool robotConnected() const;
@@ -306,7 +332,6 @@ public slots:
     void MoveRobot(QString gcode);
     void MoveRobot(QString axis, float step);
     void MoveRobotFollowObject(float x, float y, float angle);
-    void DoADemo();
     void UpdateRobotPositionToUI();
 
     // ========== END EFFECTOR SLOTS ==========
@@ -324,7 +349,6 @@ public slots:
 	void ExecuteProgram();
     void ClickExecuteButton(bool val);
     void ImportGcodeFilesFromComputer();
-	void ExecuteSelectPrograms();
     void ExecuteCurrentLine(int, QString);
     void HighLineCurrentLine(int pos);
     void OnEditorTextChanged();
@@ -334,8 +358,16 @@ public slots:
     void RefreshGScriptAssistant();
     void RefreshGScriptRuntimePanels();
     void ShowGScriptTemplateWizard();
+    void ShowAutomationSetup();
+    void showConveyorPickSetup();
+    void ShowWorkflowComposer();
+    AutomationWorkflowDialog* createAutomationWorkflowEditor();
+    AutomationSetupDialog* createAutomationOperationEditor(QWidget* parent);
+    void ShowFeederTraySetup();
+    int installAutomationPrograms(const Automation::Build&,QString* error=nullptr);
+    QJsonObject automationCalibrationContext() const;
+    QVariantMap upstreamPickProfile(const QString& camera,const QString& robot,QString& error) const;
     void changeFontSize(int index);
-    void RunSmartEditor();
     void StandardFormatEditor();
     void CleanTextFormatting();
     void OpenGcodeReference();
@@ -343,7 +375,6 @@ public slots:
     void OpenBlocklyEditor();
     void LoadGscriptFromRemote(QString gcode);
     void DispatchRemoteGScript(QString gcode);
-    void ExecuteRequestsFromExternal(QString request);
     void AddGcodeLine(QString gcode);
     void LoadGcodeFromFileToEditor(const QModelIndex &index);
     void LoadGcode(QString filePath);
@@ -389,7 +420,6 @@ public slots:
     void CalibrateEncoder();
     void OnEncoderPositionReceived(int id, float rawValue);
     void CalculateEncoderVelocity(int id, float value);
-    void ProcessProximitySensorValue(int value);
     void StartScheduledEncoder();
 
     // ========== SLIDER CONTROL SLOTS ==========
@@ -484,6 +514,8 @@ public slots:
 #endif
 
 signals:
+    void hardwareCopyRequested();
+    void objectDetectorGuideRequested();
     // ========== DEVICE SIGNALS ==========
     void ChangeDeviceState(QString deviceName, bool isOpen, QString address);
     void Send(int device, QString msg);
@@ -502,10 +534,16 @@ protected:
     // ========== PROTECTED METHODS ==========
     void paintEvent(QPaintEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
+    void showEvent(QShowEvent *event) override;
     bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
-    QSet<int> m_pendingGScriptStarts;
+    CellController* m_cellController = nullptr;
+    mutable QList<int> m_customerCheckedWorkers;
+    mutable QStringList m_customerCheckedSources;
+    mutable QJsonObject m_customerCheckedContext;
+    mutable QString m_customerValidationIssue;
+    mutable bool m_customerValidationCached = false;
     // ========== ROBOT PARAMETER ACCESS ==========
     bool isRobotParametersValid() const;
     RobotPara getSafeRobotParameters() const;
@@ -519,7 +557,6 @@ private:
     void setupResponsiveShell();
     void updateResponsiveLayout();
     void setDeviceDockVisible(bool visible, bool userInitiated = false);
-    void setSystemBarVisible(bool visible, bool userInitiated = false);
     void updateShellToggleState();
     void resetWorkspaceSplitter();
     void makeCollapsibleGroup(QGroupBox* group, bool initiallyExpanded);
@@ -575,7 +612,9 @@ private:
                                    const QString& owner = QStringLiteral("manual/ui"));
     void performControlledCellStop(const QString& reason);
     void updateCellStateUi(CellSupervisor::State state, const QString& stateName,
-                           const QString& reason);
+                                    const QString& reason);
+    bool cellStopSettling() const;
+    void refreshCellRestartAction();
     QVariantList pluginGScriptWorkers(QString* error = nullptr) const;
     QVariantList pluginValidateGScript(const QString& source,
                                        QString* error = nullptr) const;
@@ -596,12 +635,31 @@ private:
     QAction* actionShowObjectDetails;
     QAction* actionExportObjectData;
     QModelIndex contextMenuIndex;
+    int contextObjectUID = -1;
+    int contextTrackingID = -1;
     
     // Controllers
     PointToolController* m_pointToolController;
     ImagePipelineController* m_imagePipelineController = nullptr;
+    class MultiCameraVisionWorkspace* m_multiCameraVision = nullptr;
     DeviceCommandBroker* m_deviceCommandBroker = nullptr;
+    QPointer<QDialog> m_webControlDialog;
+    QPointer<QDialog> m_socketAccessDialog;
+    quint64 m_socketVisionSequence = 0;
+    QHash<QString, QJsonObject> m_webRobotPositions;
+    QHash<QString, qint64> m_webPositionTimes;
+    QHash<QString, QJsonObject> m_webOutputStates;
+    int m_webManualRequests = 0;
     CellSupervisor* m_cellSupervisor = nullptr;
+    WorkerThreadGroup m_workerThreads;
+    WorkerQuiescence m_quiescence;
+    bool m_shutdownStarted = false;
+    QString m_cameraSource = QStringLiteral("Webcam");
+    cv::Mat m_cameraFrame;
+    QSize m_cameraSize{0, 0};
+    bool m_quiescing = false;
+    QJsonObject m_closingStatus;
+    std::shared_ptr<CellRecovery> m_recovery;
     QHash<QString, QMatrix> m_mappingMatrices;
     
 #ifdef Q_OS_WIN
@@ -619,15 +677,28 @@ private:
     bool industrialCameraBackendAvailable = false;
     QString industrialCameraBackendStatus;
     bool m_selectedRobotConnected = false;
+    QHash<QString, QTimer*> m_robotConnectionTimers;
+    QSet<QString> m_robotConnectionCancelling;
+    QHash<QString, QString> m_robotConnectionMessages;
+    void beginRobotConnection(const QString& device, const QString& address);
+    void initStartupConnectionControl();
+    void refreshStartupConnectionControl();
+    void finishStartupConnection(const QString& device, const QString& error = {});
+    QString selectedStartupDevice() const;
+    QString startupAddress(const QString& device) const;
+    QCheckBox* m_connectOnStartup = nullptr;
+    QSet<QString> m_startupConnecting;
+    QHash<QString, QString> m_startupConnectionErrors;
+    void finishRobotConnection(const QString& device, const QString& message = {});
+    void updateRobotConnectionControl();
 
     // Responsive application shell
     QToolButton* m_deviceDockToggle = nullptr;
-    QToolButton* m_systemBarToggle = nullptr;
     QTabWidget* m_programModes = nullptr;
     QWidget* m_programPage = nullptr;
     QList<int> m_splitterSizesBeforeDeviceHide;
+    bool m_workspaceSplitterInitialized = false;
     bool m_deviceDockUserOverride = false;
-    bool m_systemBarUserOverride = false;
 
     // Widget Pointers
     QList<QLabel*>* lbInputValues;
@@ -652,6 +723,15 @@ private:
     QPushButton* gscriptTemplateButton = nullptr;
     QLabel* gscriptSignatureLabel = nullptr;
     QLabel* cellStateLabel = nullptr;
+    void initBeltControls(QVBoxLayout* layout);
+    void refreshBeltControls();
+    QWidget* beltControlsRow = nullptr;
+    QDoubleSpinBox* beltOutbound = nullptr;
+    QDoubleSpinBox* beltReturn = nullptr;
+    QPushButton* beltApply = nullptr;
+    QPushButton* beltStop = nullptr;
+    QPointer<GcodeScript> beltWorker;
+    quint64 beltRun = 0;
     QPushButton* cellResetButton = nullptr;
     QTimer* gscriptRuntimeUiTimer = nullptr;
     QTimer* gscriptCompletionRefreshTimer = nullptr;

@@ -31,6 +31,12 @@ python tools/check-repository.py
 python tools/check-english.py
 ```
 
+The language gate includes tracked files, pending non-ignored files and embedded
+Qt resources, including resources accidentally ignored by Git. Application copy
+and shipped Help must use English. Keep visible labels short and explain details
+in tooltips; see [the UI style guide](ui-style-guide.md). User-provided Unicode
+names, paths and programs remain supported and are preserved as entered.
+
 Build the application with CMake from an out-of-source directory:
 
 ```bash

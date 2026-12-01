@@ -7,6 +7,7 @@
 #include <qt_windows.h>
 #endif
 
+#ifndef Q_OS_MACOS
 struct RelativeMouseCapture::NativeState {
     QPointer<QWidget> pad;
 #ifdef Q_OS_WIN
@@ -99,7 +100,7 @@ bool RelativeMouseCapture::nativeEventFilter(const QByteArray& type, void* messa
     if (!m_active || (type != "windows_generic_MSG" && type != "windows_dispatcher_MSG")) return false;
     auto* msg = static_cast<MSG*>(message);
     if (msg->message != WM_INPUT || msg->hwnd != m_native->window) return false;
-    if (GetForegroundWindow() != m_native->window || !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
+    if (GetForegroundWindow() != m_native->window || (m_holdRequired && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000))) {
         stop();
         emit released();
         return false;
@@ -110,7 +111,7 @@ bool RelativeMouseCapture::nativeEventFilter(const QByteArray& type, void* messa
                                      &input, &bytes, sizeof(RAWINPUTHEADER));
     if (read == UINT(-1) || read < sizeof(RAWINPUTHEADER) + sizeof(RAWMOUSE) || input.header.dwType != RIM_TYPEMOUSE)
         return false;
-    if (input.data.mouse.usButtonFlags & RI_MOUSE_LEFT_BUTTON_UP) {
+    if (m_holdRequired && (input.data.mouse.usButtonFlags & RI_MOUSE_LEFT_BUTTON_UP)) {
         stop(); emit released();
     } else if (input.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) {
         stop(); emit failed(tr("This pointer uses absolute coordinates. Turn off continuous capture to use pad mode."));
@@ -124,3 +125,4 @@ bool RelativeMouseCapture::nativeEventFilter(const QByteArray& type, void* messa
 #endif
     return false;
 }
+#endif // !Q_OS_MACOS

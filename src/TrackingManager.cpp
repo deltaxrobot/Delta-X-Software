@@ -123,6 +123,13 @@ void Tracking::OnReceivceEncoderPosition(float value)
         }
     }
 
+    QElapsedTimer sampleClock;
+    sampleClock.start();
+    if(isVirtualEncoder || visionEncoderCalibrated) {
+        emit VisionEncoderSource(ID,isVirtualEncoder);
+        emit VisionEncoderSample(ID, value, sampleClock.msecsSinceReference());
+    }
+
     // Encoder movement remains authoritative even when vision is stale. Claims
     // are blocked by health status, but live tracks must not freeze and later
     // duplicate when the camera recovers.
@@ -194,6 +201,33 @@ void Tracking::ReadEncoder()
     }
 }
 
+void Tracking::SampleEncoderForVision()
+{
+    // A dropped/rejected sample must not permanently block polling after recovery.
+    bool expired = false;
+    {
+        QMutexLocker locker(&dataMutex);
+        if (!pendingEncoderReads.isEmpty()) {
+            const auto& pending = pendingEncoderReads.head();
+            if (pending.purpose != EncoderReadPurpose::Update || monotonicClock.elapsed() - pending.requestedAt < 2000) return;
+            pendingEncoderReads.dequeue(); expired = true;
+        }
+    }
+    if (expired) emit VisionEncoderInvalidated(ID);
+    requestEncoderRead(EncoderReadPurpose::Update);
+}
+void Tracking::EncoderReadFailed()
+{
+    {
+        QMutexLocker locker(&dataMutex);
+        for (auto it = pendingEncoderReads.begin(); it != pendingEncoderReads.end();) {
+            if (it->purpose == EncoderReadPurpose::Update) it = pendingEncoderReads.erase(it);
+            else ++it;
+        }
+    }
+    emit VisionEncoderInvalidated(ID);
+}
+
 bool Tracking::requestEncoderRead(EncoderReadPurpose purpose, quint64 frameId,
                                   bool notifyClient)
 {
@@ -207,6 +241,7 @@ bool Tracking::requestEncoderRead(EncoderReadPurpose purpose, quint64 frameId,
             return false;
         }
         PendingEncoderRead request;
+        request.requestedAt = monotonicClock.elapsed();
         request.purpose = purpose;
         request.frameId = frameId;
         request.notifyClient = notifyClient;
@@ -233,6 +268,7 @@ bool Tracking::requestEncoderRead(EncoderReadPurpose purpose, quint64 frameId,
 
 void Tracking::SetEncoderReverse(bool isReverse)
 {
+    emit VisionEncoderInvalidated(ID);
     QMutexLocker locker(&dataMutex);
     IsReverse = isReverse;
 }
@@ -264,6 +300,7 @@ void Tracking::SetListName(QString listName)
 
 void Tracking::SetEncoderName(QString encoderName)
 {
+    emit VisionEncoderInvalidated(ID);
     encoderName = encoderName.trimmed();
     if (encoderName.isEmpty())
         return;
@@ -285,8 +322,11 @@ void Tracking::SetEncoderSourceType(QString encoderType)
     encoderType = encoderType.trimmed();
     {
         QMutexLocker locker(&dataMutex);
+        if (EncoderType == encoderType) return;
         EncoderType = encoderType;
+        pendingEncoderReads.clear();
     }
+    emit VisionEncoderInvalidated(ID);
     if (encoderType == QStringLiteral("Virtual Encoder"))
         VirEncoder.start();
     else
@@ -300,22 +340,26 @@ void Tracking::StartVirtualEncoder(int interval)
 
 void Tracking::StopVirtualEncoder()
 {
+    if (VirEncoder.IsActive()) emit VisionEncoderInvalidated(ID);
     VirEncoder.stop();
 }
 
 void Tracking::ResetVirtualEncoder()
 {
+    emit VisionEncoderInvalidated(ID);
     VirEncoder.reset();
 }
 
 void Tracking::SetVirtualEncoderVelocity(float velocity)
 {
-    if (qIsFinite(velocity))
-        VirEncoder.setVelocity(velocity);
+    if (!qIsFinite(velocity) || VirEncoder.readVelocity() == velocity) return;
+    if (EncoderType == "Virtual Encoder") emit VisionEncoderInvalidated(ID);
+    VirEncoder.setVelocity(velocity);
 }
 
 void Tracking::SetVirtualEncoderPosition(float position)
 {
+    emit VisionEncoderInvalidated(ID);
     if (qIsFinite(position))
         VirEncoder.setPosition(position);
 }
@@ -1127,9 +1171,33 @@ void Tracking::ClearTrackedObjects()
     publishTrackedObjectsSnapshot();
 }
 
-void Tracking::RemoveTrackedObjects(int id)
-{
 
+bool Tracking::OperatorSetPickedByUID(int uid, bool picked)
+{
+    QMutexLocker locker(&dataMutex);
+    for (auto& object : TrackedObjects) {
+        if (object.uid != uid) continue;
+        if (!object.claimOwner.isEmpty()) return false;
+        object.isPicked = picked;
+        locker.unlock();
+        publishTrackedObjectsSnapshot();
+        return true;
+    }
+    return false;
+}
+
+bool Tracking::OperatorDeleteByUID(int uid)
+{
+    QMutexLocker locker(&dataMutex);
+    for (int i = 0; i < TrackedObjects.size(); ++i) {
+        if (TrackedObjects.at(i).uid != uid) continue;
+        if (!TrackedObjects.at(i).claimOwner.isEmpty()) return false;
+        TrackedObjects.removeAt(i);
+        locker.unlock();
+        publishTrackedObjectsSnapshot();
+        return true;
+    }
+    return false;
 }
 
 void Tracking::SetObjectPickedByUID(int uid)
@@ -1355,6 +1423,20 @@ QVariantMap Tracking::ClaimObject(const QString& owner, float minX, float maxX,
     locker.unlock();
     publishTrackedObjectsSnapshot();
     return result;
+}
+
+void Tracking::CancelClaims(QString owner)
+{
+    if (owner.trimmed().isEmpty()) return;
+    QMutexLocker locker(&dataMutex);
+    for (auto& object : TrackedObjects) {
+        if (object.claimOwner == owner.trimmed()) {
+            object.claimOwner.clear(); object.claimExpiresAtMs = 0;
+            object.claimExpiresAtMonotonicMs = 0;
+        }
+    }
+    locker.unlock();
+    publishTrackedObjectsSnapshot();
 }
 
 bool Tracking::ReleaseObject(int uid, const QString& owner)
@@ -1805,6 +1887,12 @@ void TrackingManager::ClaimObject(int trackingID, QString resultName, QString ow
     emit GotResponse(QString("tracking%1:%2").arg(trackingID).arg(owner.trimmed()), response);
 }
 
+void TrackingManager::CancelClaims(QString owner)
+{
+    for (auto* tracking : Trackings)
+        QMetaObject::invokeMethod(tracking, "CancelClaims", Qt::QueuedConnection, Q_ARG(QString, owner));
+}
+
 void TrackingManager::ReleaseObject(int trackingID, int uid, QString owner)
 {
     bool released = false;
@@ -1847,8 +1935,12 @@ void TrackingManager::SetEncoderPosition(int id, float value)
         if (Trackings.at(i)->GetEncoderName().mid(7).toInt() == id)
         {
             // Ensure thread-safe cross-thread call to the tracking instance
-            QMetaObject::invokeMethod(Trackings.at(i), "OnReceiveEncoderPosition", Qt::QueuedConnection,
-                                      Q_ARG(float, calibratedValue));
+            auto* tracking=Trackings.at(i);const bool valid=encoderCalibrationProfiles.value(id).isValid;
+            QMetaObject::invokeMethod(tracking,[tracking,valid,calibratedValue]{
+                if (tracking->EncoderType == "Virtual Encoder") return;
+                if(tracking->visionEncoderCalibrated && !valid)emit tracking->VisionEncoderInvalidated(tracking->ID);
+                tracking->visionEncoderCalibrated=valid;tracking->OnReceiveEncoderPosition(calibratedValue);
+            },Qt::QueuedConnection);
         }
     }
 }
@@ -1858,8 +1950,13 @@ void TrackingManager::ReloadEncoderCalibration(int id)
     EncoderCalibrationProfile profile;
     const QString prefix = QStringLiteral("encoder%1.Calibration.").arg(id);
     profile.loaded = true;
+    // The scene encoder already reports signed travel in mm at its configured resolution.
+    auto& variables=VariableManager::instance();
+    const bool virtualMillimetres=id==0 && variables.getVarScoped(ProjectName,"Simulation.Enabled").toBool()
+        && variables.getVarScoped(ProjectName,"Simulation.Scenario").toString()=="layout"
+        && variables.getVarScoped(ProjectName,"Simulation.Layout").toJsonObject().contains("encoder0");
     profile.isValid = VariableManager::instance()
-                          .getVarScoped(ProjectName, prefix + QStringLiteral("IsValid"), false).toBool();
+                          .getVarScoped(ProjectName, prefix + QStringLiteral("IsValid"), virtualMillimetres).toBool();
     profile.scale = VariableManager::instance()
                         .getVarScoped(ProjectName, prefix + QStringLiteral("Scale"), 1.0f).toFloat();
     profile.rawReference = VariableManager::instance()
@@ -1874,6 +1971,9 @@ void TrackingManager::ReloadEncoderCalibration(int id)
         profile.worldReference = 0.0f;
     }
     encoderCalibrationProfiles.insert(id, profile);
+    for (auto* tracking : Trackings)
+        if (tracking->GetEncoderName() == QString("encoder%1").arg(id))
+            QMetaObject::invokeMethod(tracking, [tracking] { if (tracking->EncoderType != "Virtual Encoder") emit tracking->VisionEncoderInvalidated(tracking->ID); }, Qt::QueuedConnection);
 }
 
 float TrackingManager::calibratedEncoderPosition(int id, float rawValue)
@@ -1886,10 +1986,6 @@ float TrackingManager::calibratedEncoderPosition(int id, float rawValue)
     return (rawValue - profile.rawReference) * profile.scale + profile.worldReference;
 }
 
-void TrackingManager::ReadEncoderWhenSensorActive(int id)
-{
-
-}
 
 void TrackingManager::OnDoneUpdateTracking(int id)
 {
@@ -1925,85 +2021,89 @@ void TrackingManager::OnDetectionFrameRejected(int id, quint64 frameId,
                      QString("VisionError:%1:%2").arg(requestId).arg(reason));
 }
 
-VirtualEncoder::VirtualEncoder(float initialPosition, float velocity, QObject *parent)
-    : QObject(parent), currentPosition(initialPosition), velocity(velocity) {
-    lastUpdateTime = QDateTime::currentMSecsSinceEpoch();
-
-    connect(&timer, &QTimer::timeout, this, &VirtualEncoder::updatePosition);
-//    timer.start(100);  // Update position every 100 ms.
-}
-
-void VirtualEncoder::MoveToThread(QThread* targetThread)
+VirtualEncoder::VirtualEncoder(float initialPosition, float velocity, QObject* parent,
+                               std::function<qint64()> timeSource)
+    : QObject(parent), clock(std::move(timeSource)), velocity(velocity), currentPosition(initialPosition)
 {
-    if (!targetThread || thread() == targetThread)
-        return;
-    timer.moveToThread(targetThread);
-    QObject::moveToThread(targetThread);
+    monotonicClock.start();
+    if (!clock) clock = [this] { return monotonicClock.elapsed(); };
+    lastUpdateTime = clock();
+    connect(&timer, &QTimer::timeout, this, &VirtualEncoder::updatePosition);
 }
 
-void VirtualEncoder::setVelocity(float newVelocity) {
+void VirtualEncoder::MoveToThread(QThread* thread)
+{
+    timer.moveToThread(thread);
+    moveToThread(thread);
+}
+
+// Called under stateMutex. A regressing injected clock never rewinds a belt.
+void VirtualEncoder::integratePosition()
+{
+    const qint64 now = qMax(lastUpdateTime, clock());
+    if (isRun) currentPosition += velocity * ((now - lastUpdateTime) / 1000.0);
+    lastUpdateTime = now;
+}
+void VirtualEncoder::setVelocity(float newVelocity)
+{
     QMutexLocker locker(&stateMutex);
+    integratePosition();
     velocity = newVelocity;
 }
-
 void VirtualEncoder::setPosition(float newPos)
 {
     QMutexLocker locker(&stateMutex);
+    lastUpdateTime = clock();
     currentPosition = newPos;
 }
-
-void VirtualEncoder::stop() {
+void VirtualEncoder::stop()
+{
     timer.stop();
     QMutexLocker locker(&stateMutex);
+    integratePosition();
     isRun = false;
 }
-
-void VirtualEncoder::start(int interval) {
-    const int safeInterval = qMax(1, interval);
+void VirtualEncoder::start(int interval)
+{
+    int safeInterval;
     {
         QMutexLocker locker(&stateMutex);
-        lastUpdateTime = QDateTime::currentMSecsSinceEpoch();
-        intervalMs = safeInterval;
+        integratePosition();
+        intervalMs = qMax(1, interval);
+        safeInterval = intervalMs;
         isRun = true;
     }
-    timer.setInterval(safeInterval);
-    timer.start();
+    timer.start(safeInterval);
 }
-
 void VirtualEncoder::reset()
 {
     {
         QMutexLocker locker(&stateMutex);
-        lastUpdateTime = QDateTime::currentMSecsSinceEpoch();
+        lastUpdateTime = clock();
         currentPosition = 0;
     }
-    emit positionUpdated(0.0f);
+    emit positionUpdated(0);
 }
-
-void VirtualEncoder::updatePosition() {
-    QMutexLocker locker(&stateMutex);
-    qint64 currentTime = QDateTime::currentMSecsSinceEpoch();
-    qint64 deltaTime = currentTime - lastUpdateTime;  // Unit: ms
-    lastUpdateTime = currentTime;
-
-    // Integrate position from velocity and elapsed time.
-    currentPosition += velocity * (deltaTime / 1000.0);
-
-    const float updatedPosition = currentPosition;
-    locker.unlock();
-    emit positionUpdated(updatedPosition);
+void VirtualEncoder::updatePosition()
+{
+    float position;
+    {
+        QMutexLocker locker(&stateMutex);
+        integratePosition();
+        position = currentPosition;
+    }
+    emit positionUpdated(position);
 }
-
-float VirtualEncoder::readPosition() {
+float VirtualEncoder::readPosition()
+{
     QMutexLocker locker(&stateMutex);
-    qint64 currentTime = QDateTime::currentMSecsSinceEpoch();
-    qint64 deltaTime = currentTime - lastUpdateTime;  // Unit: ms
-    lastUpdateTime = currentTime;
-
-    // Integrate position from velocity and elapsed time.
-    currentPosition += velocity * (deltaTime / 1000.0);
-
+    integratePosition();
     return currentPosition;
+}
+float VirtualEncoder::readVelocity() const
+{
+    QMutexLocker lock(&stateMutex);
+    return velocity;
 }
 
 int VirtualEncoder::readInterval()
@@ -2011,7 +2111,6 @@ int VirtualEncoder::readInterval()
     QMutexLocker locker(&stateMutex);
     return intervalMs;
 }
-
 bool VirtualEncoder::IsActive()
 {
     QMutexLocker locker(&stateMutex);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Enforce English as the canonical language for tracked project content."""
+"""Enforce English in project content, including pending and packaged files."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import subprocess
 import sys
 import unicodedata
 import zipfile
+import xml.etree.ElementTree as ET
 
 
 BINARY_SUFFIXES = {
@@ -52,19 +53,37 @@ VIETNAMESE_ASCII_PATTERN = re.compile(
 )
 
 
-def tracked_files(root: Path) -> list[str]:
+# Function notation in the procedure picker is a symbol, not localized prose.
+SYMBOLIC_LETTERS = {"\u0192"}
+
+
+def project_files(root: Path) -> list[str]:
     output = subprocess.run(
-        ["git", "ls-files", "-z"],
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
         cwd=root,
         check=True,
         capture_output=True,
     ).stdout
-    return [item.decode("utf-8") for item in output.split(b"\0") if item]
+    files = {item.decode("utf-8") for item in output.split(b"\0") if item}
+    # A resource can ship before it is staged, or even when accidentally ignored.
+    # Follow manifests so the local check covers what the application embeds.
+    for relative in sorted(files):
+        manifest = root / relative
+        if manifest.suffix.lower() != ".qrc" or not manifest.is_file():
+            continue
+        for entry in ET.parse(manifest).iter("file"):
+            if not entry.text:
+                continue
+            resource = (manifest.parent / entry.text.strip()).resolve()
+            if resource.is_relative_to(root.resolve()):
+                files.add(resource.relative_to(root.resolve()).as_posix())
+    return sorted(files)
 
 
 def first_non_ascii_letter(text: str) -> tuple[int, str] | None:
     for index, character in enumerate(text):
-        if ord(character) > 127 and unicodedata.category(character).startswith("L"):
+        if (ord(character) > 127 and character not in SYMBOLIC_LETTERS
+                and unicodedata.category(character).startswith("L")):
             return index, character
     return None
 
@@ -80,6 +99,7 @@ def line_and_excerpt(text: str, index: int) -> tuple[int, str]:
 
 
 def inspect_text(label: str, text: str, errors: list[str]) -> None:
+    text = unicodedata.normalize("NFC", text)
     non_english = first_non_ascii_letter(text)
     if non_english is not None:
         index, character = non_english
@@ -130,7 +150,7 @@ def main() -> int:
     root = Path(__file__).resolve().parents[1]
     errors: list[str] = []
 
-    for relative in tracked_files(root):
+    for relative in project_files(root):
         normalized = relative.replace("\\", "/")
         if normalized == POLICY_IMPLEMENTATION_PATH:
             continue

@@ -8,14 +8,32 @@ if(NOT DELTA_X_VERSION MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
 endif()
 
 project(DeltaXSoftware VERSION "${DELTA_X_VERSION}" LANGUAGES CXX)
+if(APPLE)
+    enable_language(OBJCXX)
+    set(CMAKE_OBJCXX_STANDARD 17)
+    set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
+endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+    # Some binary Qt kits use __yield without including its ARM declaration.
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX,OBJCXX>:SHELL:-include arm_acle.h>")
+endif()
+
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTOUIC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC_SEARCH_PATHS "${CMAKE_CURRENT_SOURCE_DIR}/ui")
+
+find_package(Qt6 6.2 REQUIRED COMPONENTS Core)
+include(cmake/DeltaXWarnings.cmake)
+include(cmake/DeltaXCore.cmake)
+option(DELTA_X_BUILD_DESKTOP "Build the desktop application and hardware adapters" ON)
+if(NOT DELTA_X_BUILD_DESKTOP)
+    return()
+endif()
 
 find_package(Qt6 6.2 REQUIRED COMPONENTS
     Core
@@ -31,6 +49,13 @@ find_package(Qt6 6.2 REQUIRED COMPONENTS
 )
 
 include(cmake/DeltaXOpenCV.cmake)
+# Calibration math and its JSON codec have no workspace or UI dependencies.
+add_library(DeltaXCalibration STATIC src/CameraCalibration.cpp include/CameraCalibration.h)
+add_library(DeltaX::Calibration ALIAS DeltaXCalibration)
+delta_x_enable_warnings(DeltaXCalibration)
+target_include_directories(DeltaXCalibration PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(DeltaXCalibration PUBLIC Qt6::Core DeltaX::OpenCV)
+set_target_properties(DeltaXCalibration PROPERTIES AUTOUIC OFF AUTORCC OFF)
 
 file(GLOB DELTA_X_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
@@ -45,6 +70,14 @@ file(GLOB DELTA_X_FORMS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/*.ui"
 )
 
+# Core sources and moc headers belong to their libraries exactly once.
+list(REMOVE_ITEM DELTA_X_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/CameraCalibration.cpp")
+list(REMOVE_ITEM DELTA_X_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/include/CameraCalibration.h")
+foreach(file IN LISTS DELTA_X_CONTROL_FILES DELTA_X_PERSISTENCE_FILES DELTA_X_LANGUAGE_FILES)
+    list(REMOVE_ITEM DELTA_X_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/${file}")
+    list(REMOVE_ITEM DELTA_X_HEADERS "${CMAKE_CURRENT_SOURCE_DIR}/${file}")
+endforeach()
+
 qt_add_executable(DeltaRobotSoftware
     WIN32
     MACOSX_BUNDLE
@@ -54,6 +87,8 @@ qt_add_executable(DeltaRobotSoftware
     ${DELTA_X_FORMS}
     resource.qrc
 )
+
+delta_x_enable_warnings(DeltaRobotSoftware)
 
 target_include_directories(DeltaRobotSoftware PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -67,6 +102,10 @@ target_compile_definitions(DeltaRobotSoftware PRIVATE
 )
 
 target_link_libraries(DeltaRobotSoftware PRIVATE
+    DeltaX::Control
+    DeltaX::Persistence
+    DeltaX::Language
+    DeltaX::Calibration
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
@@ -82,6 +121,10 @@ target_link_libraries(DeltaRobotSoftware PRIVATE
 
 if(WIN32)
     target_link_libraries(DeltaRobotSoftware PRIVATE strmiids ole32 oleaut32 user32)
+endif()
+if(APPLE)
+    target_sources(DeltaRobotSoftware PRIVATE src/RelativeMouseCapture_mac.mm)
+    target_link_libraries(DeltaRobotSoftware PRIVATE "-framework AppKit" "-framework CoreGraphics")
 endif()
 
 if(MSVC)
@@ -106,7 +149,13 @@ include(GNUInstallDirs)
 add_executable(delta-x-cli cli/main.cpp include/CliProtocol.h)
 target_include_directories(delta-x-cli PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(delta-x-cli PRIVATE Qt6::Core Qt6::Network)
-install(TARGETS delta-x-cli RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+if(APPLE)
+    install(TARGETS delta-x-cli RUNTIME DESTINATION "DeltaRobotSoftware.app/Contents/MacOS")
+    configure_file(cmake/delta-x-cli-macos.sh.in "${CMAKE_BINARY_DIR}/delta-x-cli-launcher" @ONLY)
+    install(PROGRAMS "${CMAKE_BINARY_DIR}/delta-x-cli-launcher" DESTINATION "${CMAKE_INSTALL_BINDIR}" RENAME delta-x-cli)
+else()
+    install(TARGETS delta-x-cli RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+endif()
 install(TARGETS DeltaRobotSoftware
     BUNDLE DESTINATION .
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
@@ -133,6 +182,8 @@ install(DIRECTORY script-example/multi-robot-sorting/
 )
 install(FILES script-example/cli-smoke.gcode
     DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware/examples")
+install(DIRECTORY script-example/object-detector-pick-place/
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware/examples/object-detector-pick-place")
 install(DIRECTORY script-example/gscript-command-tour/
     DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware/examples/gscript-command-tour")
 install(DIRECTORY script-example/drawing/
@@ -189,18 +240,27 @@ qt_finalize_executable(DeltaRobotSoftware)
 # Copy Qt plugins and runtime dependencies into install/package trees when the
 # selected shared Qt build supports the deployment API. Distribution-provided
 # Qt 6.2 Linux kits remain valid and produce a system-dependent TGZ.
-if(COMMAND qt_generate_deploy_app_script)
-    qt_generate_deploy_app_script(
-        TARGET DeltaRobotSoftware
-        OUTPUT_SCRIPT DELTA_X_QT_DEPLOY_SCRIPT
-        NO_UNSUPPORTED_PLATFORM_ERROR
-    )
+if(APPLE)
+    find_program(DELTA_X_MACDEPLOYQT macdeployqt HINTS "${Qt6_DIR}/../../../bin" REQUIRED)
+    set(_mac_plugin_option "")
+    if(DELTA_X_BUILD_BLOCK_PROGRAMMING_PLUGIN)
+        set(_mac_plugin_option "\"-executable=\${CMAKE_INSTALL_PREFIX}/DeltaRobotSoftware.app/Contents/PlugIns/deltax/$<TARGET_FILE_NAME:BlockProgrammingPlugin>\"")
+    endif()
+    install(CODE "
+        execute_process(COMMAND \"${DELTA_X_MACDEPLOYQT}\"
+            \"\${CMAKE_INSTALL_PREFIX}/DeltaRobotSoftware.app\"
+            \"-executable=\${CMAKE_INSTALL_PREFIX}/DeltaRobotSoftware.app/Contents/MacOS/delta-x-cli\"
+            ${_mac_plugin_option}
+            -always-overwrite
+            RESULT_VARIABLE deploy_result)
+        if(NOT deploy_result EQUAL 0)
+            message(FATAL_ERROR \"macdeployqt failed: \${deploy_result}\")
+        endif()
+    ")
+elseif(COMMAND qt_generate_deploy_app_script)
+    qt_generate_deploy_app_script(TARGET DeltaRobotSoftware OUTPUT_SCRIPT DELTA_X_QT_DEPLOY_SCRIPT NO_UNSUPPORTED_PLATFORM_ERROR)
     install(SCRIPT "${DELTA_X_QT_DEPLOY_SCRIPT}")
-    qt_generate_deploy_app_script(
-        TARGET delta-x-cli
-        OUTPUT_SCRIPT DELTA_X_CLI_DEPLOY_SCRIPT
-        NO_UNSUPPORTED_PLATFORM_ERROR
-    )
+    qt_generate_deploy_app_script(TARGET delta-x-cli OUTPUT_SCRIPT DELTA_X_CLI_DEPLOY_SCRIPT NO_UNSUPPORTED_PLATFORM_ERROR)
     install(SCRIPT "${DELTA_X_CLI_DEPLOY_SCRIPT}")
 endif()
 

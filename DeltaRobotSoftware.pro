@@ -36,6 +36,7 @@ macx {
 
 DELTA_X_ROOT = $$PWD
 include($$DELTA_X_ROOT/config/version.pri)
+include($$DELTA_X_ROOT/config/warnings.pri)
 include($$DELTA_X_ROOT/config/opencv.pri)
 
 #unix:!macx
@@ -74,13 +75,22 @@ FORMS += \
     $$files($$PWD/ui/*.ui)
 
 RESOURCES += $$PWD/resource.qrc
+macx {
+    OBJECTIVE_SOURCES += $$PWD/src/RelativeMouseCapture_mac.mm
+    LIBS += -framework AppKit -framework CoreGraphics
+}
 
 RC_ICONS = delta_x_logo_96x96.ico
 
 DISTFILES += \
     $$PWD/docs/external-vision.md \
+    $$PWD/docs/multi-camera-vision.md \
     $$PWD/docs/gscript-design.md \
     $$PWD/docs/gscript-runtime.md \
+    $$PWD/docs/gscript-complex-automation.md \
+    $$PWD/docs/object-detector-pick-place.md \
+    $$PWD/script-example/object-detector-pick-place/tray-pick-place.gcode \
+    $$PWD/script-example/object-detector-pick-place/conveyor-pick-place.gcode \
     $$PWD/docs/multi-robot-conveyor-sorting.md \
     $$PWD/docs/plugin-system.md \
     $$PWD/docs/variable-manager.md \

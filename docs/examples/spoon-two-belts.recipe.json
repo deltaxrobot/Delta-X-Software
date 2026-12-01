@@ -1,0 +1,264 @@
+{
+  "schema": 1,
+  "id": "spoon-two-belts",
+  "name": "Spoons to fixed boxes",
+  "kind": 17,
+  "robot": 0,
+  "axes": 3,
+  "cycles": 10,
+  "attempts": 3,
+  "timeoutMs": 1000,
+  "settleMs": 60,
+  "dryRun": true,
+  "commissioned": false,
+  "disjointWorkspaces": false,
+  "allowTimedGrip": false,
+  "safeZ": -200,
+  "tiltedPlane": false,
+  "sharedConveyor": true,
+  "queueTravelMm": 2000,
+  "queueMergeMm": 3,
+  "queueMaxAgeMs": 120000,
+  "approachMm": 10,
+  "travelFeed": 100,
+  "processFeed": 50,
+  "confidence": 0.6,
+  "classId": -1,
+  "camera": "spoons",
+  "targetCamera": "",
+  "verifyCamera": "",
+  "algorithm": "Blob",
+  "inputReady": "",
+  "outputReady": "",
+  "machineReady": "",
+  "machineDone": "",
+  "machineDevice": "device0",
+  "machineCommand": "START",
+  "qualityVariable": "",
+  "angleVariable": "",
+  "angleUidVariable": "",
+  "barcodeVariable": "",
+  "barcodeUidVariable": "",
+  "calibration": {},
+  "calibrationContext": {},
+  "source": {
+    "x": 0,
+    "y": 0,
+    "z": -250,
+    "w": 0,
+    "u": 0,
+    "v": 0
+  },
+  "destination": {
+    "x": 80,
+    "y": 0,
+    "z": -250,
+    "w": 0,
+    "u": 0,
+    "v": 0
+  },
+  "sourceGrid": {
+    "rows": 1,
+    "columns": 1,
+    "layers": 1,
+    "dx": 20,
+    "dy": 20,
+    "dz": 10,
+    "basis": [
+      1,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1
+    ]
+  },
+  "destinationGrid": {
+    "rows": 1,
+    "columns": 1,
+    "layers": 1,
+    "dx": 20,
+    "dy": 20,
+    "dz": 10,
+    "basis": [
+      1,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      1
+    ]
+  },
+  "sourceZone": {
+    "minX": -180,
+    "maxX": 180,
+    "minY": -180,
+    "maxY": 180
+  },
+  "targetZone": {
+    "minX": -180,
+    "maxX": 180,
+    "minY": -180,
+    "maxY": 180
+  },
+  "inputBelt": {
+    "tracking": 0,
+    "dx": 0,
+    "dy": 1,
+    "dz": 0,
+    "latencyMs": 0
+  },
+  "outputBelt": {
+    "tracking": 1,
+    "dx": 0,
+    "dy": 1,
+    "dz": 0,
+    "latencyMs": 0
+  },
+  "tools": [
+    {
+      "on": "M03",
+      "off": "M05",
+      "feedback": "",
+      "dx": 0,
+      "dy": 0,
+      "dz": 0
+    }
+  ],
+  "jobs": [
+    {
+      "type": -1,
+      "quantity": 1,
+      "code": "",
+      "destination": {
+        "x": 80,
+        "y": 0,
+        "z": -250,
+        "w": 0,
+        "u": 0,
+        "v": 0
+      }
+    }
+  ],
+  "workers": [
+    {
+      "robot": 0,
+      "camera": "",
+      "zone": {
+        "minX": -180,
+        "maxX": 180,
+        "minY": -180,
+        "maxY": 180
+      },
+      "axes": 4,
+      "pickZ": -250,
+      "destination": {
+        "x": 80,
+        "y": 0,
+        "z": -250,
+        "w": 0,
+        "u": 0,
+        "v": 0
+      },
+      "on": "M03 D0",
+      "off": "M05 D0",
+      "feedback": "robot0.GripOK",
+      "inputBelt": {
+        "tracking": 0,
+        "dx": 0,
+        "dy": 1,
+        "dz": 0,
+        "latencyMs": 0
+      },
+      "conveyorFrame": {},
+      "pickLeadMs": 500,
+      "outputFrame": {},
+      "placeZone": {
+        "minX": -180,
+        "maxX": 180,
+        "minY": -180,
+        "maxY": 180
+      },
+      "placeLeadMs": 2500
+    },
+    {
+      "robot": 1,
+      "camera": "",
+      "zone": {
+        "minX": -180,
+        "maxX": 180,
+        "minY": -180,
+        "maxY": 180
+      },
+      "axes": 4,
+      "pickZ": -250,
+      "destination": {
+        "x": 80,
+        "y": 0,
+        "z": -250,
+        "w": 0,
+        "u": 0,
+        "v": 0
+      },
+      "on": "M03 D0",
+      "off": "M05 D0",
+      "feedback": "robot1.GripOK",
+      "inputBelt": {
+        "tracking": 0,
+        "dx": 0,
+        "dy": 1,
+        "dz": 0,
+        "latencyMs": 0
+      },
+      "conveyorFrame": {},
+      "pickLeadMs": 500,
+      "outputFrame": {},
+      "placeZone": {
+        "minX": -180,
+        "maxX": 180,
+        "minY": -180,
+        "maxY": 180
+      },
+      "placeLeadMs": 2500
+    }
+  ],
+  "path": [],
+  "movingPockets": true,
+  "orientParts": true,
+  "directedAngle": true,
+  "runContinuously": false,
+  "pocketPitch": 100,
+  "pocketDatum": 0,
+  "pocketX": 0,
+  "pocketY": 0,
+  "pocketZ": 0,
+  "pocketTravel": 2000,
+  "outputMaxSpeed": 300,
+  "controlBelts": true,
+  "inputDriveDevice": "robot0",
+  "inputDriveOn": "M03 D1",
+  "inputDriveOff": "M05 D1",
+  "outputDriveDevice": "robot0",
+  "outputDriveOn": "M03 D2",
+  "outputDriveOff": "M05 D2",
+  "indexedBoxes": false,
+  "cakeConveyor": 0,
+  "boxConveyor": 1,
+  "cakeSpeed": 8,
+  "boxSpeed": 60,
+  "boxSensor": "robot0.Input0",
+  "boxDebounceMs": 80,
+  "boxSettleMs": 200,
+  "boxTimeoutMs": 8000,
+  "feederEnabled": false,
+  "feederOn": "M03 D1",
+  "feederOff": "M05 D1",
+  "feederPulseMs": 400,
+  "feederSettleMs": 300
+}

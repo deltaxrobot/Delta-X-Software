@@ -1,7 +1,42 @@
 #include "DeviceManager.h"
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QTimer>
 
-DeviceManager::DeviceManager()
+DeviceManager::DeviceManager(const QString& project) : ProjectName(project)
 {
+    if(VariableManager::instance().getVarScoped(ProjectName,"Simulation.Enabled",false).toBool())
+        m_simulation=CellSimulation::create(ProjectName, VariableManager::instance().getVarScoped(ProjectName,"Simulation.Scenario").toString()=="conveyor-box");
+    if (m_simulation && VariableManager::instance().getVarScoped(project,"Simulation.Scenario")=="layout") {
+        QString issue;
+        m_simulation->enableSceneClock();
+        if (!m_simulation->configureScene(VariableManager::instance().getVarScoped(project,"Simulation.Layout").toJsonObject(), &issue))
+            qWarning() << "Invalid simulation layout" << issue;
+    }
+    if (m_simulation) {
+        auto* timer = new QTimer(this);
+        auto elapsed = std::make_shared<QElapsedTimer>(); elapsed->start();
+        connect(timer, &QTimer::timeout, this, [this, elapsed] {
+            m_simulation->advance(elapsed->restart() / 1000.0);
+            const auto state = m_simulation->snapshot();
+            if (state.contains("layout")) {
+                if(!m_sceneMoveCommand.isEmpty() && !state["moving"].toBool()){
+                    auto command=m_sceneMoveCommand;m_sceneMoveCommand.clear();
+                    VariableManager::instance().updateBatchScoped(ProjectName,{{"robot0.X",state["x"].toDouble()},{"robot0.Y",state["y"].toDouble()},{"robot0.Z",state["z"].toDouble()},{"robot0.W",state["w"].toDouble()}},VariableManager::Persistence::Runtime);
+                    publishSceneDevice("robot0",command);
+                    emit DeviceResponded("robot0","Ok");
+                }
+                if (m_encoderInterval>0 && state["encoderOnline"].toBool()) {
+                    m_encoderElapsed+=20;
+                    if(m_encoderElapsed>=m_encoderInterval){m_encoderElapsed=0;emit GotEncoderPosition(0,float(state["encoder"].toDouble()));}
+                }
+                return;
+            }
+            if (!state["conveyorPacking"].toBool()) return;
+            VariableManager::instance().updateBatchScoped(ProjectName, {{"Sim.BoxPresent",int(state["boxPresent"].toBool())}, {"Sim.Grip",int(state["held"].toBool())}},VariableManager::Persistence::Runtime);
+        });
+        timer->start(20);
+    }
     for (int var = 0; var < 3; ++var) {
         AddRobot("auto");
         AddConveyor("auto");
@@ -13,60 +48,40 @@ DeviceManager::DeviceManager()
 
 DeviceManager::~DeviceManager()
 {
-    for (int i = 0; i < Robots.count(); i++)
-    {
-        Robot* obj = Robots.at(i);
-        QMetaObject::invokeMethod(obj, "Disconnect", Qt::BlockingQueuedConnection);
-        QMetaObject::invokeMethod(obj, "deleteLater", Qt::QueuedConnection);
-        QThread* th = obj->thread();
-        th->quit();
-        th->wait();
-        // Thread object was created with parent=this; it will be deleted with DeviceManager
-    }
+    const auto stopDevices = [](const auto& devices) {
+        for (auto* device : devices) {
+            // Capture the thread before scheduling deletion, never afterwards.
+            QThread* thread = device->thread();
+            device->CancelConnectionAttempt();
+            QMetaObject::invokeMethod(device, "Disconnect", Qt::BlockingQueuedConnection);
+            thread->quit();
+            thread->wait();
+        }
+    };
+    stopDevices(Robots);
+    stopDevices(Sliders);
+    stopDevices(Conveyors);
+    stopDevices(Encoders);
+    stopDevices(Devices);
+}
 
-    for (int i = 0; i < Sliders.count(); i++)
-    {
-        Slider* obj = Sliders.at(i);
-        QMetaObject::invokeMethod(obj, "Disconnect", Qt::BlockingQueuedConnection);
-        QMetaObject::invokeMethod(obj, "deleteLater", Qt::QueuedConnection);
-        QThread* th = obj->thread();
-        th->quit();
-        th->wait();
-    }
-
-    for (int i = 0; i < Conveyors.count(); i++)
-    {
-        Conveyor* obj = Conveyors.at(i);
-        QMetaObject::invokeMethod(obj, "Disconnect", Qt::BlockingQueuedConnection);
-        QMetaObject::invokeMethod(obj, "deleteLater", Qt::QueuedConnection);
-        QThread* th = obj->thread();
-        th->quit();
-        th->wait();
-    }
-
-    for (int i = 0; i < Encoders.count(); i++)
-    {
-        Encoder* obj = Encoders.at(i);
-        QMetaObject::invokeMethod(obj, "Disconnect", Qt::BlockingQueuedConnection);
-        QMetaObject::invokeMethod(obj, "deleteLater", Qt::QueuedConnection);
-        QThread* th = obj->thread();
-        th->quit();
-        th->wait();
-    }
-    for (int i = 0; i < Devices.count(); i++)
-    {
-        Device* obj = Devices.at(i);
-        QMetaObject::invokeMethod(obj, "Disconnect", Qt::BlockingQueuedConnection);
-        QMetaObject::invokeMethod(obj, "deleteLater", Qt::QueuedConnection);
-        QThread* th = obj->thread();
-        th->quit();
-        th->wait();
-    }
+void DeviceManager::shutdown()
+{
+    for (auto* timer : findChildren<QTimer*>())
+        if (timer->thread() == QThread::currentThread()) timer->stop();
+    const auto disconnectDevices = [](const auto& devices) {
+        for (auto* device : devices) {
+            device->CancelConnectionAttempt();
+            QMetaObject::invokeMethod(device, "Disconnect", Qt::BlockingQueuedConnection);
+        }
+    };
+    disconnectDevices(Robots); disconnectDevices(Sliders); disconnectDevices(Conveyors);
+    disconnectDevices(Encoders); disconnectDevices(Devices);
 }
 
 void DeviceManager::SetSelectedDevice(int deviceType, int id)
 {
-    id = qMax(0, id);
+    if (id < 0 || id >= MaxDevicesPerType) return;
     switch (deviceType) {
     case ROBOT: SelectedRobotID = id; break;
     case CONVEYOR: SelectedConveyorID = id; break;
@@ -103,9 +118,10 @@ void DeviceManager::AddRobot(QString address="auto")
     Robots.append(robot);
     QThread* robotThread = new QThread(this);
     robot->moveToThread(robotThread);
+    connect(robotThread, &QThread::finished, robot, &QObject::deleteLater);
 
     connect(robotThread, SIGNAL(started()), robot, SLOT(Run()));
-    connect(robot, &Robot::receivedMsg, [=](QString id, QString response){ emit DeviceResponded(id, response); });
+    connect(robot, &Robot::receivedMsg, this, [this](QString id, QString response){ emit DeviceResponded(id, response); });
     connect(robot, &Robot::infoReady, this, &DeviceManager::GotDeviceInfo);
     connect(robot, &Robot::Log, this, &DeviceManager::Log);
 
@@ -122,9 +138,10 @@ void DeviceManager::AddConveyor(QString address="auto")
 
     QThread* conveyorThread = new QThread(this);
     conveyor->moveToThread(conveyorThread);
+    connect(conveyorThread, &QThread::finished, conveyor, &QObject::deleteLater);
 
     connect(conveyorThread, SIGNAL(started()), conveyor, SLOT(Run()));
-    connect(conveyor, &Conveyor::receivedMsg, [=](QString id, QString response){ emit DeviceResponded(id, response); });
+    connect(conveyor, &Conveyor::receivedMsg, this, [this](QString id, QString response){ emit DeviceResponded(id, response); });
     connect(conveyor, &Conveyor::infoReady, this, &DeviceManager::GotDeviceInfo);
     connect(conveyor, &Conveyor::GotEncoderPosition, this, &DeviceManager::GotEncoderPosition);
 
@@ -141,9 +158,10 @@ void DeviceManager::AddEncoder(QString address = "auto")
 
     QThread* encoderThread = new QThread(this);
     encoder->moveToThread(encoderThread);
+    connect(encoderThread, &QThread::finished, encoder, &QObject::deleteLater);
 
     connect(encoderThread, SIGNAL(started()), encoder, SLOT(Run()));
-    connect(encoder, &Encoder::receivedMsg, [=](QString id, QString response){ emit DeviceResponded(id, response); });
+    connect(encoder, &Encoder::receivedMsg, this, [this](QString id, QString response){ emit DeviceResponded(id, response); });
     connect(encoder, &Encoder::infoReady, this, &DeviceManager::GotDeviceInfo);
     connect(encoder, &Encoder::GotPosition, this, &DeviceManager::GotEncoderPosition);
 
@@ -160,9 +178,10 @@ void DeviceManager::AddSlider(QString address="auto")
 
     QThread* sliderThread = new QThread(this);
     slider->moveToThread(sliderThread);
+    connect(sliderThread, &QThread::finished, slider, &QObject::deleteLater);
 
     connect(sliderThread, SIGNAL(started()), slider, SLOT(Run()));
-    connect(slider, &Slider::receivedMsg, [=](QString id, QString response){ emit DeviceResponded(id, response); });
+    connect(slider, &Slider::receivedMsg, this, [this](QString id, QString response){ emit DeviceResponded(id, response); });
     connect(slider, &Slider::infoReady, this, &DeviceManager::GotDeviceInfo);
 
     sliderThread->start();
@@ -171,16 +190,17 @@ void DeviceManager::AddSlider(QString address="auto")
 void DeviceManager::AddDevice(QString address)
 {
 //    qDebug() << "Add device";
-    Device* device = new Device(address);
+    Device* device = new Device(address, 115200, "", "Ok", false);
     device->ProjectName = ProjectName;
     device->SetIDName(QString("device") + QString::number(Devices.count()));
     Devices.append(device);
 
     QThread* deviceThread = new QThread(this);
     device->moveToThread(deviceThread);
+    connect(deviceThread, &QThread::finished, device, &QObject::deleteLater);
 
     connect(deviceThread, SIGNAL(started()), device, SLOT(Run()));
-    connect(device, &Device::receivedMsg, [=](QString id, QString response){ emit DeviceResponded(id, response); });
+    connect(device, &Device::receivedMsg, this, [this](QString id, QString response){ emit DeviceResponded(id, response); });
     connect(device, &Device::infoReady, this, &DeviceManager::GotDeviceInfo);
 
     deviceThread->start();
@@ -188,106 +208,71 @@ void DeviceManager::AddDevice(QString address)
 
 void DeviceManager::SetDeviceState(QString deviceName, bool isOpen, QString address = "auto")
 {
-    // deviceName = "robot0", deviceName = "conveyor12"
-    QRegularExpression re("(\\D+)(\\d+)");
-    QRegularExpressionMatch match = re.match(deviceName);
-
-    QString device = match.captured(1);
-    int id = match.captured(2).toInt();
-
-    if (device == "robot")
-    {
-        if (id > Robots.count() - 1)
-        {
-            AddRobot(address);
+    if(m_simulation && m_simulation->customScene()) {
+        if(!m_simulation->setDeviceConnected(deviceName,isOpen)) {emit DeviceNotAvailable(deviceName,"Device is absent from Layout");return;}
+        if(deviceName=="robot0" && !isOpen && !m_sceneMoveCommand.isEmpty()){
+            m_sceneMoveCommand.clear();emit DeviceResponded(deviceName,"error: robot disconnected during motion");
         }
-
-        if (isOpen == true)
-        {
-            QMetaObject::invokeMethod(Robots[id], "OpenAtAddress", Qt::QueuedConnection,
-                                      Q_ARG(QString, address));
-        }
-        else
-        {
-            QMetaObject::invokeMethod(Robots[id], "Disconnect", Qt::QueuedConnection);
-        }
+        if(deviceName=="encoder0" && !isOpen)m_encoderInterval=0;
+        publishSceneDevice(deviceName,isOpen?"connect":"disconnect");
+        return;
     }
-
-    if (device == "slider")
-    {
-        if (id > Sliders.count() - 1)
-        {
-            AddSlider(address);
-        }
-
-        if (isOpen == true)
-        {
-            QMetaObject::invokeMethod(Sliders[id], "OpenAtAddress", Qt::QueuedConnection,
-                                      Q_ARG(QString, address));
-        }
-        else
-        {
-            QMetaObject::invokeMethod(Sliders[id], "Disconnect", Qt::QueuedConnection);
-        }
+    if(isOpen && (m_simulation || QCoreApplication::instance()->property("deltaTraining").toBool())) {
+        emit DeviceNotAvailable(deviceName,"Training uses simulated devices");return;
     }
-
-    if (device == "conveyor")
-    {
-        if (id > Conveyors.count() - 1)
-        {
-            AddConveyor(address);
-        }
-
-        if (isOpen == true)
-        {
-            QMetaObject::invokeMethod(Conveyors[id], "OpenAtAddress", Qt::QueuedConnection,
-                                      Q_ARG(QString, address));
-        }
-        else
-        {
-            QMetaObject::invokeMethod(Conveyors[id], "Disconnect", Qt::QueuedConnection);
-        }
+    static const QRegularExpression pattern(QStringLiteral("^(robot|slider|conveyor|device|encoder)([0-9]+)$"));
+    const auto match = pattern.match(deviceName);
+    bool valid = false;
+    const int id = match.captured(2).toInt(&valid);
+    if (!match.hasMatch() || !valid || id < 0 || id >= MaxDevicesPerType) {
+        emit DeviceNotAvailable(deviceName, QStringLiteral("Invalid device ID; supported range is 0–31"));
+        return;
     }
-
-    if (device == "device")
-    {
-        if (id > Devices.count() - 1)
-        {
-            AddDevice(address);
+    const QString kind = match.captured(1);
+    Device* target = nullptr;
+    if (kind == "robot") { while (Robots.size() <= id) AddRobot(); target = Robots.at(id); }
+    else if (kind == "slider") { while (Sliders.size() <= id) AddSlider(); target = Sliders.at(id); }
+    else if (kind == "conveyor") { while (Conveyors.size() <= id) AddConveyor(); target = Conveyors.at(id); }
+    else if (kind == "encoder") { while (Encoders.size() <= id) AddEncoder(); target = Encoders.at(id); }
+    else if (kind == "device") { while (Devices.size() <= id) AddDevice("auto"); target = Devices.at(id); }
+    if (!target) return;
+    if (isOpen) {
+        const int rate = VariableManager::instance().getVarScoped(ProjectName, deviceName + ".COM.Baudrate", 115200).toInt();
+        if (rate <= 0 || rate > 12000000) {
+            emit DeviceNotAvailable(deviceName, QStringLiteral("Invalid serial baudrate"));
+            return;
         }
-
-        if (isOpen == true)
-        {
-            QMetaObject::invokeMethod(Devices[id], "OpenAtAddress", Qt::QueuedConnection,
-                                      Q_ARG(QString, address));
-        }
-        else
-        {
-            QMetaObject::invokeMethod(Devices[id], "Disconnect", Qt::QueuedConnection);
-        }
-    }
-
-    if (device == "encoder")
-    {
-        if (id > Encoders.count() - 1)
-        {
-            AddEncoder(address);
-        }
-
-        if (isOpen == true)
-        {
-            QMetaObject::invokeMethod(Encoders[id], "OpenAtAddress", Qt::QueuedConnection,
-                                      Q_ARG(QString, address));
-        }
-        else
-        {
-            QMetaObject::invokeMethod(Encoders[id], "Disconnect", Qt::QueuedConnection);
-        }
+        const auto attempt = target->PrepareConnectionAttempt();
+        QMetaObject::invokeMethod(target, [target, address, rate, attempt] {
+            target->OpenAtAddressForAttempt(address, rate, attempt);
+        }, Qt::QueuedConnection);
+    } else {
+        const auto attempt = target->CancelConnectionAttempt();
+        QMetaObject::invokeMethod(target, [target, attempt] {
+            target->CloseCancelledConnection(attempt);
+        }, Qt::QueuedConnection);
     }
 }
 
+void DeviceManager::publishSceneDevice(const QString& id, const QString& command)
+{
+    static const QRegularExpression pattern("^(robot|conveyor|encoder)([0-9]+)$");
+    const auto match=pattern.match(id);if(!match.hasMatch())return;
+    const auto s=m_simulation->snapshot();
+    QJsonObject info{{"device",match.captured(1)},{"id",match.captured(2).toInt()},
+        {"state",s["connected"].toArray().contains(id)?"open":"close"},{"com_name","Simulation"},
+        {"gcode",command},{"x",s["x"]},{"y",s["y"]},{"z",s["z"]},{"w",s["w"]},{"home_z",-238}};
+    emit GotDeviceInfo(QString::fromUtf8(QJsonDocument(info).toJson(QJsonDocument::Compact)));
+}
 void DeviceManager::RequestDeviceInfo(int deviceType)
 {
+    if(m_simulation && m_simulation->customScene()){
+        if(deviceType==ROBOT)publishSceneDevice("robot"+QString::number(SelectedRobotID));
+        if(deviceType==CONVEYOR)publishSceneDevice("conveyor"+QString::number(SelectedConveyorID));
+        if(deviceType==ENCODER)publishSceneDevice("encoder"+QString::number(SelectedEncoderID));
+        return;
+    }
+    if (SelectedRobotID < 0 || SelectedRobotID >= MaxDevicesPerType || SelectedSliderID < 0 || SelectedSliderID >= MaxDevicesPerType || SelectedConveyorID < 0 || SelectedConveyorID >= MaxDevicesPerType || SelectedEncoderID < 0 || SelectedEncoderID >= MaxDevicesPerType || SelectedDeviceID < 0 || SelectedDeviceID >= MaxDevicesPerType) return;
     if (deviceType == ROBOT)
     {
         while (SelectedRobotID > Robots.count() - 1)
@@ -330,6 +315,14 @@ void DeviceManager::RequestDeviceInfo(int deviceType)
 
 void DeviceManager::SendGcode(int deviceType, QString gcode)
 {
+    if(m_simulation) {
+        const QStringList names{"robot","conveyor","encoder","slider","device"};
+        const QList<int> ids{SelectedRobotID,SelectedConveyorID,SelectedEncoderID,SelectedSliderID,SelectedDeviceID};
+        if(deviceType>=0&&deviceType<names.size())SendGcode(names[deviceType]+QString::number(ids[deviceType]),gcode);
+        return;
+    }
+    if(QCoreApplication::instance()->property("deltaTraining").toBool())return;
+    if (SelectedRobotID < 0 || SelectedSliderID < 0 || SelectedConveyorID < 0 || SelectedEncoderID < 0 || SelectedDeviceID < 0) return;
     if (deviceType == ROBOT)
     {
         if (Robots.count() > SelectedRobotID)
@@ -412,18 +405,56 @@ void DeviceManager::SendGcode(int deviceType, QString gcode)
 
 void DeviceManager::SendGcode(QString deviceName, QString gcode)
 {
-    QRegularExpression re("(\\D+)(\\d+)");
-    QRegularExpressionMatch match = re.match(deviceName);
-
-    QString device = deviceName;
-    int id = 0;
-
-    if (match.hasMatch())
-    {
-        device = match.captured(1);
-        id = match.captured(2).toInt();
-        if (id < 0)
-            id = 0;
+    if(m_simulation) {
+        auto reply=m_simulation->command(deviceName,gcode);
+        const auto state=m_simulation->snapshot();
+        VariableManager::instance().updateBatchScoped(ProjectName,{{"Sim.Grip",int(state["held"].toBool())},
+            {"robot0.X",state["x"].toDouble()},{"robot0.Y",state["y"].toDouble()},{"robot0.Z",state["z"].toDouble()},{"robot0.W",state["w"].toDouble()}},VariableManager::Persistence::Runtime);
+        emit Log(deviceName,gcode,1);
+        if(state.contains("layout") && !reply.startsWith("error")){
+            if(deviceName=="robot0"){
+                if(!m_sceneMoveCommand.isEmpty() && !state["moving"].toBool()){
+                    m_sceneMoveCommand.clear();emit DeviceResponded(deviceName,"error: motion interrupted");
+                }
+                publishSceneDevice(deviceName,gcode);
+                if(state["moving"].toBool() && gcode.trimmed().startsWith('G',Qt::CaseInsensitive)){
+                    m_sceneMoveCommand=gcode;return;
+                }
+            }
+            if(deviceName=="encoder0" && gcode.startsWith("M317 T",Qt::CaseInsensitive))
+                m_encoderInterval=qBound(0,gcode.mid(6).toInt(),60000);
+        }
+        if (deviceName == "encoder0" && !reply.startsWith("error") && (state["conveyorPacking"].toBool() || state.contains("layout")) && state["encoderOnline"].toBool())
+            emit GotEncoderPosition(0, float(state["encoder"].toDouble()));
+        const auto opcode=gcode.simplified().section(' ',0,0).toUpper();
+        auto coordinates=QString("%1,%2,%3").arg(state["x"].toDouble(),0,'g',12).arg(state["y"].toDouble(),0,'g',12).arg(state["z"].toDouble(),0,'g',12);
+        if(state.contains("w"))coordinates+=","+QString::number(state["w"].toDouble());
+        if(deviceName=="robot0" && (opcode=="POSITION" || opcode=="M114") && !reply.startsWith("error")) reply=coordinates;
+        QTimer::singleShot(state.contains("layout") || deviceName == "encoder0" ? 0 : 60,this,[this,deviceName,reply]{emit DeviceResponded(deviceName,reply);});
+        // Match the firmware's homing acknowledgement followed by an axis vector.
+        if(deviceName=="robot0" && opcode=="G28" && reply=="Ok")
+            QTimer::singleShot(90,this,[this,deviceName,coordinates]{emit DeviceResponded(deviceName,coordinates);});
+        return;
+    }
+    if(QCoreApplication::instance()->property("deltaTraining").toBool()) {
+        emit DeviceNotAvailable(deviceName,"Create a simulation cell to send training commands");return;
+    }
+    static const QRegularExpression pattern(QStringLiteral("^(robot|slider|device|conveyor|encoder)([0-9]+)$"));
+    const auto match = pattern.match(deviceName.trimmed().toLower());
+    bool valid = false;
+    const int id = match.captured(2).toInt(&valid);
+    const QString device = match.captured(1);
+    if (!match.hasMatch() || !valid || id < 0 || id >= MaxDevicesPerType) {
+        emit DeviceNotAvailable(deviceName, QStringLiteral("Invalid device command target")); return;
+    }
+    Device* target = nullptr;
+    if (device == "robot" && id < Robots.size()) target = Robots.at(id);
+    else if (device == "slider" && id < Sliders.size()) target = Sliders.at(id);
+    else if (device == "device" && id < Devices.size()) target = Devices.at(id);
+    else if (device == "conveyor" && id < Conveyors.size()) target = Conveyors.at(id);
+    else if (device == "encoder" && id < Encoders.size()) target = Encoders.at(id);
+    if (!target || !target->IsOpen()) {
+        emit DeviceNotAvailable(deviceName, QStringLiteral("Device is not registered or not connected")); return;
     }
 
     if (device.toLower() == "robot")
@@ -524,77 +555,4 @@ void DeviceManager::SendGcode(QString deviceName, QString gcode)
 
         }
     }
-}
-
-void DeviceManager::GetCommand(QString cmd)
-{
-    QStringList paras = cmd.split(" ");
-
-    if (paras.isEmpty()) {
-        return;
-    }
-
-    if (paras[0].contains("info"))
-    {
-//        get_info();
-        return;
-    }
-
-    QStringList deviceNames = {"robot", "device", "conveyor", "slider", "encoder"};
-    bool isSendDevice = false;
-    for (int j = 0; j < deviceNames.count(); j++)
-    {
-        if (paras.at(0).contains(deviceNames[j]))
-        {
-            isSendDevice = true;
-            break;
-        }
-    }
-
-    if (isSendDevice == true)
-    {
-        QString msg = cmd.mid(paras[0].length() + 1);
-
-        SendGcode(paras.at(0), msg);
-    }
-
-    if (paras[0].contains("move"))
-    {
-        if (paras[1].contains("C"))
-        {
-            if (paras.length() == 4)
-            {
-//                conveyor_station.move(paras[1], false, paras[2].toFloat(), paras[3].toFloat());
-            }
-            else
-            {
-//                conveyor_station.move(paras[1], true, 0.0, paras[2].toFloat());
-            }
-        }
-        else if (paras[1].contains("robot"))
-        {
-            QString pos = cmd.mid(5 + paras[1].length() + 1);
-            int id = paras[1].mid(5).toInt();
-            Robot* robot = Robots[id];
-            if (pos.contains("home"))
-            {
-                robot->GoHome();
-            }
-            else
-            {
-                QString dir = paras[2];
-                float step = paras[3].toFloat();
-                robot->MoveStep(dir, step);
-            }
-        }
-    }
-    else if (paras[0].contains("read"))
-    {
-        if (paras[1].contains("C"))
-        {
-            int id = paras[1].mid(1).toInt() - 1;
-//            qDebug() << conveyor_station.sub_encoders[id].read_position();
-        }
-    }
-
 }

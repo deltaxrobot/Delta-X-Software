@@ -1,0 +1,3 @@
+#!/bin/sh
+# Locate the CLI inside the application bundle, sharing the deployed Qt frameworks.
+exec "$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)/DeltaRobotSoftware.app/Contents/MacOS/delta-x-cli" "$@"

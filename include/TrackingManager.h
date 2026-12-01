@@ -2,6 +2,7 @@
 #define TRACKINGMANAGER_H
 
 #include <QObject>
+#include <functional>
 #include <QPointF>
 #include <QLineF>
 #include <QtMath>
@@ -29,7 +30,10 @@ class VirtualEncoder : public QObject {
     Q_OBJECT
 private:
     QTimer timer;
+    QElapsedTimer monotonicClock;
+    std::function<qint64()> clock;
     qint64 lastUpdateTime;
+    void integratePosition();
     float velocity;  // Unit: mm/s
     float currentPosition;  // Unit: mm
     bool isRun = false;
@@ -37,13 +41,15 @@ private:
     mutable QMutex stateMutex;
 
 public:
-    VirtualEncoder(float initialPosition = 0.0, float velocity = 0.0, QObject* parent = nullptr);
+    VirtualEncoder(float initialPosition = 0.0, float velocity = 0.0, QObject* parent = nullptr,
+                   std::function<qint64()> clock = {});
 
     void MoveToThread(QThread* thread);
     void setVelocity(float newVelocity);
     void setPosition(float newPos);
     float readPosition();
     int readInterval();
+    float readVelocity() const;
     bool IsActive();
 public slots:
     void stop();
@@ -83,6 +89,7 @@ public:
     QVector3D TestPointOffset = QVector3D(0, 0, 0);
     bool IsUpateTestPoint = false;
 
+    bool visionEncoderCalibrated = true; // Manager sets this before physical samples.
     QString EncoderName = "encoder0";
     QString EncoderType = "X Encoder";
     QString ProjectName = "project0";
@@ -125,6 +132,9 @@ signals:
     void DetectionFrameRejected(int id, quint64 frameId, quint64 requestId, QString reason);
     void SnapshotPublished(int id, QVector<ObjectInfo> objects);
     void VirtualEncoderPositionUpdated(int id, float position);
+    void VisionEncoderInvalidated(int trackingId);
+    void VisionEncoderSource(int trackingId, bool estimated);
+    void VisionEncoderSample(int trackingId, double position, qint64 sampledMs);
 
 public slots:
     void OnReceivceEncoderPosition(float value);
@@ -133,6 +143,8 @@ public slots:
     void ChangeObjectInfo(QString cmd);
     void GetVirtualEncoderPosition();
     void ReadEncoder();
+    void SampleEncoderForVision();
+    void EncoderReadFailed();
     void SetEncoderReverse(bool isReverse);
     void SetAssociationThresholds(float iouThreshold, float distanceThreshold);
     void SetTrackingBounds(float minX, float maxX, float minY, float maxY);
@@ -160,8 +172,9 @@ public slots:
 
     void updatePositions(double displacement);
     void ClearTrackedObjects();
-    void RemoveTrackedObjects(int id);
     void SetObjectPickedByUID(int uid);
+    bool OperatorSetPickedByUID(int uid, bool picked);
+    bool OperatorDeleteByUID(int uid);
     void AddObjectDirectly(const ObjectInfo& obj);
     QVector<ObjectInfo> getTrackedObjectsCopy() const;
     QVariantMap RealtimeSnapshot() const;
@@ -176,6 +189,7 @@ public slots:
     QVariantMap ClaimObject(const QString& owner, float minX, float maxX,
                             float minY, float maxY, int typeFilter = -1,
                             int leaseMs = 30000);
+    void CancelClaims(QString owner);
     bool ReleaseObject(int uid, const QString& owner);
     bool CompleteObject(int uid, const QString& owner);
     QString HealthStatus() const;
@@ -199,6 +213,7 @@ private:
 
     enum class EncoderReadPurpose { Capture, Detect, Update };
     struct PendingEncoderRead {
+        qint64 requestedAt = 0;
         EncoderReadPurpose purpose = EncoderReadPurpose::Update;
         quint64 frameId = 0;
         bool notifyClient = false;
@@ -288,9 +303,9 @@ public slots:
     void ClaimObject(int trackingID, QString resultName, QString owner,
                      float minX, float maxX, float minY, float maxY,
                      int typeFilter = -1, int leaseMs = 30000);
+    void CancelClaims(QString owner);
     void ReleaseObject(int trackingID, int uid, QString owner);
     void CompleteObject(int trackingID, int uid, QString owner);
-    void ReadEncoderWhenSensorActive(int id);
     void OnDoneUpdateTracking(int id);
     void OnDoneUpdateTracking();
     void SubmitDetections(VisionDetections detections);

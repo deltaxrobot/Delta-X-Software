@@ -41,11 +41,13 @@ Save any unsaved editor content first. See [CLI usage](cli.md).
 | `12-object-primitives.gcode` | addObject, clearObjects, deleteFirstObject, deleteObject | Isolated runner only; changes object lists |
 | `13-plugin.gcode` | Registered plugin primitive and result assignment | Isolated runner with `test.runtime` provider |
 | `14-legacy-area-query.gcode` | GetObjectInArea on X and Y | Isolated runner only |
+| `15-object-detector.gcode` | visionStart/Stop, visionWait/Read/Object, visionClaim/Release/Complete | Configured camera; no robot or I/O commands; synthetic source in runtime tests |
+| `16-detector-pick-dry.gcode` | visionConveyor, visionPick, visionRefresh; release without motion | Configured camera mapped to robot0; no robot or I/O commands |
 | `20-robot-readonly.gcode` | Position and model queries via send; replies stored in variables and printed | Connected robot0; no motion or output commands |
 | `90-expected-assert-failure.gcode` | Assertion failure and prevention of subsequent statements | Isolated runner only; intentionally faults |
 | `91-expected-wait-timeout.gcode` | Condition timeout and prevention of subsequent statements | Isolated runner only; intentionally faults |
 
-Coverage includes all 30 registered language keywords, all 20 built-in M98
+Coverage includes all 30 registered language keywords, all 31 built-in M98
 primitive names, 16 math functions and 25 callable cloud-point functions.
 Aliases with underscores or numbered tracking suffixes are compatibility
 spellings, not separate capabilities. Arbitrary firmware G/M commands and
@@ -98,3 +100,5 @@ a vector, so the example prints its `.X`, `.Y`, and `.Z` components separately.
 
 For commissioned conveyor picking, continue with
 [multi-robot conveyor sorting](multi-robot-conveyor-sorting.md).
+
+`17-automation-state-machine.gcode` is a software-only example of bounded retries, local wait outcomes and atomic worker handoff using `PcompareExchange`. See [complex automation](gscript-complex-automation.md).

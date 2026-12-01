@@ -18,8 +18,11 @@
 #include <QSet>
 #include <QPointer>
 #include <QElapsedTimer>
+#include <QReadWriteLock>
 
 #include "VisionTypes.h"
+#include "WebControlServer.h"
+#include "SocketControlApi.h"
 
 class SocketConnectionManager : public QObject
 {
@@ -42,18 +45,27 @@ public:
 
     ~SocketConnectionManager();
     bool IsServerOpen();
+    struct Endpoint { QString host; quint16 visionPort = 0; };
+    Endpoint endpoint() const { QReadLocker lock(&endpointLock); return endpointSnapshot; }
     static QString printLocalIpAddresses();
+    static QList<QPair<QString, QString>> webControlAddresses();
 
 public:
     SocketConnectionManager(const QString& address = "127.0.0.1", int port = 12345, QObject* parent = nullptr);
     bool Connect(QString address = "127.0.0.1", int port = 8844);
     void setIndexFileName(const QString &fileName);
+    WebControlServer* webControl() const { return m_webControl; }
+    SocketControlApi* socketApi() const { return m_socketApi; }
 
 private:
+    void attachHttpClient(QTcpSocket* socket, bool blockly);
+    void respondHttp(QTcpSocket* socket, int status, const QByteArray& body,
+                     const QByteArray& contentType = "text/plain; charset=utf-8");
     QString resolveIndexFile(const QString &fileName) const;
     bool extractAssignment(const QString &data, QString &varName, QString &value) const;
     void handleAssignment(const QString &varName, QString value);
     bool startBlocklyServer(quint16 startPort = 5050);
+    void reportWebControl(const QString& error = {});
 
 private slots:
     void newClientConnected();
@@ -64,6 +76,14 @@ private slots:
     void processWebPostData(const QString& data);
 
 public slots:
+    void configureSocketAccess(bool lan, QString mode, QString address = {});
+    void openWebControl();
+    void openWebControlPairing();
+    void configureWebControl(bool lan);
+    void setWebControlHost(QString host);
+    void resetWebAccess();
+    void setImageSendingMethod(int method);
+    void shutdown();
     void sendImageToImageClients(const QImage& image);
     void sendImageToImageClients(cv::Mat);
     void sendImageToExternalScript(cv::Mat input);
@@ -71,6 +91,8 @@ public slots:
     void updateLatestGscript(const QString& script);
 
 signals:
+    void socketAccessChanged(QString error);
+    void webControlReady(QUrl url, QString error);
     void variableChanged(const QString& varName, const QVariant& value);
     void objectUpdated(QString listName, QList<QStringList> list);
     void blobUpdated(QStringList blobs);
@@ -89,6 +111,11 @@ signals:
     void eventReceived(QString type, QString name, QString action);
 
 private:
+    WebControlServer* m_webControl = nullptr;
+    SocketControlApi* m_socketApi = nullptr;
+    QString m_webAdvertisedHost;
+    mutable QReadWriteLock endpointLock;
+    Endpoint endpointSnapshot;
     void sendImageAsJson(cv::Mat mat);
     bool processDetectionJson(QTcpSocket* socket, const QByteArray& json,
                               bool requireFrameMetadata = false);

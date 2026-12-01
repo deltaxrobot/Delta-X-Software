@@ -1,0 +1,89 @@
+{
+  "schema": 1,
+  "format": "delta-workflow",
+  "id": "inspection_station",
+  "name": "Inspection station",
+  "dryRun": true,
+  "executionLimit": 10000,
+  "operations": {},
+  "procedures": {
+    "accept": [
+      {
+        "id": "accept_log",
+        "type": "log",
+        "args": {
+          "message": "Accepted part"
+        }
+      }
+    ]
+  },
+  "workers": [
+    {
+      "id": "controller",
+      "name": "Inspection controller",
+      "robot": -1,
+      "stage": "production",
+      "steps": [
+        {
+          "id": "wait_ready",
+          "type": "wait",
+          "args": {
+            "expression": "#robot0.Input0 == 1",
+            "timeoutMs": 5000,
+            "pollMs": 20,
+            "result": "Station.Ready",
+            "previewReady": true
+          },
+          "steps": [
+            {
+              "id": "inspect",
+              "type": "detect",
+              "args": {
+                "camera": "camera1",
+                "result": "Inspection",
+                "timeoutMs": 1000,
+                "previewReady": true,
+                "previewPass": true,
+                "previewCount": 1
+              }
+            },
+            {
+              "id": "decision",
+              "type": "condition",
+              "args": {
+                "expression": "#Inspection.Pass == 1 AND #Inspection.Count > 0"
+              },
+              "steps": [
+                {
+                  "id": "accept_call",
+                  "type": "call",
+                  "args": {
+                    "procedure": "accept"
+                  }
+                }
+              ],
+              "otherwise": [
+                {
+                  "id": "reject_log",
+                  "type": "log",
+                  "args": {
+                    "message": "No acceptable part in this image"
+                  }
+                }
+              ]
+            }
+          ],
+          "otherwise": [
+            {
+              "id": "timeout_log",
+              "type": "log",
+              "args": {
+                "message": "Station timeout; check the input"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

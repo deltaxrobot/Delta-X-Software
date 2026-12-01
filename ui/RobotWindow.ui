@@ -374,73 +374,21 @@ QLabel
         </spacer>
        </item>
        <item>
-        <widget class="QPushButton" name="pbRunServer">
-         <property name="sizePolicy">
-          <sizepolicy hsizetype="Minimum" vsizetype="Preferred">
-           <horstretch>0</horstretch>
-           <verstretch>0</verstretch>
-          </sizepolicy>
-         </property>
-         <property name="minimumSize">
-          <size>
-           <width>50</width>
-           <height>0</height>
-          </size>
-         </property>
-         <property name="text">
-          <string>Server</string>
-         </property>
-         <property name="default">
-          <bool>false</bool>
-         </property>
-         <property name="flat">
-          <bool>false</bool>
-         </property>
-        </widget>
-       </item>
-       <item>
-        <widget class="QLabel" name="label_161">
+        <widget class="QToolButton" name="label_161">
          <property name="font">
           <font>
            <bold>false</bold>
           </font>
          </property>
          <property name="text">
-          <string>IP</string>
-         </property>
-         <property name="alignment">
-          <set>Qt::AlignmentFlag::AlignCenter</set>
+          <string>Socket</string>
          </property>
         </widget>
        </item>
        <item>
-        <widget class="QLineEdit" name="leIP">
-         <property name="sizePolicy">
-          <sizepolicy hsizetype="Maximum" vsizetype="Preferred">
-           <horstretch>0</horstretch>
-           <verstretch>0</verstretch>
-          </sizepolicy>
-         </property>
-         <property name="minimumSize">
-          <size>
-           <width>150</width>
-           <height>0</height>
-          </size>
-         </property>
+        <widget class="QLabel" name="lbVisionEndpoint">
          <property name="text">
           <string>127.0.0.1:8844</string>
-         </property>
-         <property name="frame">
-          <bool>false</bool>
-         </property>
-         <property name="dragEnabled">
-          <bool>false</bool>
-         </property>
-         <property name="readOnly">
-          <bool>true</bool>
-         </property>
-         <property name="clearButtonEnabled">
-          <bool>false</bool>
          </property>
         </widget>
        </item>
@@ -470,16 +418,16 @@ QLabel
         </widget>
        </item>
        <item>
-        <widget class="QToolButton" name="tbServerConfig">
+        <widget class="QToolButton" name="tbCopyVisionEndpoint">
          <property name="toolTip">
-          <string>Config</string>
+          <string>Copy socket address</string>
          </property>
          <property name="text">
           <string/>
          </property>
          <property name="icon">
           <iconset resource="../resource.qrc">
-           <normaloff>:/icon/icons8_edit_52px.png</normaloff>:/icon/icons8_edit_52px.png</iconset>
+           <normaloff>:/icon/Copy.png</normaloff>:/icon/Copy.png</iconset>
          </property>
          <property name="autoRaise">
           <bool>true</bool>
@@ -10594,6 +10542,8 @@ QGroupBox
                                 <string>Custom</string>
                                </property>
                               </item>
+                              <item><property name="text"><string>Delta X S V6</string></property></item>
+                              <item><property name="text"><string>Delta X S V4</string></property></item>
                              </widget>
                             </item>
                            </layout>
@@ -12456,35 +12406,65 @@ QRadioButton:disabled {
                           </widget>
                          </item>
                          <item>
-                          <widget class="QRadioButton" name="rb01">
+                          <widget class="QPushButton" name="rb01">
+                           <property name="checkable">
+                            <bool>true</bool>
+                           </property>
+                           <attribute name="buttonGroup">
+                            <string notr="true">jogStepGroup</string>
+                           </attribute>
                            <property name="text">
                             <string>0.1</string>
                            </property>
                           </widget>
                          </item>
                          <item>
-                          <widget class="QRadioButton" name="rb05">
+                          <widget class="QPushButton" name="rb05">
+                           <property name="checkable">
+                            <bool>true</bool>
+                           </property>
+                           <attribute name="buttonGroup">
+                            <string notr="true">jogStepGroup</string>
+                           </attribute>
                            <property name="text">
                             <string>0.5</string>
                            </property>
                           </widget>
                          </item>
                          <item>
-                          <widget class="QRadioButton" name="rb10">
+                          <widget class="QPushButton" name="rb10">
+                           <property name="checkable">
+                            <bool>true</bool>
+                           </property>
+                           <attribute name="buttonGroup">
+                            <string notr="true">jogStepGroup</string>
+                           </attribute>
                            <property name="text">
                             <string>1</string>
                            </property>
                           </widget>
                          </item>
                          <item>
-                          <widget class="QRadioButton" name="rb50">
+                          <widget class="QPushButton" name="rb50">
+                           <property name="checkable">
+                            <bool>true</bool>
+                           </property>
+                           <attribute name="buttonGroup">
+                            <string notr="true">jogStepGroup</string>
+                           </attribute>
                            <property name="text">
                             <string>5</string>
                            </property>
                           </widget>
                          </item>
                          <item>
-                          <widget class="QRadioButton" name="rb100">
+                          <widget class="QPushButton" name="rb100">
+                           <property name="checkable">
+                            <bool>true</bool>
+                           </property>
+                           <attribute name="buttonGroup">
+                            <string notr="true">jogStepGroup</string>
+                           </attribute>
                            <property name="text">
                             <string>10</string>
                            </property>
@@ -12494,14 +12474,26 @@ QRadioButton:disabled {
                           </widget>
                          </item>
                          <item>
-                          <widget class="QRadioButton" name="rb500">
+                          <widget class="QPushButton" name="rb500">
+                           <property name="checkable">
+                            <bool>true</bool>
+                           </property>
+                           <attribute name="buttonGroup">
+                            <string notr="true">jogStepGroup</string>
+                           </attribute>
                            <property name="text">
                             <string>50</string>
                            </property>
                           </widget>
                          </item>
                          <item>
-                          <widget class="QRadioButton" name="rb1000">
+                          <widget class="QPushButton" name="rb1000">
+                           <property name="checkable">
+                            <bool>true</bool>
+                           </property>
+                           <attribute name="buttonGroup">
+                            <string notr="true">jogStepGroup</string>
+                           </attribute>
                            <property name="text">
                             <string>100</string>
                            </property>
@@ -19656,4 +19648,7 @@ padding: 6px;</string>
    <bool>false</bool>
   </property>
  </designerdata>
+ <buttongroups>
+  <buttongroup name="jogStepGroup"/>
+ </buttongroups>
 </ui>

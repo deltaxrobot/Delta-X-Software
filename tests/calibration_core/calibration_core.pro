@@ -1,3 +1,4 @@
+include($$PWD/../../config/warnings.pri)
 QT += core gui widgets testlib
 CONFIG += console testcase c++17
 CONFIG -= app_bundle
@@ -15,6 +16,7 @@ SOURCES += \
     $$PWD/../variable_manager/UnityTool_stub.cpp \
     $$PWD/../../src/CalibrationMath.cpp \
     $$PWD/../../src/CameraCalibration.cpp \
+    $$PWD/../../src/CameraCalibrationStore.cpp \
     $$PWD/../../src/CloudPointMapper.cpp \
     $$PWD/../../src/PointCalculator.cpp \
     $$PWD/../../src/VariableManager.cpp

@@ -17,6 +17,14 @@ struct GScriptRobotTemplateOptions
     QString vacuumVariable = QStringLiteral("Vacuum.R0.OK");
 };
 
+struct GScriptDetectorPickOptions : GScriptRobotTemplateOptions
+{
+    QString cameraId;
+    QString algorithm = "Blob";
+    bool conveyor = false;
+    double directionX = 0, directionY = 1;
+};
+
 class GScriptEditorSupport final
 {
 public:
@@ -26,6 +34,7 @@ public:
     static QString normalizeWatchName(const QString& name);
     static QString visionTemplate(int trackingId, int loopDelayMs = 10);
     static QString robotTemplate(const GScriptRobotTemplateOptions& options);
+    static QString detectorPickTemplate(const GScriptDetectorPickOptions& options);
 
 private:
     GScriptEditorSupport() = delete;

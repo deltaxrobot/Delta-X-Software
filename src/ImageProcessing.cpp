@@ -20,7 +20,9 @@ ImageProcessing::ImageProcessing()
 
 }
 
-ImageProcessing::~ImageProcessing()
+ImageProcessing::~ImageProcessing() { shutdown(); }
+
+void ImageProcessing::shutdown()
 {
     // Destroy every QObject in its owning worker thread before stopping that
     // event loop. Deleting it later from ImageProcessing's thread violates Qt
@@ -42,7 +44,9 @@ ImageProcessing::~ImageProcessing()
         if (!thread)
             continue;
         thread->quit();
-        thread->wait(1000);
+        // Preflight runs on this worker and vetoes GUI destruction on timeout.
+        // Never delete a QThread that may still be executing.
+        thread->wait();
     }
     qDeleteAll(taskThreads);
     taskThreads.clear();

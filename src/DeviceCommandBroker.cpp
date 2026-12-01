@@ -1,7 +1,8 @@
 #include "DeviceCommandBroker.h"
 
-#include <QDateTime>
 #include <QRegularExpression>
+#include <QJsonArray>
+#include <cmath>
 
 namespace {
 
@@ -39,12 +40,16 @@ DeviceCommandBroker::DeviceCommandBroker(QObject* parent)
     : QObject(parent)
 {
     qRegisterMetaType<DeviceCommandBroker::Origin>("DeviceCommandBroker::Origin");
+    m_clock.start();
     m_timeoutTimer.setInterval(50);
     m_timeoutTimer.setTimerType(Qt::CoarseTimer);
     connect(&m_timeoutTimer, &QTimer::timeout,
             this, &DeviceCommandBroker::expireCommands);
     m_timeoutTimer.start();
 }
+
+void DeviceCommandBroker::setOperationGuard(std::function<QString(Origin)> guard)
+{ m_operationGuard = std::move(guard); }
 
 QString DeviceCommandBroker::cellState() const
 {
@@ -75,7 +80,125 @@ bool DeviceCommandBroker::hasActiveCommand(const QString& deviceId) const
 
 QString DeviceCommandBroker::normalizeDevice(const QString& deviceId) const
 {
-    return deviceId.trimmed().toLower();
+    const QString text = deviceId.trimmed().toLower();
+    static const QRegularExpression native(QStringLiteral("^(robot|slider|device|conveyor|encoder)([0-9]+)$"));
+    const auto match = native.match(text);
+    bool ok = false; const int index = match.captured(2).toInt(&ok);
+    if (match.hasMatch() && ok && index >= 0 && index < 32)
+        return match.captured(1) + QString::number(index);
+    return text;
+}
+
+bool DeviceCommandBroker::setRobotMotionLimits(const QString& deviceId, const QJsonObject& profile, QString* error)
+{
+    const QString device = normalizeDevice(deviceId);
+    auto fail = [&](const QString& reason) { if (error) *error = reason; return false; };
+    static const QRegularExpression robot(QStringLiteral("^robot(?:[0-9]|[12][0-9]|3[01])$"));
+    if (!robot.match(device).hasMatch()) return fail(QStringLiteral("Select a robot from 0 to 31"));
+    if (m_cellState != QStringLiteral("Ready") || pendingCommandCount(device) || m_manualControllers.contains(device))
+        return fail(QStringLiteral("Stop work and close mouse control before changing limits"));
+    if (!profile.isEmpty() && (!profile["enabled"].isBool() || !profile["axes"].isDouble()))
+        return fail(QStringLiteral("Invalid motion limit profile"));
+    const double count = profile.value("axes").toDouble(3);
+    if (count < 3 || count > 6 || count != std::floor(count)) return fail(QStringLiteral("Robot must have 3 to 6 axes"));
+    if (profile.value("enabled").toBool()) {
+        const auto min = profile["min"].toArray(), max = profile["max"].toArray();
+        if (min.size() != int(count) || max.size() != int(count)) return fail(QStringLiteral("Set bounds for every robot axis"));
+        for (int i = 0; i < int(count); ++i)
+            if (!min[i].isDouble() || !max[i].isDouble() || !std::isfinite(min[i].toDouble()) ||
+                !std::isfinite(max[i].toDouble()) || min[i].toDouble() >= max[i].toDouble() ||
+                std::abs(min[i].toDouble()) > 1000000 || std::abs(max[i].toDouble()) > 1000000)
+                return fail(QStringLiteral("Each minimum must be smaller than its maximum, within +/-1000000"));
+    }
+    m_motionLimitErrors.remove(device);
+    m_robotMotionLimits.insert(device, profile);
+    invalidateCoordinateMode(device);
+    return true;
+}
+
+void DeviceCommandBroker::blockRobotMotionLimits(const QString& deviceId, const QString& reason)
+{
+    m_motionLimitErrors.insert(normalizeDevice(deviceId), reason);
+    invalidateCoordinateMode(deviceId);
+}
+QString DeviceCommandBroker::robotMotionLimitsError(const QString& deviceId) const
+{ return m_motionLimitErrors.value(normalizeDevice(deviceId)); }
+
+QJsonObject DeviceCommandBroker::robotMotionLimits(const QString& deviceId) const
+{ return m_robotMotionLimits.value(normalizeDevice(deviceId)); }
+void DeviceCommandBroker::invalidateCoordinateMode(const QString& deviceId)
+{ m_absoluteMode.remove(normalizeDevice(deviceId)); }
+bool DeviceCommandBroker::absoluteModeConfirmed(const QString& deviceId) const
+{ return m_absoluteMode.contains(normalizeDevice(deviceId)); }
+
+bool DeviceCommandBroker::checkMotionLimits(const QString& device, const QString& command, QString& reason) const
+{
+    if (m_motionLimitErrors.contains(device)) {
+        if (isStopCommand(device, command) || (safeStopCommands(device).contains(command.trimmed()) || safeStopCommands(device).contains(command.simplified().toUpper()))) return true;
+        reason = QStringLiteral("Invalid saved motion limits: %1; configure Robot > Limits before using this robot").arg(m_motionLimitErrors.value(device));
+        return false;
+    }
+    const auto profile = m_robotMotionLimits.value(device);
+    if (!profile.value("enabled").toBool()) return true;
+    auto fail = [&](const QString& detail) { reason = QStringLiteral("Motion limits: ") + detail; return false; };
+    if (command.contains('\n') || command.contains('\r')) return fail(QStringLiteral("send one command per request"));
+    const auto text = command.simplified().toUpper();
+    const auto words = text.split(' ');
+    const auto opcode = words.first();
+    if (text == "JOGGING (0, 0, 0)" || text == "JOGGING (0,0,0)") return true;
+    if (opcode.startsWith("G") && opcode != "G0" && opcode != "G00" && opcode != "G1" &&
+        opcode != "G01" && opcode != "G90" && opcode != "G28" && opcode != "G4" && opcode != "G04")
+        return fail(QStringLiteral("relative, arc and coordinate-transform commands are unsupported; use absolute G01"));
+    if (opcode == "G90" || opcode == "G28") {
+        if (words.size() != 1) return fail(QStringLiteral("send G90 or G28 without extra words"));
+        return true;
+    }
+    const bool move = opcode == "G0" || opcode == "G00" || opcode == "G1" || opcode == "G01";
+    if (!move) {
+        static const QRegularExpression mcode(QStringLiteral("^M[0-9]+$"));
+        const QStringList queries{"POSITION", "POSITIONOFFSET", "ROBOTMODEL", "FIRMWAREVERSION", "ISDELTA"};
+        if (!mcode.match(opcode).hasMatch() && !queries.contains(text))
+            return fail(QStringLiteral("unsupported command while limits are enabled"));
+        for (int i = 1; i < words.size(); ++i)
+            if (words[i].startsWith("G")) return fail(QStringLiteral("send one opcode per request"));
+        if (opcode.startsWith("JOGGING") || opcode == "SYNC")
+            return fail(QStringLiteral("velocity jogging and driver SYNC are unsupported while endpoint limits are enabled"));
+        // Prevent axis words in an unknown command from bypassing endpoint checks.
+        static const QRegularExpression axis(QStringLiteral("(?:^|\\s)[XYZWUV]"));
+        if (axis.match(text).hasMatch()) return fail(QStringLiteral("axis words require an absolute G01 command"));
+        return true;
+    }
+    static const QRegularExpression numeric(QStringLiteral("^([XYZWUVFAJSE])([+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+))$"));
+    const QString names = "XYZWUV";
+    QSet<QChar> seen;
+    bool hasAxis = false;
+    for (int i = 1; i < words.size(); ++i) {
+        const auto match = numeric.match(words[i]);
+        if (!match.hasMatch()) return fail(QStringLiteral("invalid or transformed move word: ") + words[i]);
+        const QChar axis = match.captured(1).at(0);
+        if (seen.contains(axis)) return fail(QStringLiteral("duplicate move word: ") + axis);
+        seen.insert(axis);
+        bool ok = false; const double value = match.captured(2).toDouble(&ok);
+        if (!ok || !std::isfinite(value)) return fail(QStringLiteral("non-finite move value"));
+        const int index = names.indexOf(axis);
+        if (index < 0) continue;
+        hasAxis = true;
+        if (index >= profile["axes"].toInt()) return fail(QStringLiteral("axis is not configured: ") + axis);
+        const double min = profile["min"].toArray()[index].toDouble(), max = profile["max"].toArray()[index].toDouble();
+        if (value < min || value > max)
+            return fail(QStringLiteral("%1=%2 is outside [%3, %4]").arg(axis).arg(value).arg(min).arg(max));
+    }
+    if (words.size() == 1) return fail(QStringLiteral("empty move command"));
+    if (hasAxis && !absoluteModeConfirmed(device))
+        return fail(QStringLiteral("send G90 and wait for Ok before moving; reconnect or homing resets this confirmation"));
+    return true;
+}
+
+void DeviceCommandBroker::noteDispatch(const QString& device, const QString& command)
+{
+    const auto opcode = command.simplified().section(' ', 0, 0).toUpper();
+    if (opcode == "G90" || opcode == "G91" || opcode == "G92" || opcode == "G28" || opcode == "M85" || opcode == "M112" || opcode == "M999")
+        invalidateCoordinateMode(device);
 }
 
 bool DeviceCommandBroker::isStopCommand(const QString& deviceId,
@@ -100,13 +223,43 @@ bool DeviceCommandBroker::isStopCommand(const QString& deviceId,
 bool DeviceCommandBroker::canSubmit(const PendingCommand& command,
                                     QString& reason) const
 {
+    if (command.latestDispatchMs && m_clock.msecsSinceReference() + m_clock.elapsed() > command.latestDispatchMs) {
+        reason = QStringLiteral("Moving target plan expired before dispatch");
+        return false;
+    }
     if (command.deviceId.isEmpty() || command.command.trimmed().isEmpty()) {
         reason = QStringLiteral("Device and command are required");
         return false;
     }
 
-    if (command.origin == Origin::Safety)
-        return true;
+    if (!checkMotionLimits(command.deviceId, command.command, reason))
+        return false;
+
+    if (command.origin == Origin::Safety) {
+        if (isStopCommand(command.deviceId, command.command) ||
+            (safeStopCommands(command.deviceId).contains(command.command.trimmed()) || safeStopCommands(command.deviceId).contains(command.command.simplified().toUpper())))
+            return true;
+        reason = QStringLiteral("Safety origin accepts only recognized stop commands");
+        return false;
+    }
+
+    if (m_operationGuard) { reason = m_operationGuard(command.origin); if (!reason.isEmpty()) return false; }
+
+    if (command.owner.isEmpty() || command.command.size() > MaxCommandLength) {
+        reason = QStringLiteral("Command owner is required and payload must be at most 64 KiB");
+        return false;
+    }
+    if (pendingCommandCount(command.deviceId) >= MaxPendingPerDevice ||
+        pendingCommandCount() >= MaxPendingTotal) {
+        reason = QStringLiteral("Command queue is full; wait for completion before submitting more work");
+        return false;
+    }
+    if (m_cellState.compare(QStringLiteral("Paused"), Qt::CaseInsensitive) == 0 ||
+        (m_cellState.compare(QStringLiteral("Recovering"), Qt::CaseInsensitive) == 0 && command.origin != Origin::Manual) ||
+        m_cellState.compare(QStringLiteral("Offline"), Qt::CaseInsensitive) == 0) {
+        reason = QStringLiteral("Cell is stopped or recovering; only safety commands are accepted");
+        return false;
+    }
 
     if (m_motionFaults.contains(command.deviceId) || !m_motionCommands.value(command.deviceId).isEmpty()) {
         reason = QStringLiteral("Device has pending streamed motion or an unresolved stream fault");
@@ -169,8 +322,12 @@ quint64 DeviceCommandBroker::SubmitMotion(const QString& owner, const QString& d
     pending.owner = owner;
     pending.deviceId = device;
     pending.command = command;
-    pending.deadlineMs = QDateTime::currentMSecsSinceEpoch() + qBound(10, timeoutMs, 120000);
+    pending.deadlineMs = m_clock.elapsed() + qBound(10, timeoutMs, 120000);
     static const QRegularExpression move(QStringLiteral("^G01(?: [XYZFAJSE]-?[0-9]+(?:\\.[0-9]+)?)+$"));
+    if (m_operationGuard) {
+        const auto issue = m_operationGuard(Origin::Manual);
+        if (!issue.isEmpty()) { rejectCommand(pending, issue); return 0; }
+    }
     const bool resetProfile = command == QStringLiteral("M205 S0") && m_motionCommands.value(device).isEmpty();
     if (!device.startsWith(QStringLiteral("robot")) || owner.isEmpty() ||
         m_manualControllers.value(device) != owner || m_cellState != QStringLiteral("Ready") ||
@@ -178,6 +335,11 @@ quint64 DeviceCommandBroker::SubmitMotion(const QString& owner, const QString& d
         m_motionCommands.value(device).size() >= 2 || command.size() > 79 ||
         (!move.match(command).hasMatch() && !resetProfile)) {
         rejectCommand(pending, QStringLiteral("Motion stream is unavailable, full, or the G01 command is invalid"));
+        return 0;
+    }
+    QString reason;
+    if (!checkMotionLimits(device, command, reason)) {
+        rejectCommand(pending, reason);
         return 0;
     }
     m_knownDevices.insert(device);
@@ -203,7 +365,7 @@ void DeviceCommandBroker::faultMotion(const QString& device, const QString& reas
 
 quint64 DeviceCommandBroker::Submit(const QString& owner, const QString& deviceId,
                                     const QString& command, Origin origin,
-                                    bool waitForResponse, int timeoutMs)
+                                    bool waitForResponse, int timeoutMs, qint64 latestDispatchMs)
 {
     PendingCommand pending;
     pending.requestId = m_nextRequestId++;
@@ -212,7 +374,8 @@ quint64 DeviceCommandBroker::Submit(const QString& owner, const QString& deviceI
     pending.command = command.trimmed();
     pending.origin = origin;
     pending.waitForResponse = waitForResponse;
-    pending.deadlineMs = QDateTime::currentMSecsSinceEpoch() + qBound(10, timeoutMs, 86400000);
+    pending.latestDispatchMs = latestDispatchMs;
+    pending.deadlineMs = m_clock.elapsed() + qBound(10, timeoutMs, 86400000);
 
     // A stop emitted by the current automation owner is a preemptive safety
     // operation, not another command to place behind the motion being stopped.
@@ -246,6 +409,7 @@ quint64 DeviceCommandBroker::Submit(const QString& owner, const QString& deviceI
 void DeviceCommandBroker::submitSafetyCommand(PendingCommand command)
 {
     const QString device = command.deviceId;
+    invalidateCoordinateMode(device);
     faultMotion(device, QStringLiteral("preempted by safety stop"));
     if (m_activeCommands.contains(device)) {
         const PendingCommand interrupted = m_activeCommands.take(device);
@@ -258,6 +422,7 @@ void DeviceCommandBroker::submitSafetyCommand(PendingCommand command)
     while (!queue.isEmpty())
         rejectCommand(queue.dequeue(), QStringLiteral("Cancelled by safety stop"));
 
+    noteDispatch(device, command.command);
     emit DispatchCommand(device, command.command);
     emit CommandDispatched(command.requestId, command.owner, device,
                            command.command, command.origin);
@@ -284,6 +449,7 @@ void DeviceCommandBroker::dispatchNext(const QString& deviceId)
         // afterwards would misclassify that valid response as unsolicited.
         if (command.waitForResponse)
             m_activeCommands.insert(device, command);
+        noteDispatch(device, command.command);
         emit DispatchCommand(device, command.command);
         emit CommandDispatched(command.requestId, command.owner, device,
                                command.command, command.origin);
@@ -331,6 +497,9 @@ void DeviceCommandBroker::HandleDeviceResponse(const QString& deviceId,
 
     const PendingCommand completed = active.value();
     m_activeCommands.erase(active);
+    if (completed.command.simplified().toUpper() == QStringLiteral("G90") &&
+        response.trimmed().compare(QStringLiteral("Ok"), Qt::CaseInsensitive) == 0)
+        m_absoluteMode.insert(device);
     emit ResponseForOwner(completed.owner, device, response, completed.requestId);
     dispatchNext(device);
 }
@@ -339,6 +508,7 @@ void DeviceCommandBroker::HandleDeviceUnavailable(const QString& deviceId,
                                                    const QString& reason)
 {
     const QString device = normalizeDevice(deviceId);
+    invalidateCoordinateMode(device);
     const QString rejection = reason.trimmed().isEmpty()
         ? QStringLiteral("Device is not connected") : reason.trimmed();
     faultMotion(device, rejection);
@@ -377,6 +547,7 @@ void DeviceCommandBroker::CancelOwner(const QString& owner, const QString& reaso
     for (auto it = m_activeCommands.begin(); it != m_activeCommands.end();) {
         if (it->owner == normalizedOwner) {
             affectedDevices.append(it.key());
+            invalidateCoordinateMode(it.key());
             it = m_activeCommands.erase(it);
         } else {
             ++it;
@@ -420,18 +591,34 @@ void DeviceCommandBroker::RegisterDevice(const QString& deviceId)
 QStringList DeviceCommandBroker::safeStopCommands(const QString& deviceId) const
 {
     if (deviceId.startsWith(QStringLiteral("robot")))
-        return {QStringLiteral("M05"), QStringLiteral("M84")};
+        return QStringList{QStringLiteral("M205 S0")}+m_auxiliaryStops.value(deviceId);
     if (deviceId.startsWith(QStringLiteral("conveyor")))
         return {QStringLiteral("M311 0"), QStringLiteral("M313 0"),
                 QStringLiteral("M401 C1:0"), QStringLiteral("M401 C2:0"),
                 QStringLiteral("M401 C3:0")};
     if (deviceId.startsWith(QStringLiteral("slider")))
         return {QStringLiteral("M323")};
-    return {};
+    return m_auxiliaryStops.value(deviceId);
+}
+void DeviceCommandBroker::setAuxiliaryStopCommands(const QString& deviceId,const QStringList& commands)
+{
+    const auto device=normalizeDevice(deviceId);
+    QStringList validated;
+    for(const auto& command:commands) {
+        if(device.startsWith("robot")) {
+            if(!QRegularExpression("^M0?(?:5|6)(?:\\s+D[0-9]+)?$").match(command.trimmed().toUpper()).hasMatch())return;
+        } else if(device.startsWith("device")) {
+            if(command.trimmed().isEmpty()||command.size()>4096||command.contains('\n')||command.contains('\r')||command.contains(QChar(0)))return;
+        } else return;
+        validated.append(command.trimmed());
+    }
+    validated.removeDuplicates();
+    m_auxiliaryStops[device]=validated;
 }
 
 void DeviceCommandBroker::RequestControlledStop(const QString& reason)
 {
+    m_absoluteMode.clear();
     const QString stopReason = reason.trimmed().isEmpty()
         ? QStringLiteral("Controlled cell stop") : reason.trimmed();
 
@@ -470,7 +657,7 @@ void DeviceCommandBroker::rejectCommand(const PendingCommand& command,
 
 void DeviceCommandBroker::expireCommands()
 {
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 now = m_clock.elapsed();
     const auto motionDevices = m_motionCommands.keys();
     for (const auto& device : motionDevices) {
         const auto pending = m_motionCommands.value(device);
@@ -487,6 +674,7 @@ void DeviceCommandBroker::expireCommands()
         if (it->deadlineMs <= now) {
             const PendingCommand command = it.value();
             expiredDevices.append(it.key());
+            invalidateCoordinateMode(it.key());
             it = m_activeCommands.erase(it);
             emit CommandTimedOut(command.requestId, command.owner, command.deviceId,
                                  command.command);

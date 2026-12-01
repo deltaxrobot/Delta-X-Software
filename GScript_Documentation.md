@@ -17,8 +17,10 @@ SELECT robot0
 #Speed = 500
 G28
 G01 X100 Y200 Z-80 F[#Speed]
-M98 Pdelay(200)
+delay(200)
 ```
+
+Built-in commands accept direct calls such as `delay(200)`, `atomicAdd(#Count, 1)`, and `visionRead(camera0, #Vision)`. Existing `M98 P…` calls remain supported. Direct calls use a script-defined `FUNCTION` first when names match.
 
 Variables begin with `#` and are project-scoped. Use `LOCAL` inside a function for temporary values.
 

@@ -527,6 +527,11 @@ pickObject(100, 200, -150)
 #pick_z = -140
 pickObject(#pick_x, #pick_y, #pick_z)</div>
 
+        <p>Built-in commands also accept direct calls. Existing M98 calls remain supported and may be mixed with direct calls.</p>
+        <div class="code-block">delay(200)
+atomicAdd(#Cell.Count, 1)
+visionRead(camera0, #Vision)</div>
+
         <h3>5.3. Functions with Return Values</h3>
         <div class="code-block">; Function that calculates distance between two points
 FUNCTION calculateDistance(x1, y1, x2, y2)

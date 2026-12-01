@@ -203,3 +203,9 @@ M98 PcompleteObject(0,#R0Target.UID,#R0Owner)
 ```
 
 The timeout must exceed the measured worst-case vacuum build time but remain shorter than the time for a part to leave the pick zone. On timeout, G-Script faults and preserves ownership evidence; the cell recovery procedure decides whether to release the claim, reject the part, or move the robot to a safe pose. Never use a simulated sensor for final machine acceptance.
+
+## Two moving belts, fixed-pitch boxes and one camera
+
+Use Multiple robots → shared conveyor with **Moving fixed-pitch boxes**. The source camera queue and destination pocket ledger have separate encoder bindings and rigid frames for each robot. Output fixtures require no detection camera when every indexed pocket is populated with a fixed, empty box. Teach output encoder scale/direction, output-to-robot frames, box pitch and the physical reference. Register phase explicitly with the output belt stationary before each run; current encoder counts become the run reference.
+
+The planner reserves unique pockets across workers, refreshes moving destination poses, quarantines uncertain/expired claims and refuses placement after phase loss or a pocket leaving its taught robot zone. It does not detect missing boxes or empty a recirculating box. Directed asymmetric Blob angles and per-worker conveyor-angle-to-W calibration support head/handle alignment. See [the Vietnamese spoon-line installation, calibration and operation guide](spoon-two-belts-operator-guide.md).

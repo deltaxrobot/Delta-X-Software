@@ -123,10 +123,12 @@ public:
     
     // Settings management
     void loadSettings();
-    void saveSettings();
+    bool saveSettings();
+    QString storagePath() const { return m_settingsPath; }
+    QString storageError() const { return m_loadError; }
     void resetToDefaults();
-    void backupSettings(const QString& backupPath = "");
-    void restoreSettings(const QString& backupPath);
+    bool backupSettings(const QString& backupPath = "");
+    bool restoreSettings(const QString& backupPath);
     
     // Utility functions
     QStringList getSettingsCategories() const;
@@ -156,6 +158,8 @@ private:
     // Settings storage
     QSettings* m_settings;
     QString m_settingsPath;
+    QByteArray m_diskDigest;
+    QString m_loadError;
     
     // Settings cache
     GeneralSettings m_generalSettings;

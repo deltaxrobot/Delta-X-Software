@@ -1,3 +1,4 @@
+include($$PWD/../../config/warnings.pri)
 QT += core gui widgets testlib
 CONFIG += console testcase c++17
 CONFIG -= app_bundle

@@ -28,10 +28,12 @@ MouseJogController::~MouseJogController() { shutdown(); }
 bool MouseJogController::start()
 {
     if (m_leased || m_stream || !m_broker->acquireManualControl(m_owner, m_device)) {
+        setState(State::Unavailable);
         emit statusChanged(tr("Robot is busy, the stream needs recovery, or the cell is not Ready."));
         return false;
     }
     m_leased = true;
+    setState(State::Preparing);
     emit statusChanged(tr("Reading controller position..."));
     m_timer.start();
     send(Request::StopJog, QStringLiteral("jogging (0, 0, 0)"));
@@ -68,10 +70,12 @@ void MouseJogController::response(const QString& text)
                 if (!m_held) m_target = target;
                 emit remainingDistanceChanged((target - completed).length());
                 emit streamMetricsChanged(pending, seconds);
+                updateState();
             });
         connect(m_stream, &GcodeMotionStream::failed, this, &MouseJogController::fail);
         emit remainingDistanceChanged(0);
         m_ready = true;
+        updateState();
         emit statusChanged(tr("Ready. Hold the left button inside the pad to move."));
         return;
     }
@@ -87,6 +91,7 @@ bool MouseJogController::beginHold()
         return false;
     m_target = m_position;
     m_held = true;
+    updateState();
     emit remainingDistanceChanged(0);
     emit statusChanged(tr("Following mouse: right = +X, up = +Y, wheel up = +Z."));
     return true;
@@ -102,8 +107,9 @@ void MouseJogController::endHold()
 {
     if (!m_held) return;
     m_held = false;
-    if (m_stream) m_stream->stop();
     if (m_ready) emit statusChanged(tr("Released. Finishing committed moves and the braking tail."));
+    if (m_stream) m_stream->stop();
+    updateState();
 }
 void MouseJogController::setSpeed(float speed)
 {
@@ -116,6 +122,20 @@ void MouseJogController::tick()
 {
     if (m_broker->cellState() != QStringLiteral("Ready"))
         fail(tr("Cell left Ready state. Mouse control stopped."));
+    else if (m_ready)
+        updateState();
+}
+void MouseJogController::setState(State state)
+{
+    if (m_state == state) return;
+    m_state = state;
+    emit stateChanged(state);
+}
+void MouseJogController::updateState()
+{
+    if (!m_ready) return;
+    setState(m_held ? State::Following :
+             (m_stream && !m_stream->idle() ? State::Braking : State::Ready));
 }
 void MouseJogController::fail(const QString& reason)
 {
@@ -125,6 +145,7 @@ void MouseJogController::fail(const QString& reason)
 void MouseJogController::shutdown()
 {
     m_ready = m_held = false;
+    setState(State::Unavailable);
     m_timer.stop();
     if (m_stream) {
         m_stream->close();

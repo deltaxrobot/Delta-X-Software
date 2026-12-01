@@ -32,9 +32,13 @@ public slots:
     void EndAutomation(const QString& owner);
     void ReportFault(const QString& reason);
     void RequestPause(const QString& reason = QString());
+    void RequestStop(const QString& reason = QString());
     void ResetFault();
+    void BeginRecovery();
+    void CompleteRecovery();
     void SetManualMode();
     void SetReady();
+    void SetOffline(const QString& reason = QString());
 
 signals:
     void StateChanged(CellSupervisor::State state, QString stateName, QString reason);
@@ -45,6 +49,7 @@ signals:
 private:
     void setState(State state, const QString& reason = QString());
 
+    quint64 m_stateRevision = 0;
     State m_state = State::Ready;
     QString m_faultReason;
     QSet<QString> m_activeOwners;

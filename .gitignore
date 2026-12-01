@@ -60,3 +60,4 @@ token.txt
 
 # Separate auxiliary repository; keep local changes out of this project index.
 script-example/calib/smartphone/
+/logs

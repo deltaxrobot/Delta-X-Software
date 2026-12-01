@@ -171,10 +171,30 @@ The first camera use triggers the normal macOS camera permission prompt. If
 access was denied, enable it under **System Settings > Privacy & Security >
 Camera**.
 
-`python3 tools/bootstrap.py package` produces a DMG for contributor testing. It
-is not code-signed or notarized. Public macOS distribution requires a project
+`python3 tools/bootstrap.py package` produces a verified macOS archive and DMG for local
+commissioning. It deploys Qt and the recursive OpenCV runtime graph, includes license
+evidence and a checksum manifest, and uses an ad-hoc signature. It is not Developer
+ID signed or notarized. Public macOS distribution requires a project
 signing identity, hardened-runtime review, notarization credentials, and a
 release-policy update.
+
+## Robot automatic serial connection
+
+With **Auto scan** enabled, Robot **Connect** first tries the last port that
+answered `IsDelta` with `YesDelta` for this project and robot, then other USB
+serial ports, then remaining serial ports. Bluetooth and debug-console ports
+are excluded; they can still be selected manually. The remembered adapter is
+checked against its current path, USB identifiers and serial number, and must
+pass identification again on every connection.
+
+The robot probe sends only `IsDelta`, with no fixed startup sleep. It retries
+every 200 ms and reads complete lines, so boot messages and fragmented replies
+do not hide `YesDelta`. A USB candidate has up to 1.4 s to answer; other serial
+ports have 300 ms. The scan allows 4 s of elapsed time, including completed port
+opens, but a blocking operating-system port-open call cannot be interrupted by
+that budget. A ready controller completes as soon as its reply arrives.
+Repeated Connect clicks are disabled while discovery is running. Conveyor,
+encoder and slider probes retain their existing behavior.
 
 ## Focused actions
 

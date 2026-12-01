@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [main, master, develop]
   pull_request:
@@ -78,10 +79,55 @@ jobs:
             qt6-base-dev qt6-base-dev-tools qt6-multimedia-dev \
             libqt6serialport6-dev libqt6svg6-dev
 
+      - name: Build and test cores without desktop or OpenCV
+        run: |
+          cmake -S . -B build/core-ci -DDELTA_X_BUILD_DESKTOP=OFF -DDELTA_X_BUILD_CORE_TESTS=ON
+          cmake --build build/core-ci --parallel 2
+          ctest --test-dir build/core-ci --output-on-failure
+
       - name: Check, build, and run automated tests
         env:
           QT_QPA_PLATFORM: offscreen
         run: python tools/bootstrap.py all --build-dir build/bootstrap-ci
+
+      - name: Check core memory and undefined behavior
+        run: |
+          cmake -S . -B build/core-sanitized -DDELTA_X_BUILD_DESKTOP=OFF -DDELTA_X_BUILD_CORE_TESTS=ON -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build build/core-sanitized --parallel 2
+          ctest --test-dir build/core-sanitized --output-on-failure
+
+      - name: Repeat stalled-worker and teardown regressions
+        run: >-
+          python tools/run-tests.py --test cli_integration
+          --case stalledCaptureVetoesDestructionWithoutFreezingGui
+          --case activeCellShutdownJoinsEveryWorker --repeat 3 --test-timeout 180
+          --report build/shutdown-report.json --jobs 2
+
+      - name: Repeat stalled-camera removal
+        run: >-
+          python tools/run-tests.py --test multi_camera_vision
+          --case removingStalledCameraKeepsGuiResponsiveAndRetainsWorker
+          --repeat 3 --test-timeout 60 --report build/camera-removal-report.json --jobs 2
+
+      - name: Exercise capture process faults and camera load
+        run: >-
+          python tools/run-tests.py --test multi_camera_vision
+          --case captureProcessContainsFaults
+          --case manyCameraWorkersCoalesceAndKeepIndependentTracking
+          --repeat 3 --test-timeout 180
+          --report build/camera-containment-report.json --jobs 2
+
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-test-evidence
+          path: |
+            build/*report.json
+            build-tests/**/test-result*.txt
+            build/core-*/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Verify the Linux package path
         env:
@@ -127,6 +173,39 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python tools/bootstrap.py all --build-dir build/bootstrap-ci
+
+      - name: Repeat stalled-worker and teardown regressions
+        run: >-
+          python tools/run-tests.py --test cli_integration
+          --case stalledCaptureVetoesDestructionWithoutFreezingGui
+          --case activeCellShutdownJoinsEveryWorker --repeat 3 --test-timeout 180
+          --report build/shutdown-report.json --jobs 2
+
+      - name: Repeat stalled-camera removal
+        run: >-
+          python tools/run-tests.py --test multi_camera_vision
+          --case removingStalledCameraKeepsGuiResponsiveAndRetainsWorker
+          --repeat 3 --test-timeout 60 --report build/camera-removal-report.json --jobs 2
+
+      - name: Exercise capture process faults and camera load
+        run: >-
+          python tools/run-tests.py --test multi_camera_vision
+          --case captureProcessContainsFaults
+          --case manyCameraWorkersCoalesceAndKeepIndependentTracking
+          --repeat 3 --test-timeout 180
+          --report build/camera-containment-report.json --jobs 2
+
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-test-evidence
+          path: |
+            build/*report.json
+            build-tests/**/test-result*.txt
+            build/core-*/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Verify the macOS package path
         env:
@@ -185,11 +264,36 @@ jobs:
           --build-dir build/bootstrap-ci
           --opencv-dir "$env:DELTA_X_OPENCV_DIR"
 
-      - name: Upload test diagnostics on failure
-        if: failure()
+      - name: Repeat stalled-worker and teardown regressions
+        shell: pwsh
+        run: >-
+          python tools/run-tests.py --test cli_integration
+          --opencv-dir "$env:DELTA_X_OPENCV_DIR"
+          --case stalledCaptureVetoesDestructionWithoutFreezingGui
+          --case activeCellShutdownJoinsEveryWorker --repeat 3 --test-timeout 180
+          --report build/shutdown-report.json --jobs 2
+
+      - name: Repeat stalled-camera removal
+        run: >-
+          python tools/run-tests.py --test multi_camera_vision
+          --case removingStalledCameraKeepsGuiResponsiveAndRetainsWorker
+          --repeat 3 --test-timeout 60 --report build/camera-removal-report.json --jobs 2
+
+      - name: Exercise capture process faults and camera load
+        run: >-
+          python tools/run-tests.py --test multi_camera_vision
+          --case captureProcessContainsFaults
+          --case manyCameraWorkersCoalesceAndKeepIndependentTracking
+          --repeat 3 --test-timeout 180
+          --report build/camera-containment-report.json --jobs 2
+
+      - name: Upload test evidence
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: windows-test-diagnostics
-          path: build-tests/**/test-result.txt
+          name: windows-test-evidence
+          path: |
+            build/*report.json
+            build-tests/**/test-result*.txt
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 14

@@ -1,14 +1,106 @@
 #include <QtTest>
 #include <future>
+#include <cstring>
+#include <new>
+#include <QScopeGuard>
 
 #include "TrackingManager.h"
+#include "device/robot.h"
 
 class TrackingClaimTest : public QObject
 {
     Q_OBJECT
 
 private slots:
+    void movePreservesZeroAndOmittedJoints()
+    {
+        // Poison storage so missing primitive initialization is deterministic.
+        alignas(Robot) unsigned char memory[sizeof(Robot)];
+        std::memset(memory, 0xa5, sizeof(memory));
+        Robot* initialized = new (memory) Robot("audit-init", 115200, false);
+        const auto cleanup = qScopeGuard([&] { initialized->~Robot(); });
+        const auto info = QJsonDocument::fromJson(initialized->GetInfo().toUtf8()).object();
+        for (const QString& axis : {"x", "y", "z", "w", "u", "v"}) {
+            QVERIFY(info.value("home_" + axis).isDouble());
+            QCOMPARE(info.value("home_" + axis).toDouble(), 0.);
+        }
+        Robot robot("audit-test", 115200, false);
+        robot.SetRobotModel("Delta X S");
+        QSignalSpy commands(&robot, &Robot::Log);
+        robot.X = 12; robot.Y = 34; robot.W = 5; robot.U = 6; robot.V = 7;
+        robot.Move(0, 0, -300, 0, 0, 0, 500, 8000, 30, 77, 88000);
+        const QString command = commands.last()[1].toString();
+        for (const QString& field : {" X0", " Y0", " Z-300", " W0", " U0", " V0", " E77", " J88000"})
+            QVERIFY2(command.contains(field), qPrintable(command));
+        QCOMPARE(robot.X, 0.f); QCOMPARE(robot.Y, 0.f); QCOMPARE(robot.E, 77.f); QCOMPARE(robot.J, 88000.f);
+        robot.W = 5; robot.U = 6; robot.V = 7;
+        robot.MovePoint(QVector3D(0, 0, 0));
+        const auto xyz = commands.last()[1].toString();
+        QVERIFY(xyz.contains(" X0 Y0 Z0"));
+        QVERIFY(!xyz.contains(" W")); QVERIFY(!xyz.contains(" U")); QVERIFY(!xyz.contains(" V"));
+        QCOMPARE(robot.W, 5.f); QCOMPARE(robot.U, 6.f); QCOMPARE(robot.V, 7.f);
+        robot.SendGcode("SYNC (0,0,0)");
+        robot.Move(0, 0, 0, 0, 0, 0, Robot::Unchanged, Robot::Unchanged,
+                   Robot::Unchanged, Robot::Unchanged, Robot::Unchanged, true);
+        QVERIFY(commands.last()[1].toString().contains("X0 Y0 Z0 W0 U0 V0"));
+        robot.SendGcode("SYNC (0,-10,0)");
+        robot.Move(10, 0, -100, 0, 0, 0, Robot::Unchanged, Robot::Unchanged,
+                   Robot::Unchanged, Robot::Unchanged, Robot::Unchanged, true, .5f);
+        QCOMPARE(robot.X, 10.f); QVERIFY(robot.Y < -5.f);
+        const QVector3D before(robot.X, robot.Y, robot.Z);
+        robot.SendGcode("SYNC (0,2000,0)");
+        commands.clear();
+        robot.Move(20, 0, -100, 3, 4, 5, Robot::Unchanged, Robot::Unchanged,
+                   Robot::Unchanged, Robot::Unchanged, Robot::Unchanged, true);
+        QCOMPARE(commands.size(), 1); QCOMPARE(commands.first()[2].toInt(), 0);
+        QVERIFY(commands.first()[1].toString().startsWith("error:"));
+        QCOMPARE(QVector3D(robot.X, robot.Y, robot.Z), before);
+        QCOMPARE(robot.W, 0.f); QCOMPARE(robot.U, 0.f); QCOMPARE(robot.V, 0.f);
+    }
+    void virtualEncoderUsesMonotonicIntervalsAndFreezesWhenStopped()
+    {
+        qint64 now = 1000;
+        VirtualEncoder encoder(10, 100, nullptr, [&] { return now; });
+        now = 2000; QCOMPARE(encoder.readPosition(), 10.f);
+        encoder.start(10000);
+        now = 2500; QCOMPARE(encoder.readPosition(), 60.f);
+        encoder.setVelocity(200);
+        now = 3000; QCOMPARE(encoder.readPosition(), 160.f);
+        now = 1000; QCOMPARE(encoder.readPosition(), 160.f);
+        now = 3500; encoder.stop(); QCOMPARE(encoder.readPosition(), 260.f);
+        now = 5000; QCOMPARE(encoder.readPosition(), 260.f);
+        encoder.setPosition(5); encoder.start(10000);
+        now = 5500; QCOMPARE(encoder.readPosition(), 105.f);
+        encoder.reset(); QCOMPARE(encoder.readPosition(), 0.f);
+        encoder.stop();
+    }
+    void conveyorSyncRejectsUnreachableAndSupportsStoppedBelt();
+    void movingPickTransmitsRotation()
+    {
+        for (const auto& family :
+             QStringList{"Delta X 1", "Delta X 2", "Delta X S", "Delta X S V6", "Delta X S V4"})
+        {
+            Robot robot("offline", 115200, false);
+            robot.SetRobotModel(family);
+            robot.Z = -238;
+            QSignalSpy wire(&robot, &Robot::Log);
+            robot.SendGcode("SYNC (35,0,0)");
+            robot.SendGcode("G01 X30 Y0 Z-280 W45 F170 SYNC");
+            QCOMPARE(wire.size(), 1);
+            QVERIFY(wire.first()[1].toString().contains(" W45"));
+            QVERIFY(robot.X > 30);
+            QCOMPARE(robot.W, 45.f);
+            robot.SendGcode("G91");
+            const float x = robot.X;
+            robot.Move(5, 0, 0);
+            QCOMPARE(robot.X, x + 5);
+        }
+    }
+    void detectorEncoderSamplingIsBoundedAndCalibrated();
+    void physicalEncoderRequiresValidProfile();
+    void rejectedEncoderReadCanRecover();
     void claimsDownstreamObjectMatchingType();
+    void operatorEditsUseUIDAndRespectClaims();
     void concurrentWorkersCannotClaimSameObject();
     void detectionRefreshPreservesClaimAndPickedState();
     void nearbyDetectionsKeepDistinctUIDs();
@@ -30,6 +122,110 @@ private slots:
     void syntheticEncoderStressKeepsPublicationBounded();
     void virtualEncoderFollowsTrackingThread();
 };
+
+void TrackingClaimTest::rejectedEncoderReadCanRecover()
+{
+    Tracking tracking; tracking.EncoderType="X Encoder";
+    QSignalSpy requests(&tracking,&Tracking::SendGcodeRequest);
+    QSignalSpy invalidated(&tracking,&Tracking::VisionEncoderInvalidated);
+    tracking.SampleEncoderForVision(); QCOMPARE(requests.size(),1);
+    tracking.SampleEncoderForVision(); QCOMPARE(requests.size(),1);
+    tracking.EncoderReadFailed(); QCOMPARE(invalidated.size(),1);
+    tracking.SampleEncoderForVision(); QCOMPARE(requests.size(),2);
+    QTest::qWait(2050); tracking.SampleEncoderForVision(); QCOMPARE(requests.size(),3);
+    QCOMPARE(invalidated.size(),2);
+}
+void TrackingClaimTest::operatorEditsUseUIDAndRespectClaims()
+{
+    Tracking tracking;
+    ObjectInfo object; object.center = QVector3D(1, 2, 3);
+    tracking.AddObjectDirectly(object);
+    const auto before = tracking.getTrackedObjectsCopy();
+    QVERIFY(!before.isEmpty()); const int uid = before.first().uid;
+    QVERIFY(!tracking.OperatorSetPickedByUID(uid + 1000, true));
+    QVERIFY(tracking.OperatorSetPickedByUID(uid, true));
+    QVERIFY(tracking.getTrackedObjectsCopy().first().isPicked);
+    QVERIFY(tracking.OperatorSetPickedByUID(uid, false));
+    tracking.TrackedObjects.first().claimOwner = "worker";
+    QVERIFY(!tracking.OperatorSetPickedByUID(uid, true));
+    QVERIFY(!tracking.OperatorDeleteByUID(uid));
+    tracking.TrackedObjects.first().claimOwner.clear();
+    QVERIFY(tracking.OperatorDeleteByUID(uid));
+    QVERIFY(tracking.getTrackedObjectsCopy().isEmpty());
+    QVERIFY(!tracking.OperatorDeleteByUID(uid));
+}
+
+void TrackingClaimTest::conveyorSyncRejectsUnreachableAndSupportsStoppedBelt()
+{
+    Robot robot("", 115200, false);
+    robot.Z=-300;
+    QSignalSpy transmitted(&robot, &Robot::Log);
+    QSignalSpy replies(&robot, &Device::receivedMsg);
+    robot.SendGcode("SYNC (0,200,0)", false, 100);
+    QElapsedTimer time; time.start();
+    const auto failure = robot.SendGcode("G01 X10 Y20 Z-300 F100 SYNC", false, 100);
+    QVERIFY(failure.startsWith("error:"));
+    QVERIFY(time.elapsed() < 500);
+    QCOMPARE(transmitted.size(), 0);
+    QVERIFY(replies.last()[1].toString().contains("unreachable"));
+    QCOMPARE(robot.X, 0.f); QCOMPARE(robot.Y, 0.f);
+    robot.SendGcode("SYNC (0,0,0)", false, 100);
+    robot.SendGcode("G01 X10 Y20 Z-300 F100 SYNC", false, 100);
+    QCOMPARE(transmitted.size(), 1);
+    QVERIFY(transmitted.last()[1].toString().contains("X10 Y20 Z-300"));
+    QVERIFY(!transmitted.last()[1].toString().contains("nan"));
+    robot.SendGcode("SYNC (0,20,0)", false, 100);
+    robot.SendGcode("G01 X20 Y40 Z-300 F200 SYNC", false, 100);
+    QCOMPARE(transmitted.size(), 2);
+    QVERIFY(robot.Y > 40);
+    QVERIFY(transmitted.last()[1].toString().contains("F200"));
+}
+
+void TrackingClaimTest::detectorEncoderSamplingIsBoundedAndCalibrated()
+{
+    Tracking tracking;
+    tracking.ID = 3;
+    QSignalSpy requests(&tracking, &Tracking::SendGcodeRequest);
+    QSignalSpy samples(&tracking, &Tracking::VisionEncoderSample);
+    QSignalSpy resets(&tracking, &Tracking::VisionEncoderInvalidated);
+    tracking.SampleEncoderForVision(); tracking.SampleEncoderForVision();
+    QCOMPARE(requests.size(), 1);
+    tracking.SetEncoderReverse(true);
+    QCOMPARE(resets.size(), 1);
+    tracking.OnReceiveEncoderPosition(12.5);
+    QCOMPARE(samples.size(), 1);
+    QCOMPARE(samples.last()[0].toInt(), 3);
+    QCOMPARE(samples.last()[1].toDouble(), -12.5);
+    QVERIFY(samples.last()[2].toLongLong() > 0);
+    tracking.SampleEncoderForVision();
+    QCOMPARE(requests.size(), 2);
+    tracking.visionEncoderCalibrated=false;
+    tracking.OnReceiveEncoderPosition(20);
+    QCOMPARE(samples.size(),1);
+    tracking.EncoderType="Virtual Encoder";
+    tracking.OnReceiveEncoderPosition(21);
+    QCOMPARE(samples.size(),2);
+}
+
+void TrackingClaimTest::physicalEncoderRequiresValidProfile()
+{
+    TrackingManager manager; manager.ProjectName="physical-encoder-calibration-test";
+    Tracking tracking; tracking.ID=0; tracking.SetEncoderName("encoder0");
+    manager.Trackings.append(&tracking);
+    const auto cleanup=qScopeGuard([&]{manager.Trackings.clear(); VariableManager::instance().removeVarScoped(manager.ProjectName);});
+    QSignalSpy samples(&tracking,&Tracking::VisionEncoderSample);
+    manager.SetEncoderPosition(0,100);
+    QCoreApplication::sendPostedEvents();
+    QCOMPARE(samples.size(),0);
+    VariableManager::instance().updateBatchScoped(manager.ProjectName,
+        {{"encoder0.Calibration.IsValid",true},{"encoder0.Calibration.Scale",.5},
+         {"encoder0.Calibration.RawReference",100.},{"encoder0.Calibration.WorldReference",0.}});
+    manager.ReloadEncoderCalibration(0); manager.SetEncoderPosition(0,140);
+    QTRY_COMPARE(samples.size(),1); QCOMPARE(samples.last()[1].toDouble(),20.);
+    VariableManager::instance().updateBatchScoped(manager.ProjectName,{{"encoder0.Calibration.Scale",0.}});
+    manager.ReloadEncoderCalibration(0); manager.SetEncoderPosition(0,200);
+    QCoreApplication::sendPostedEvents(); QCOMPARE(samples.size(),1);
+}
 
 void TrackingClaimTest::claimsDownstreamObjectMatchingType()
 {

@@ -1,4 +1,6 @@
+#include "GScriptSyntax.h"
 #include "GScriptEditorSupport.h"
+#include "GScriptAnalyzer.h"
 #include "PluginExtensionRegistry.h"
 
 #include <QHash>
@@ -7,20 +9,7 @@
 
 namespace {
 QString uncommentedLine(const QString& line)
-{
-    bool singleQuoted = false;
-    bool doubleQuoted = false;
-    for (int i = 0; i < line.size(); ++i) {
-        const QChar c = line.at(i);
-        if (c == '\'' && !doubleQuoted)
-            singleQuoted = !singleQuoted;
-        else if (c == '"' && !singleQuoted)
-            doubleQuoted = !doubleQuoted;
-        else if (c == ';' && !singleQuoted && !doubleQuoted)
-            return line.left(i);
-    }
-    return line;
-}
+{ return GScriptSyntax::stripInlineComment(line); }
 
 QString codeWithoutStringsOrComment(const QString& line)
 {
@@ -91,13 +80,22 @@ QStringList GScriptEditorSupport::builtInCompletions()
         "ENDSWITCH", "BREAK", "CONTINUE", "LABEL", "JUMP", "GOTO",
         "SYNC", "G00", "G01", "G04", "G28", "M03", "M05", "M42",
         "M84", "M85", "M98", "M204", "M311", "M317",
-        "Psend", "Passert", "PwaitUntil", "PupdateTracking",
+        "Psend", "PatomicAdd", "PcompareExchange", "Passert", "PwaitUntil", "PupdateTracking",
+        "PobjectClaim", "PobjectRelease", "PobjectComplete",
         "PcaptureAndDetect", "PclaimObject", "PreleaseObject",
-        "PcompleteObject", "Pdelay", "PaddObject", "PclearObjects",
+        "PwaitSignal", "PvisionProfile", "PvisionMove", "PvisionRoute", "PvisionPick", "PvisionRefresh", "PvisionConveyor", "PvisionRobotFrame", "PvisionQueue", "PvisionQueueReset", "PvisionRead", "PvisionObject", "PvisionWait", "PvisionClaim", "PvisionRelease",
+        "PvisionComplete", "PvisionStart", "PvisionStop",
+        "PcompleteObject", "Pdelay", "PbeltCycle", "PbeltAtA", "PaddObject", "PclearObjects",
         "PdeleteFirstObject", "PdeleteObject", "PpauseCamera",
-        "PcaptureCamera", "PresumeCamera", "PlogMessage",
-        "PsyncConveyor", "PstopSyncConveyor", "PsendGcode"
+        "PcaptureCamera", "PresumeCamera", "PlogMessage", "PcycleEvent", "Pcheckpoint", "PresourceLock", "PresourceUnlock",
+        "PsyncConveyor", "PstopSyncConveyor", "PsendGcode",
+        "PpocketSetup", "PpocketFrame", "PpocketClaim", "PpocketRefresh", "PpocketComplete",
+        "PpocketRelease", "PpocketArm", "PpocketClear", "PpocketStatus"
     };
+    const auto legacy = result;
+    for (const auto& candidate : legacy)
+        if (candidate.startsWith('P') && GScriptAnalyzer::isPrimitive(candidate.mid(1)))
+            result.append(candidate.mid(1));
     for (int i = 0; i < 8; ++i) {
         result << QString("robot%1").arg(i)
                << QString("conveyor%1").arg(i)
@@ -108,7 +106,7 @@ QStringList GScriptEditorSupport::builtInCompletions()
     }
     for (const PluginGScriptPrimitive& primitive :
          PluginExtensionRegistry::instance().gscriptPrimitives()) {
-        result << QStringLiteral("P") + primitive.name;
+        result << QStringLiteral("P") + primitive.name << primitive.name;
     }
     result.removeDuplicates();
     result.sort(Qt::CaseInsensitive);
@@ -118,18 +116,19 @@ QStringList GScriptEditorSupport::builtInCompletions()
 QString GScriptEditorSupport::signatureHelp(const QString& line, int cursorColumn)
 {
     const QString beforeCursor = uncommentedLine(line.left(qBound(0, cursorColumn, line.size())));
-    static const QRegularExpression callPattern(
-        QStringLiteral("M98\\s+P([A-Za-z_][A-Za-z0-9_]*)\\s*\\("),
+    static const QRegularExpression legacyPattern(
+        R"rx(^\s*(?:N[0-9]+\s+)?M98\s+P([A-Za-z_][A-Za-z0-9_]*)\s*\()rx",
         QRegularExpression::CaseInsensitiveOption);
+    const int bodyStart = GScriptSyntax::inlineBodyStart(beforeCursor);
+    const auto body = beforeCursor.mid(bodyStart);
+    auto selected = legacyPattern.match(body);
+    const bool direct = !selected.hasMatch();
+    if (direct) selected = GScriptSyntax::directCallStart(body);
+    if (!selected.hasMatch()) return {};
+    auto name = selected.captured(1).toLower().remove('_');
+    if (direct && !GScriptAnalyzer::isPrimitive(name)) return {};
 
-    QRegularExpressionMatch selected;
-    auto matches = callPattern.globalMatch(beforeCursor);
-    while (matches.hasNext())
-        selected = matches.next();
-    if (!selected.hasMatch())
-        return QString();
-
-    const int openParenthesis = selected.capturedEnd() - 1;
+    const int openParenthesis = bodyStart + selected.capturedEnd() - 1;
     const int argument = activeArgument(beforeCursor, openParenthesis);
     if (argument < 1)
         return QString();
@@ -137,33 +136,75 @@ QString GScriptEditorSupport::signatureHelp(const QString& line, int cursorColum
     static const QHash<QString, QString> signatures = {
         {"send", "M98 Psend(deviceId, command[, responseVariable[, timeoutMs]])"},
         {"sendgcode", "M98 PsendGcode(deviceId, command[, responseVariable[, timeoutMs]])"},
+        {"atomicadd", "M98 PatomicAdd(#shared, delta)"},
+        {"compareexchange", "M98 PcompareExchange(#shared, expected, desired, #changed)"},
         {"assert", "M98 Passert(condition[, message])"},
-        {"waituntil", "M98 PwaitUntil(condition, timeoutMs[, pollMs[, message]])"},
+        {"waituntil", "M98 PwaitUntil(condition, timeoutMs[, pollMs[, message[, resultVariable]]])"},
         {"updatetracking", "M98 PupdateTracking([trackingId])"},
         {"captureanddetect", "M98 PcaptureAndDetect([trackingId])"},
+        {"objectclaim", "M98 PobjectClaim(source, result[, camera: algorithm, class, lease | tracking: minX, maxX, minY, maxY, type, lease])"},
+        {"objectrelease", "M98 PobjectRelease(source, result)"},
+        {"objectcomplete", "M98 PobjectComplete(source, result)"},
         {"claimobject", "M98 PclaimObject(trackingId, result, owner, minX, maxX, minY, maxY, typeFilter, leaseMs)"},
         {"releaseobject", "M98 PreleaseObject(trackingId, uid, owner)"},
         {"completeobject", "M98 PcompleteObject(trackingId, uid, owner)"},
+        {"pocketsetup", "M98 PpocketSetup(name, trackingId, pitchMm, encoderDatumMm, x, y, z, dx, dy, dz, trackedTravelMm, maximumSpeedMmS)"},
+        {"pocketframe", "M98 PpocketFrame(name, robot, tx, ty, tz, r00, r01, r02, r10, r11, r12, r20, r21, r22)"},
+        {"pocketclaim", "M98 PpocketClaim(name, result, robot, minX, maxX, minY, maxY, claimToReleaseMs, leaseMs)"},
+        {"pocketrefresh", "M98 PpocketRefresh(name, token, result)"},
+        {"pocketcomplete", "M98 PpocketComplete(name, token)"},
+        {"pocketrelease", "M98 PpocketRelease(name, token) ; Only before physical placement begins"},
+        {"pocketarm", "M98 PpocketArm(name) ; Stopped belt, aligned reference, no active workers"},
+        {"pocketclear", "M98 PpocketClear(name) ; Stop workers and clear all boxes first"},
+        {"pocketstatus", "M98 PpocketStatus(name, result)"},
+        {"waitsignal","M98 PwaitSignal(signalName, state, timeoutMs)"},
+        {"visionroute","M98 PvisionRoute(cameraId, robotId, hover, travelFeed, contactFeed, W, toolX, toolY, toolZ, rotate)"},
+        {"visionprofile","M98 PvisionProfile(cameraId, robotId, #Job)"},
+        {"visionmove","M98 PvisionMove(cameraId, token, approach|contact)"},
+        {"visionpick", "M98 PvisionPick(cameraId, result, robot, minX, maxX, minY, maxY[, algorithm[, classId[, leaseMs[, leadMs[, anglePolicy]]]]])"},
+        {"visionrefresh", "M98 PvisionRefresh(cameraId, token, result)"},
+        {"visionrobotframe", "M98 PvisionRobotFrame(cameraId, robotId, tx, ty, tz, r00, r01, r02, r10, r11, r12, r20, r21, r22)"},
+        {"visionqueue", "M98 PvisionQueue(cameraId, maxTravelMm, maxAgeMs, identityToleranceMm)"},
+        {"visionqueuereset", "M98 PvisionQueueReset(cameraId) ; Only after clearing the entire conveyor"},
+        {"visionconveyor", "M98 PvisionConveyor(cameraId, trackingId, directionX, directionY[, latencyMs[, directionZ]])"},
+        {"visionread", "M98 PvisionRead(cameraId, result)"},
+        {"visionobject", "M98 PvisionObject(cameraId, index, result)"},
+        {"visionwait", "M98 PvisionWait(cameraId, result, timeoutMs)"},
+        {"visionclaim", "M98 PvisionClaim(cameraId, result[, algorithm[, classId[, leaseMs[, leadMs[, anglePolicy]]]]])"},
+        {"visionrelease", "M98 PvisionRelease(cameraId, token)"},
+        {"visioncomplete", "M98 PvisionComplete(cameraId, token)"},
+        {"visionstart", "M98 PvisionStart(cameraId)"},
+        {"visionstop", "M98 PvisionStop(cameraId)"},
         {"delay", "M98 Pdelay(milliseconds)"},
+        {"beltcycle", "M98 PbeltCycle(dwellMs)"},
+        {"beltata", "M98 PbeltAtA()"},
         {"addobject", "M98 PaddObject(list, type, x, y, z, width, length, angle)"},
         {"clearobjects", "M98 PclearObjects(list)"},
         {"logmessage", "M98 PlogMessage(message)"},
+        {"cycleevent", "M98 PcycleEvent(phase, cycle, uid, robot, evidence)"},
+        {"checkpoint", "M98 Pcheckpoint(phase, cycle, uid, robot, tool, evidence)"},
+        {"resourcelock", "M98 PresourceLock(name, timeoutMs)"},
+        {"resourceunlock", "M98 PresourceUnlock(name)"},
         {"deleteobject", "M98 PdeleteObject(objectIndex)"},
         {"syncconveyor", "M98 PsyncConveyor (legacy flag; use SYNC robotN (vx, vy, vz))"},
         {"stopsyncconveyor", "M98 PstopSyncConveyor (legacy flag)"}
     };
-    const QString signature = signatures.value(selected.captured(1).toLower());
-    if (signature.isEmpty()) {
-        const QString dynamicName = selected.captured(1).toLower();
-        for (const PluginGScriptPrimitive& primitive :
-             PluginExtensionRegistry::instance().gscriptPrimitives()) {
-            if (primitive.name == dynamicName)
-                return QStringLiteral("%1 - parameter %2")
-                    .arg(primitive.signature)
-                    .arg(argument);
-        }
-        return QString();
+    auto signature = signatures.value(name);
+    if (GScriptSyntax::isBareLegacyPrimitive(name)) {
+        const auto spelling = selected.captured(1);
+        signature = direct ? spelling + "()" : "M98 P" + spelling;
     }
+    if (signature.isEmpty()) {
+        for (const auto& primitive : PluginExtensionRegistry::instance().gscriptPrimitives()) {
+            if (primitive.name == name) {
+                signature = primitive.signature;
+                break;
+            }
+        }
+    }
+    if (signature.isEmpty()) return {};
+    if (direct && signature.startsWith("M98 P", Qt::CaseInsensitive))
+        signature.remove(0, 5);
     return QStringLiteral("%1  •  parameter %2").arg(signature).arg(argument);
 }
 
@@ -285,4 +326,62 @@ QString GScriptEditorSupport::robotTemplate(const GScriptRobotTemplateOptions& r
         .arg(number(options.maxY))
         .arg(options.typeFilter)
         .arg(feedback);
+}
+
+QString GScriptEditorSupport::detectorPickTemplate(const GScriptDetectorPickOptions& o)
+{
+    // Camera IDs come from the workspace, but also validate callers of this helper.
+    if (!QRegularExpression("^[A-Za-z0-9_-]+$").match(o.cameraId).hasMatch()) return {};
+    const QString r = QString::number(qBound(0, o.robotId, 999));
+    const QString p = "R" + r;
+    const QString camera = "\"" + o.cameraId + "\"";
+    const QString algorithm = QStringList{"Blob", "Circle", "Template", "YOLO", "QR", "External"}.contains(o.algorithm) ? o.algorithm : "Blob";
+    QString code =
+        "; Object Detector pick & place — " + QString(o.conveyor ? "moving conveyor" : "stationary tray") + "\n"
+        "; Camera Coordinates must be calibrated directly in robot" + r + " mm.\n"
+        "; DryRun=1 logs/releases candidates. Set all poses, then Configured=1 and DryRun=0 for motion.\n"
+        "SELECT robot" + r + "\n"
+        "#" + p + "DryRun = 1\n#" + p + "Configured = 0\n"
+        "#" + p + "SafeZ = 0\n#" + p + "PickZ = 0\n"
+        "#" + p + "PlaceX = 0\n#" + p + "PlaceY = 0\n#" + p + "PlaceZ = 0\n"
+        "#" + p + "TravelFeed = " + QString(o.conveyor ? "300" : "100") + "\n"
+        "#" + p + "PickFeed = " + QString(o.conveyor ? "200" : "50") + "\n"
+        "#" + p + "MinConfidence = 0.6\n"
+        "IF #" + p + "DryRun == 0 THEN\n"
+        " M98 Passert(#" + p + "Configured == 1, \"Configure calibrated poses before motion\")\n"
+        " M98 Passert(#" + p + "SafeZ > #" + p + "PickZ)\n"
+        " M98 Passert(#" + p + "SafeZ > #" + p + "PlaceZ)\n"
+        "ENDIF\n"
+        "M98 PvisionConveyor(" + camera + ", " + QString::number(o.conveyor ? o.trackingId : -1) + ", " +
+            number(o.directionX) + ", " + number(o.directionY) + ")\n"
+        "M98 PvisionStart(" + camera + ")\n"
+        "LABEL " + p + "_PICK_LOOP\n"
+        "M98 PvisionWait(" + camera + ", #" + p + "Vision, 5000)\n"
+        "M98 PvisionPick(" + camera + ", #" + p + "Pick, robot" + r + ", " +
+          number(qMin(o.minX,o.maxX)) + ", " + number(qMax(o.minX,o.maxX)) + ", " +
+          number(qMin(o.minY,o.maxY)) + ", " + number(qMax(o.minY,o.maxY)) + ", " + algorithm + ", " +
+          QString::number(qBound(-1, o.typeFilter, 10000)) + ", 30000)\n"
+        "IF #" + p + "Pick.Found == 1 THEN\n"
+        " IF #" + p + "DryRun == 1 OR #" + p + "Pick.Confidence < #" + p + "MinConfidence THEN\n"
+        "  M98 PlogMessage(#" + p + "Pick.X)\n  M98 PlogMessage(#" + p + "Pick.Y)\n"
+        "  M98 PvisionRelease(" + camera + ", #" + p + "Pick.Token)\n"
+        " ELSE\n";
+    const QString refresh = "  M98 PvisionRefresh(" + camera + ", #" + p + "Pick.Token, #" + p + "Pick)\n";
+    const QString sync = o.conveyor ? "  SYNC robot" + r + " ([#" + p + "Pick.VelocityX],[#" + p + "Pick.VelocityY],0)\n" : QString();
+    const QString suffix = o.conveyor ? " SYNC" : "";
+    code += "  M05\n  G01 Z[#" + p + "SafeZ] F[#" + p + "TravelFeed]\n" + refresh + sync +
+        "  G01 X[#" + p + "Pick.X] Y[#" + p + "Pick.Y] Z[#" + p + "SafeZ] F[#" + p + "TravelFeed]" + suffix + "\n" +
+        refresh + sync +
+        "  G01 X[#" + p + "Pick.X] Y[#" + p + "Pick.Y] Z[#" + p + "PickZ] F[#" + p + "PickFeed]" + suffix + "\n"
+        "  M03\n";
+    QString vacuum = normalizeWatchName(o.vacuumVariable);
+    if (vacuum.isEmpty()) vacuum = "Vacuum.R" + r + ".OK";
+    code += o.useVacuumFeedback ? "  M98 PwaitUntil(#" + vacuum + " == 1,500,10,\"Vacuum timeout\")\n" : "  M98 Pdelay(60)\n";
+    code += "  M98 PvisionComplete(" + camera + ", #" + p + "Pick.Token)\n"
+        "  G01 Z[#" + p + "SafeZ] F[#" + p + "TravelFeed]\n"
+        "  G01 X[#" + p + "PlaceX] Y[#" + p + "PlaceY] Z[#" + p + "SafeZ] F[#" + p + "TravelFeed]\n"
+        "  G01 Z[#" + p + "PlaceZ] F[#" + p + "PickFeed]\n  M05\n  M98 Pdelay(60)\n"
+        "  G01 Z[#" + p + "SafeZ] F[#" + p + "TravelFeed]\n ENDIF\nENDIF\n"
+        "M98 Pdelay(100)\nJUMP " + p + "_PICK_LOOP\n";
+    return code;
 }

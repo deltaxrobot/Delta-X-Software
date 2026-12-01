@@ -63,7 +63,7 @@ void Debug(int id, QString msg)
 
 void SoftwareLog(QString msg, bool isNewLine)
 {
-    if (msg == "")
+    if (msg.isEmpty() || !teSoftwareLog)
         return;
 
     if (teSoftwareLog) {

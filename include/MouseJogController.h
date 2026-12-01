@@ -10,6 +10,8 @@ class MouseJogController final : public QObject
 {
     Q_OBJECT
 public:
+    enum class State { Preparing, Ready, Following, Braking, Unavailable };
+    Q_ENUM(State)
     explicit MouseJogController(DeviceCommandBroker* broker, QString device, QObject* parent = nullptr);
     ~MouseJogController() override;
     bool start();
@@ -18,9 +20,11 @@ public:
     void endHold();
     void shutdown();
     bool ready() const { return m_ready; }
+    State state() const { return m_state; }
     void setSpeed(float speed);
 
 signals:
+    void stateChanged(MouseJogController::State state);
     void statusChanged(QString text);
     void remainingDistanceChanged(float distance);
     void streamMetricsChanged(int pending, double seconds);
@@ -31,6 +35,8 @@ private:
     void response(const QString& text);
     void tick();
     void fail(const QString& reason);
+    void updateState();
+    void setState(State state);
     DeviceCommandBroker* m_broker;
     QString m_device;
     QString m_owner;
@@ -42,4 +48,5 @@ private:
     bool m_leased = false;
     bool m_ready = false;
     bool m_held = false;
+    State m_state = State::Preparing;
 };

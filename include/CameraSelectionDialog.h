@@ -2,6 +2,7 @@
 #define CAMERASELECTIONDIALOG_H
 
 #include <QDialog>
+#include <QSet>
 #include <QVBoxLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -44,6 +45,10 @@ private slots:
     void onCameraItemDoubleClicked(QListWidgetItem* item);
 
 private:
+    void probeNextCamera();
+    void finishCameraScan();
+    int m_probeIndex = 0, m_verifiedOrdinal = 0;
+    QSet<int> m_matchedNativeCameras;
     void setupUI();
     void applyTheme();
     void createTitleBar();

@@ -12,11 +12,6 @@ void SmartDialog::SetType(int typeId)
 
 bool SmartDialog::PopUp(QString title, QString msg)
 {
-    QMessageBox* CloseUIBox = new QMessageBox();
-    QMessageBox::StandardButton resBtn = CloseUIBox->question(this, title, msg, QMessageBox::No | QMessageBox::Yes, QMessageBox::Yes);
-
-    if (resBtn == QMessageBox::Yes)
-        return true;
-    else
-        return false;
+    return QMessageBox::question(this, title, msg, QMessageBox::No | QMessageBox::Yes,
+                                 QMessageBox::Yes) == QMessageBox::Yes;
 }

@@ -6,6 +6,7 @@ class DeviceCommandBroker;
 class MouseJogController;
 class QDoubleSpinBox;
 class QCheckBox;
+class QComboBox;
 class RelativeMouseCapture;
 
 class MouseJogDialog final : public QDialog
@@ -20,11 +21,15 @@ protected:
     void done(int result) override;
 private:
     void endDrag();
+    void updateState();
+    void updateMode();
+    bool clickMode() const;
     MouseJogController* m_controller;
     QWidget* m_pad;
     QDoubleSpinBox* m_scale;
     QDoubleSpinBox* m_zStep;
     QCheckBox* m_continuous;
+    QComboBox* m_mode;
     RelativeMouseCapture* m_capture;
     QPointF m_lastPoint;
     bool m_dragging = false;
