@@ -1,5 +1,6 @@
 <RCC>
     <qresource prefix="/">
+        <file alias="updates/apply-desktop-update.ps1">tools/apply-desktop-update.ps1</file>
         <file>icon/theme/up-light.svg</file>
         <file>icon/theme/down-light.svg</file>
         <file>icon/theme/up-dark.svg</file>

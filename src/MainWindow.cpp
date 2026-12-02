@@ -7,6 +7,8 @@
 #include "GScriptCliBridge.h"
 #include "sdk/DeltaXVersion.h"
 #include <QStyle>
+#include <QMenuBar>
+#include <QStatusBar>
 
 
 MainWindow::MainWindow(QWidget *parent) :
@@ -30,6 +32,29 @@ MainWindow::MainWindow(QWidget *parent) :
 
     InitVariables();
     new GScriptCliBridge(SoftwareProjectManager, this);
+
+    auto* help = menuBar()->addMenu(tr("&Help"));
+    auto* checkUpdates = help->addAction(tr("Check for Updates..."));
+    help->addAction(tr("Update Settings..."), this, [this] { SetDefaultPage(PAGE_SETTING); });
+    DeltaXVersionManager = new VersionManager(this, checkUpdates);
+    auto& settings = SettingsManager::instance();
+    const auto syncUpdates = [this, &settings] {
+        DeltaXVersionManager->setAutomatic(settings.getGeneralSettings().checkUpdates);
+    };
+    connect(&settings, &SettingsManager::settingsLoaded, this, syncUpdates);
+    connect(&settings, &SettingsManager::settingsChanged, this,
+            [syncUpdates](const QString& category, const QString&) {
+        if (category == "General") syncUpdates();
+    });
+    connect(DeltaXVersionManager, &VersionManager::notice, this, [this](const QString& message) {
+        statusBar()->showMessage(message, 12000);
+    });
+    connect(DeltaXVersionManager, &VersionManager::restartRequested, this, [this] {
+        m_installUpdateOnClose = true;
+        close();
+        m_installUpdateOnClose = false;
+    });
+    syncUpdates();
 
     UiTheme::setControlRole(ui->pbStartSystem, QStringLiteral("success"));
     UiTheme::setControlRole(ui->pbStopSystem, QStringLiteral("danger"));
@@ -92,14 +117,6 @@ void MainWindow::InitVariables()
 //    timer1.start(5000);
 
     SetLoadingIconRun(true);
-
-    // ---- Check software version ----
-
-    DeltaXVersionManager = new VersionManager(this);
-    DeltaXVersionManager->CurrentVersion =
-        QString::fromLatin1(DeltaXVersion::Application);
-    DeltaXVersionManager->SoftwareName = "DeltaXSoftware";
-    DeltaXVersionManager->CheckNewVersion(true);
 
     // ----- Init Pointer -----
     SoftwareManager::GetInstance()->SoftwarePointer = this;
@@ -212,8 +229,24 @@ void MainWindow::closeEvent(QCloseEvent *event)
 {
     const auto projects = SoftwareProjectManager ? SoftwareProjectManager->RobotWindows
                                                  : QList<RobotWindow*>{};
-    if (!RobotWindow::confirmCloseWithPrograms(this, projects, tr("Close software"),
-                                               tr("Do you want to close the software?"))) {
+    const auto canUpdate = [this] {
+        if (!m_installUpdateOnClose || !SoftwareProjectManager) return true;
+        for (auto* project : SoftwareProjectManager->RobotWindows) {
+            if (project && !project->canRestartForUpdate()) {
+                QMessageBox::warning(this, tr("Software Update"),
+                    tr("Stop automation and disconnect all robot, conveyor and other control devices "
+                       "from Delta X before installing the update."));
+                return false;
+            }
+        }
+        return true;
+    };
+    if (!canUpdate() ||
+        !RobotWindow::confirmCloseWithPrograms(this, projects,
+            m_installUpdateOnClose ? tr("Install software update") : tr("Close software"),
+            m_installUpdateOnClose ? tr("Close Delta X to install the verified update?")
+                                   : tr("Do you want to close the software?")) ||
+        !canUpdate()) {
         event->ignore();
         return;
     }
@@ -223,6 +256,14 @@ void MainWindow::closeEvent(QCloseEvent *event)
         if (window)
             window->flushPendingUpdates();
     VariableManager::instance().saveToQSettings();
+    if (m_installUpdateOnClose) {
+        QString error;
+        if (!DeltaXVersionManager->launchInstaller(&error)) {
+            QMessageBox::warning(this, tr("Software Update"), error);
+            event->ignore();
+            return;
+        }
+    }
     qApp->exit();
     event->accept();
 }

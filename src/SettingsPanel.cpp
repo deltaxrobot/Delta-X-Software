@@ -68,7 +68,8 @@ void SettingsPanel::createGeneralSettingsTab()
     addSettingsRow(startupLayout, "Show startup tips:", m_chkStartupTip, "Show helpful tips when starting the application");
     
     m_chkCheckUpdates = new QCheckBox();
-    addSettingsRow(startupLayout, "Check for updates:", m_chkCheckUpdates, "Automatically check for software updates");
+    addSettingsRow(startupLayout, "Automatic updates:", m_chkCheckUpdates,
+                   "Check GitHub and download verified updates. Installation requires a confirmed restart.");
     
     contentLayout->addWidget(startupGroup);
     

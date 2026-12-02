@@ -357,3 +357,15 @@ QJsonObject RobotWindow::automationOperation(const QString& name, const QJsonObj
     if (json.isNull()) return failure("Variable is not representable as JSON.");
     return {{"event","variable"},{"key",key},{"type",value.typeName()},{"value",json}};
 }
+
+bool RobotWindow::canRestartForUpdate() const
+{
+    if (!m_onlineDevices.isEmpty() || !m_openingInventoryDevices.isEmpty() ||
+        !m_pendingGScriptStarts.isEmpty() ||
+        (m_cellSupervisor && !m_cellSupervisor->activeOwners().isEmpty()) ||
+        (m_deviceCommandBroker && m_deviceCommandBroker->pendingCommandCount() != 0))
+        return false;
+    for (auto* worker : GcodeScripts)
+        if (worker && worker->IsRunning()) return false;
+    return true;
+}

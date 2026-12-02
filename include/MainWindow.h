@@ -117,6 +117,7 @@ private slots:
 
 private:
     QTimer timer1;
+    bool m_installUpdateOnClose = false;
 
     void openProject(QString fullName);
 

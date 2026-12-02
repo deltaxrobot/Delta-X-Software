@@ -2,6 +2,7 @@ TEMPLATE = subdirs
 CONFIG += ordered
 
 SUBDIRS += \
+    update_release \
     cell_scene \
     mouse_jog \
     motion_time \
@@ -26,6 +27,7 @@ SUBDIRS += \
     industrial_camera_optional_runtime
 
 control_plane.file = $$PWD/control_plane/control_plane.pro
+update_release.file = $$PWD/update_release/update_release.pro
 cell_scene.file = $$PWD/cell_scene/cell_scene.pro
 mouse_jog.file = $$PWD/mouse_jog/mouse_jog.pro
 motion_time.file = $$PWD/motion_time/motion_time.pro

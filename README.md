@@ -19,6 +19,11 @@ Contributor entry points: [contribution guide](CONTRIBUTING.md),
 
 ## Quick start
 
+On Windows, install the [official x64 portable package](https://github.com/deltaxrobot/Delta-X-Software/releases/latest)
+in a writable folder. Starting with 2.1.0, use **Help > Check for Updates** or
+enable automatic downloads in **Help > Update Settings**. Verified updates
+install inside the app after a confirmed restart.
+
 The repository provides one entry point for Windows, Ubuntu, and macOS:
 
 ```bash

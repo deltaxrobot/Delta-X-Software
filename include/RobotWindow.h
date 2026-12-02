@@ -286,6 +286,7 @@ public slots:
     QString cellStateName() const;
     QString cellFaultReason() const;
     bool robotConnected() const;
+    bool canRestartForUpdate() const;
     void ActivateButtonByName(const QString &buttonName);
     void ActiveWidgetByName(QString type, QString name, QString action);
 

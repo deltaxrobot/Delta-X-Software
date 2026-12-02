@@ -297,6 +297,8 @@ $docsOutput = Join-Path $stagingDirectory 'docs'
 New-Item -ItemType Directory -Path $docsOutput | Out-Null
 $releaseDocs = @(
     'cli.md',
+    'mcp.md',
+    'releasing.md',
     'Delta-X-Multi-Robot-Installation-Calibration-Operation-Guide.docx',
     'camera-gige-usb3.md',
     'phone-camera.md',

@@ -5,6 +5,23 @@ semantic versioning after the first governed public release.
 
 ## Unreleased
 
+## [2.1.0] - 2026-12-02
+
+### Added
+
+- The official Windows x64 portable package can check GitHub Releases,
+  download and verify a new stable package, and install it at a confirmed
+  restart without opening a browser.
+- The local MCP interface exposes project, script, device, vision, tracking,
+  drawing, and plugin operations without requiring UI interaction.
+
+### Fixed
+
+- Mouse Control starts in pad mode on Windows and recovers safely when
+  relative capture fails or does not receive input.
+- The release workflow verifies the uploaded archive digest before publishing
+  it as the stable update.
+
 ### Delta X 2 move timing
 
 - Replace the Delta X 2 move-time estimate with `DeltaX2MotionModel`, a replica

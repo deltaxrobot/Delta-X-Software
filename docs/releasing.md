@@ -22,6 +22,28 @@ artifact is a clean, traceable output; it is not a copy of a developer's
 
 6. Merge through the protected release branch, then create and push the matching
    `v<version>` tag. The release workflow repeats Windows tests before publishing.
+   It uploads to a draft, verifies both asset digests against the archives built
+   by the job, then publishes the release as latest. Do not add a stable release
+   with a missing Windows ZIP or missing GitHub SHA-256 asset digest.
+
+## In-app updates
+
+Install the official Windows x64 portable ZIP in a writable local folder once.
+After that, the application checks stable GitHub Releases on startup and every
+six hours when automatic updates are enabled. **Help > Check for Updates**
+checks immediately. A trusted GitHub download is streamed to the cache and its
+size and SHA-256 are verified before the app offers **Restart to install**.
+
+Stop programs, put the physical cell in a safe state, and disconnect the
+control devices before confirming the restart. The app will not stop or
+restart the cell for you. The updater waits for normal shutdown, verifies
+the archive again, keeps a backup of the replaced files and reopens Delta X.
+Settings, user files and edited example programs are not overwritten.
+
+Source and developer builds, customized industrial packages, macOS and Linux
+are not in-app installation targets. This workflow publishes Windows x64 only.
+The 2.1.0 public portable package is the first package with this updater;
+older versions need to move to it once before in-app upgrades are available.
 
 ## Public artifact boundary
 

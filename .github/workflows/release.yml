@@ -80,6 +80,9 @@ jobs:
           --build-root build-tests-release
           --opencv-dir "$env:DELTA_X_OPENCV_DIR"
 
+      - name: Verify portable updater transactions
+        run: python -m unittest discover -s tests/tooling -p test_desktop_update.py -v
+
       - name: Configure application
         shell: pwsh
         run: >-
@@ -125,10 +128,31 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $version = (Get-Content VERSION.txt -Raw).Trim()
-          gh release create "$env:GITHUB_REF_NAME" `
-            "${{ steps.package.outputs.archive }}" `
-            "${{ steps.package.outputs.hash-file }}" `
-            --verify-tag `
-            --generate-notes `
-            --title "Delta X Software $version"
+          $tag = $env:GITHUB_REF_NAME
+          $archive = "${{ steps.package.outputs.archive }}"
+          $checksum = "${{ steps.package.outputs.hash-file }}"
+          $draft = gh release view $tag --json isDraft 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            if (-not ($draft | ConvertFrom-Json).isDraft) { throw "Release $tag is already published." }
+          } else {
+            gh release create $tag --draft --verify-tag --generate-notes --title "Delta X Software $version"
+            if ($LASTEXITCODE -ne 0) { throw 'Could not create release draft.' }
+          }
+          gh release upload $tag $archive $checksum --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Release upload failed.' }
+          $releaseId = gh release view $tag --json databaseId --jq .databaseId
+          if ($LASTEXITCODE -ne 0 -or $releaseId -notmatch '^\d+$') { throw 'Could not find the release draft ID.' }
+          $uploaded = gh api "repos/$env:GITHUB_REPOSITORY/releases/$releaseId"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not verify uploaded release.' }
+          $assets = ($uploaded | ConvertFrom-Json).assets
+          foreach ($file in $archive, $checksum) {
+            $asset = @($assets | Where-Object { $_.name -eq [IO.Path]::GetFileName($file) })
+            $digest = 'sha256:' + (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($asset.Count -ne 1 -or $asset[0].state -ne 'uploaded' -or $asset[0].digest -ne $digest) {
+              throw "Uploaded digest is missing or incorrect: $file"
+            }
+          }
+          gh release edit $tag --draft=false --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Could not publish the verified release.' }

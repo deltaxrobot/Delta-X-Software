@@ -25,6 +25,7 @@ class TestProject:
 
 
 TEST_PROJECTS = (
+    TestProject("update_release", "tst_update_release", "tests/update_release/update_release.pro"),
     TestProject("cell_scene", "tst_cell_scene", "tests/cell_scene/cell_scene.pro"),
     TestProject("mouse_jog", "tst_mouse_jog", "tests/mouse_jog/mouse_jog.pro"),
     TestProject("motion_time", "tst_motion_time", "tests/motion_time/motion_time.pro"),
