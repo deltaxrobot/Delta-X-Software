@@ -26,6 +26,14 @@ artifact is a clean, traceable output; it is not a copy of a developer's
    by the job, then publishes the release as latest. Do not add a stable release
    with a missing Windows ZIP or missing GitHub SHA-256 asset digest.
 
+If runner setup fails before publishing, fix the workflow on the release
+branch and dispatch it with the existing tag as `release_tag`. It checks out
+and packages the tagged source rather than moving the tag:
+
+```bash
+gh workflow run release.yml --ref Windows-PC -f release_tag=v2.1.0
+```
+
 ## In-app updates
 
 Install the official Windows x64 portable ZIP in a writable local folder once.

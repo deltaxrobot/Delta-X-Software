@@ -2,6 +2,11 @@ name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing version tag to publish (leave blank for package verification only)
+        type: string
+        required: false
   push:
     tags:
       - 'v*'
@@ -10,18 +15,21 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.release_tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   windows-release:
     name: Verify and package Windows x64
     runs-on: windows-2022
+    env:
+      RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
     steps:
       - name: Check out source
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -40,8 +48,9 @@ jobs:
           host: windows
           target: desktop
           arch: win64_msvc2022_64
-          modules: qtmultimedia qtserialport qtsvg
+          modules: qtmultimedia qtserialport
           cache: true
+          setup-python: false
 
       - name: Restore governed dependency cache
         uses: actions/cache@v4
@@ -65,8 +74,8 @@ jobs:
         shell: pwsh
         run: |
           python tools/check-repository.py
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            python tools/check-release.py --tag $env:GITHUB_REF_NAME
+          if ($env:RELEASE_TAG) {
+            python tools/check-release.py --tag $env:RELEASE_TAG
           } else {
             python tools/check-release.py
           }
@@ -123,14 +132,14 @@ jobs:
           retention-days: 30
 
       - name: Publish tagged GitHub release
-        if: github.ref_type == 'tag'
+        if: env.RELEASE_TAG != ''
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           $version = (Get-Content VERSION.txt -Raw).Trim()
-          $tag = $env:GITHUB_REF_NAME
+          $tag = $env:RELEASE_TAG
           $archive = "${{ steps.package.outputs.archive }}"
           $checksum = "${{ steps.package.outputs.hash-file }}"
           $draft = gh release view $tag --json isDraft 2>$null
