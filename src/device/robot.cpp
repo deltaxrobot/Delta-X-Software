@@ -573,26 +573,25 @@ void Robot::trackDeltaX2Command(const QString& gcode)
         return;
 
     using namespace Delta::Motion::X2;
+    const double submittedAtUs = deltaX2NowUs();
     const MoveTiming timing = x2Firmware.applyLine(gcode.toStdString());
     if (timing.status != MoveStatus::Moved)
         return;
 
     // The firmware prints "Ok" before a move ends (AlmostDone), so the next
     // move is usually queued behind it and starts when the timer reaches it.
-    const double nowUs = deltaX2NowUs();
-    const double startUs = std::max(nowUs + serialTransferUs(static_cast<std::size_t>(gcode.size()) + 1),
+    const double startUs = std::max(submittedAtUs + serialTransferUs(static_cast<std::size_t>(gcode.size()) + 1),
                                     x2MotionEndsAtUs);
     x2MotionEndsAtUs = startUs + timing.motionUs;
 }
 
-double Robot::deltaX2ArrivalSeconds(const QString& moveCommand, bool* reachable) const
+double Robot::deltaX2ArrivalSeconds(const QString& moveCommand, double queuedUs, bool* reachable) const
 {
     using namespace Delta::Motion::X2;
     const MoveTiming timing = x2Firmware.previewLine(moveCommand.toStdString());
 
-    const double nowUs = deltaX2NowUs();
-    const double startUs = std::max(nowUs + serialTransferUs(static_cast<std::size_t>(moveCommand.size()) + 1),
-                                    x2MotionEndsAtUs);
+    const double startDelayUs = std::max(serialTransferUs(static_cast<std::size_t>(moveCommand.size()) + 1),
+                                         queuedUs);
 
     double motionUs = 0.0;
     bool accepted = true;
@@ -620,14 +619,17 @@ double Robot::deltaX2ArrivalSeconds(const QString& moveCommand, bool* reachable)
     }
     if (reachable)
         *reachable = accepted;
-    return (startUs - nowUs + motionUs) / 1e6;
+    return (startDelayUs + motionUs) / 1e6;
 }
 
 QString Robot::deltaX2SyncCommand(const QVector3D& position, const QString& original) const
 {
     // Keep the rotation (W) and speed (F) of the original line: the firmware
     // uses F for this move and the timing replica must see the same value.
-    QString command = QString("G01 X%1 Y%2 Z%3").arg(position.x()).arg(position.y()).arg(position.z());
+    // Keep decimal precision stable: dropping trailing zeros changes UART
+    // arrival time for otherwise adjacent targets and can create false roots.
+    QString command = QString("G01 X%1 Y%2 Z%3")
+        .arg(position.x(), 0, 'f', 4).arg(position.y(), 0, 'f', 4).arg(position.z(), 0, 'f', 4);
     const QStringList words = original.split(' ', Qt::SkipEmptyParts);
     for (const QString& word : words) {
         if (word.startsWith('W') || word.startsWith('F'))
@@ -642,32 +644,54 @@ QVector3D Robot::calculateSyncPositionDeltaX2(const QString& original, QVector3D
     // Find t such that the robot, sent to objectPos + v * t now, arrives after t.
     // Once the predicted target leaves the reachable cell the firmware rejects
     // the line anyway, and further iterations only move it farther away.
+    // All trial commands refer to the same observation and queue snapshot.
+    const double queuedUs = std::max(0.0, x2MotionEndsAtUs - deltaX2NowUs());
     bool reachable = true;
-    double t = deltaX2ArrivalSeconds(deltaX2SyncCommand(objectPos, original), &reachable);
+    double t = deltaX2ArrivalSeconds(deltaX2SyncCommand(objectPos, original), queuedUs, &reachable);
     if (!reachable)
         return objectPos + beltVelocity * static_cast<float>(t);
 
-    // The firmware's arrival time moves in whole interrupts, so a target built
-    // from the latest t may land on another step than the one evaluated. Return
-    // an evaluated target instead: sent to objectPos + v * t, it arrives at
-    // `next`, so its error along the belt is |v| * |next - t|.
+    // Timer/step quantization can make fixed-point iteration oscillate across
+    // a jump. Once residuals straddle zero, refine the bracket and retain the
+    // best evaluated command even when there is no exact fixed point.
     QVector3D best = objectPos;
     double bestResidual = t;
+    struct Sample { double time, error; };
+    Sample previous{0.0, t}, lower{}, upper{};
+    bool bracketed = false;
     for (int iteration = 0; iteration < kSyncIterationLimit; ++iteration) {
         const QVector3D estimate = objectPos + beltVelocity * static_cast<float>(t);
-        const double next = deltaX2ArrivalSeconds(deltaX2SyncCommand(estimate, original), &reachable);
+        const double next = deltaX2ArrivalSeconds(deltaX2SyncCommand(estimate, original), queuedUs, &reachable);
         if (!std::isfinite(next))
             break;
         if (!reachable)  // the part leaves the cell first; let the firmware reject it
             return objectPos + beltVelocity * static_cast<float>(next);
-        const double residual = std::abs(next - t);
+        const Sample sample{t, next - t};
+        const double residual = std::abs(sample.error);
         if (residual < bestResidual) {
             bestResidual = residual;
             best = estimate;
         }
         if (residual < tolerance)
             break;
-        t = next;
+        if (bracketed) {
+            if ((sample.error < 0) == (lower.error < 0))
+                lower = sample;
+            else
+                upper = sample;
+        } else if ((sample.error < 0) != (previous.error < 0)) {
+            bracketed = true;
+            lower = sample.time < previous.time ? sample : previous;
+            upper = sample.time < previous.time ? previous : sample;
+        }
+        previous = sample;
+        if (bracketed) {
+            if (upper.time - lower.time < 1e-7)
+                break;
+            t = (lower.time + upper.time) * 0.5;
+        } else {
+            t = next;
+        }
     }
     return best;
 }

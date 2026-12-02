@@ -82,10 +82,10 @@ private:
 
     void trackDeltaX2Command(const QString& gcode);
     double deltaX2NowUs() const;
-    double deltaX2ArrivalSeconds(const QString& moveCommand, bool* reachable = nullptr) const;
+    double deltaX2ArrivalSeconds(const QString& moveCommand, double queuedUs, bool* reachable) const;
     QString deltaX2SyncCommand(const QVector3D& position, const QString& original) const;
     QVector3D calculateSyncPositionDeltaX2(const QString& original, QVector3D objectPos, QVector3D beltVelocity,
-                                           double tolerance = 1e-4);
+                                           double tolerance = 1e-6);
 
 };
 

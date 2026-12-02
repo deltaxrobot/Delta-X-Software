@@ -80,9 +80,14 @@ t = max(UART transfer of the line, rest of the queued move) + lastStepUs
 ```
 
 The rewritten line keeps the original `W` and `F`; the firmware uses that `F`
-for the move, so the prediction uses it too. The search stops after 64 steps or
-when the predicted target leaves the reachable cell, which the firmware would
-reject anyway.
+for the move, so the prediction uses it too. XYZ is sent with four decimal
+places so dropping trailing zeros cannot change the predicted UART time
+between adjacent candidates. Each trial uses the same queue
+snapshot. If trial times straddle the solution, the search refines that interval
+instead of alternating between firmware timer steps. It retains the evaluated
+target with the smallest timing error, including when timer quantization makes
+an exact solution impossible. The search stops after at most 64 refinement
+steps or if the predicted target leaves the reachable cell.
 
 ## Accuracy and limits
 

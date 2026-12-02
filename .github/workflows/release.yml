@@ -84,6 +84,7 @@ jobs:
         shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
+          CL: /MP4
         run: >-
           python tools/run-tests.py
           --build-root build-tests-release
@@ -99,7 +100,7 @@ jobs:
           -DOpenCV_DIR="$env:DELTA_X_OPENCV_DIR"
 
       - name: Build application
-        run: cmake --build --preset developer-release --parallel 2
+        run: cmake --build --preset developer-release --parallel 4
 
       - name: Create and verify public package
         id: package
@@ -138,6 +139,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
           $version = (Get-Content VERSION.txt -Raw).Trim()
           $tag = $env:RELEASE_TAG
           $archive = "${{ steps.package.outputs.archive }}"

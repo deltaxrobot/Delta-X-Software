@@ -13,7 +13,9 @@
 #include "DeltaX2MotionModel.h"
 #include "SerialPortIdentity.h"
 #include <QRegularExpression>
+#include <algorithm>
 #include <cmath>
+#include <limits>
 
 #ifdef Q_OS_UNIX
 #include <cerrno>
@@ -172,9 +174,27 @@ void DeviceStateTest::deltaX2SyncTargetsTheFirmwareArrivalTime()
     const MoveTiming idleMove = replica.previewLine(idle.toStdString());
     QCOMPARE(idleMove.status, MoveStatus::Moved);
     const double expected = (serialTransferUs(static_cast<std::size_t>(idle.size()) + 1) + idleMove.lastStepUs) / 1e6;
-    // Y is printed with six significant digits (0.001 mm at 100 mm/s = 10 us).
-    QVERIFY2(std::abs(idleSeconds - expected) < 2e-4,
-             qPrintable(QStringLiteral("%1 vs %2 (%3)").arg(idleSeconds).arg(expected).arg(idle)));
+    // The queued move uses the live clock, so its committed pose can vary
+    // slightly. For this fixture the idle intercept lies in [-36.10, -35.80]
+    // mm; enumerate the wire's 0.0001 mm resolution there independently.
+    // Across a firmware-timer jump, an exact fixed point may not exist.
+    double optimalError = std::numeric_limits<double>::infinity();
+    for (int units = -361000; units <= -358000; ++units) {
+        const float y = units / 10000.0f;
+        const QString candidate = QString("G01 X-30.0000 Y%1 Z-360.0000 F700").arg(y, 0, 'f', 4);
+        const auto timing = replica.previewLine(candidate.toStdString());
+        if (timing.status != MoveStatus::Moved)
+            continue;
+        const double intercept = (sentPosition(candidate).y() + 60.0) / 100.0;
+        const double arrival = (serialTransferUs(static_cast<std::size_t>(candidate.size()) + 1)
+                                + timing.lastStepUs) / 1e6;
+        optimalError = std::min(optimalError, std::abs(intercept - arrival));
+    }
+    QVERIFY(idleTarget.y() >= -36.10f && idleTarget.y() <= -35.80f);
+    QVERIFY2(std::abs(idleSeconds - expected) <= optimalError + 2e-6,
+             qPrintable(QStringLiteral("%1 vs %2; minimum error %3 (%4, after %5)")
+                            .arg(idleSeconds, 0, 'f', 8).arg(expected, 0, 'f', 8)
+                            .arg(optimalError, 0, 'f', 8).arg(idle, queued)));
 }
 
 void DeviceStateTest::syncSearchStopsForBeltsFasterThanTheRobot()

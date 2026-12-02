@@ -5,6 +5,17 @@ semantic versioning after the first governed public release.
 
 ## Unreleased
 
+## [2.1.1] - 2026-12-02
+
+### Fixed
+
+- Refine Delta X 2 conveyor synchronization when the firmware timer
+  quantization makes arrival-time prediction alternate between two estimates.
+  Evaluate every candidate against the same motion-queue snapshot and retain
+  the best evaluated target.
+- Fix OpenCV 5 chessboard header compatibility and allow the Windows release
+  workflow to retry packaging an existing tag without moving it.
+
 ## [2.1.0] - 2026-12-02
 
 ### Added

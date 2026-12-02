@@ -31,7 +31,7 @@ branch and dispatch it with the existing tag as `release_tag`. It checks out
 and packages the tagged source rather than moving the tag:
 
 ```bash
-gh workflow run release.yml --ref Windows-PC -f release_tag=v2.1.0
+gh workflow run release.yml --ref Windows-PC -f release_tag=v2.1.1
 ```
 
 ## In-app updates
@@ -50,7 +50,7 @@ Settings, user files and edited example programs are not overwritten.
 
 Source and developer builds, customized industrial packages, macOS and Linux
 are not in-app installation targets. This workflow publishes Windows x64 only.
-The 2.1.0 public portable package is the first package with this updater;
+The 2.1.1 public portable package is the first package with this updater;
 older versions need to move to it once before in-app upgrades are available.
 
 ## Public artifact boundary
