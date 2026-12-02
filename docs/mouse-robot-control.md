@@ -10,16 +10,19 @@ its committed motion, braking tail and profile reset have completed.
 - Release, lose window focus or press Esc to brake and stop.
 - After stopping, press again to establish a new cursor/robot origin.
 
-On Windows, **Continuous mouse capture** is enabled by default. While holding,
-the cursor is hidden and raw relative mouse movement continues beyond the pad
-or screen edges. XY sensitivity defaults to 0.15 mm per raw mouse count;
+**Pad mode is the default.** Sensitivity is mm per screen pixel and leaving
+the pad stops motion. Release and press again inside the pad to continue.
+
+On Windows, enable **Continuous mouse capture** to use raw relative movement
+beyond the pad or screen edges. The cursor is not locked or hidden. XY sensitivity
+defaults to 0.15 mm per raw mouse count;
 100 counts requests 15 mm independent of event batching. Physical mouse travel
 depends on the mouse DPI, not Windows pointer acceleration. Start with small
 movements and a low sensitivity when testing a different mouse.
 
-Uncheck continuous capture to use pad mode, also used on other platforms.
-In pad mode, sensitivity is mm per screen pixel and leaving the pad stops motion.
-Release and press again inside the pad to continue moving farther.
+If Windows capture cannot start, or normal mouse events arrive without the
+corresponding raw input, the dialog reports the problem and returns to pad
+mode. The current hold is cancelled; release and press again before moving.
 
 Wheel Z defaults to 1 mm per notch in both modes. The
 requested feed limit defaults to 100 mm/s (adjustable 10-150 mm/s). Actual

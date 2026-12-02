@@ -83,8 +83,16 @@ void MouseJogController::response(const QString& text)
 }
 bool MouseJogController::beginHold()
 {
-    if (!m_ready || !m_stream || !m_stream->idle() || m_broker->cellState() != QStringLiteral("Ready"))
+    if (!m_ready || !m_stream)
         return false;
+    if (m_broker->cellState() != QStringLiteral("Ready")) {
+        fail(tr("Cell is not Ready. Mouse control stopped."));
+        return false;
+    }
+    if (!m_stream->idle()) {
+        emit statusChanged(tr("The previous move is still finishing. Release and press again once it stops."));
+        return false;
+    }
     m_target = m_position;
     m_held = true;
     emit remainingDistanceChanged(0);

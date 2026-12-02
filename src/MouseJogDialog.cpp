@@ -1,6 +1,7 @@
 #include "MouseJogDialog.h"
 #include "MouseJogController.h"
 #include "RelativeMouseCapture.h"
+#include <QDebug>
 #include <QtWidgets>
 
 MouseJogDialog::MouseJogDialog(DeviceCommandBroker* broker, const QString& device, QWidget* parent,
@@ -14,7 +15,7 @@ MouseJogDialog::MouseJogDialog(DeviceCommandBroker* broker, const QString& devic
     m_capture->setParent(this);
     auto* layout = new QVBoxLayout(this);
     auto* instructions = new QLabel(tr("Hold the LEFT button in the pad and move for X/Y; scroll for Z. "
-        "Continuous capture hides the cursor and removes the pad/screen-edge limit. "
+        "Pad mode is the default. Continuous capture is optional and works at the screen edge. "
         "Release, press Esc or switch windows to brake and stop."), this);
     instructions->setWordWrap(true);
     layout->addWidget(instructions);
@@ -24,7 +25,6 @@ MouseJogDialog::MouseJogDialog(DeviceCommandBroker* broker, const QString& devic
     layout->addWidget(follower);
     m_continuous = new QCheckBox(tr("Continuous mouse capture (no pad or screen-edge limit)"), this);
     m_continuous->setObjectName(QStringLiteral("mouseJogContinuous"));
-    m_continuous->setChecked(m_capture->available());
     m_continuous->setEnabled(m_capture->available());
     if (!m_capture->available()) m_continuous->setToolTip(tr("Continuous capture is available on Windows. Pad mode remains available."));
     layout->addWidget(m_continuous);
@@ -55,8 +55,7 @@ MouseJogDialog::MouseJogDialog(DeviceCommandBroker* broker, const QString& devic
     connect(speed, QOverload<double>::of(&QDoubleSpinBox::valueChanged), this,
             [this](double value) { m_controller->setSpeed(float(value)); });
     layout->addLayout(form);
-    auto* pad = new QLabel(tr("Hold + move\n\nContinuous mode: keep moving without an edge limit\n"
-                             "X: left / right    Y: down / up    Z: wheel"), this);
+    auto* pad = new QLabel(tr("Hold + move\n\nX: left / right    Y: down / up    Z: wheel"), this);
     pad->setObjectName(QStringLiteral("mouseJogPad"));
     pad->setAlignment(Qt::AlignCenter);
     pad->setFrameStyle(QFrame::StyledPanel | QFrame::Sunken);
@@ -65,9 +64,39 @@ MouseJogDialog::MouseJogDialog(DeviceCommandBroker* broker, const QString& devic
     pad->setCursor(Qt::CrossCursor);
     m_pad = pad;
     m_pad->installEventFilter(this);
-    connect(m_capture, &RelativeMouseCapture::moved, this, [this](QPoint delta) {
+    m_rawInputTimer.setSingleShot(true);
+    m_rawInputTimer.setTimerType(Qt::PreciseTimer);
+    m_rawInputTimer.setInterval(8);
+    m_rawStartupTimer.setSingleShot(true);
+    m_rawStartupTimer.setInterval(150);
+    connect(&m_rawStartupTimer, &QTimer::timeout, this, [this] {
+        if (m_dragging && m_capture->active() && !m_rawInputSeen)
+            fallBackToPad(tr("Windows capture did not deliver mouse input."));
+    });
+    connect(&m_rawInputTimer, &QTimer::timeout, this, [this] {
+        const auto counts = m_pendingRawCounts;
+        const auto wheel = m_pendingRawWheel;
+        m_pendingRawCounts = {};
+        m_pendingRawWheel = 0;
         if (m_dragging && m_capture->active())
-            m_controller->addInput(float(delta.x() * m_scale->value()), float(-delta.y() * m_scale->value()), 0);
+            m_controller->addInput(float(counts.x() * m_scale->value()), float(-counts.y() * m_scale->value()),
+                                   float(wheel / 120.0 * m_zStep->value()));
+    });
+    const auto queueRaw = [this](const QPointF& counts, int wheel) {
+        if (!m_dragging || !m_capture->active())
+            return;
+        m_rawInputSeen = true;
+        m_rawStartupTimer.stop();
+        m_pendingRawCounts += counts;
+        m_pendingRawWheel += wheel;
+        if (!m_rawInputTimer.isActive())
+            m_rawInputTimer.start();
+    };
+    connect(m_capture, &RelativeMouseCapture::moved, this, [queueRaw](QPoint delta) {
+        queueRaw(delta, 0);
+    });
+    connect(m_capture, &RelativeMouseCapture::scrolled, this, [queueRaw](int delta) {
+        queueRaw({}, delta);
     });
     connect(m_capture, &RelativeMouseCapture::released, this, &MouseJogDialog::endDrag);
     layout->addWidget(pad, 1);
@@ -76,13 +105,13 @@ MouseJogDialog::MouseJogDialog(DeviceCommandBroker* broker, const QString& devic
     status->setWordWrap(true);
     layout->addWidget(status);
     connect(m_controller, &MouseJogController::statusChanged, status, &QLabel::setText);
+    connect(m_controller, &MouseJogController::statusChanged, this, [device](const QString& text) {
+        qDebug().noquote() << "Mouse Control" << device << ":" << text;
+    });
     connect(m_controller, &MouseJogController::statusChanged, this, [this]() {
         if (m_dragging && !m_controller->ready()) endDrag();
     });
-    connect(m_capture, &RelativeMouseCapture::failed, this, [this, status](const QString& reason) {
-        endDrag();
-        status->setText(reason);
-    });
+    connect(m_capture, &RelativeMouseCapture::failed, this, &MouseJogDialog::fallBackToPad);
     auto* remaining = new QLabel(tr("Remaining to mouse target: 0.00 mm"), this);
     remaining->setObjectName(QStringLiteral("mouseJogRemaining"));
     layout->addWidget(remaining);
@@ -123,8 +152,28 @@ MouseJogDialog::~MouseJogDialog() { endDrag(); }
 void MouseJogDialog::endDrag()
 {
     m_dragging = false;
+    m_rawInputTimer.stop();
+    m_rawStartupTimer.stop();
+    m_rawInputSeen = false;
+    m_pendingRawCounts = {};
+    m_pendingRawWheel = 0;
     m_capture->stop();
     m_controller->endHold();
+}
+
+void MouseJogDialog::fallBackToPad(const QString& reason)
+{
+    endDrag();
+    m_continuous->setChecked(false);
+    findChild<QLabel*>(QStringLiteral("mouseJogStatus"))->setText(
+        tr("%1 Pad mode selected. Release and press again to move.").arg(reason));
+    qWarning().noquote() << "Mouse Control:" << reason;
+}
+
+void MouseJogDialog::noteLegacyInput()
+{
+    if (!m_rawInputSeen && m_capture->active() && !m_rawStartupTimer.isActive())
+        m_rawStartupTimer.start();
 }
 
 bool MouseJogDialog::eventFilter(QObject* watched, QEvent* event)
@@ -137,19 +186,19 @@ bool MouseJogDialog::eventFilter(QObject* watched, QEvent* event)
             m_lastPoint = mouse->position();
             m_dragging = m_controller->beginHold();
             if (m_dragging && m_continuous->isChecked() && !m_capture->start(m_pad)) {
-                endDrag();
-                findChild<QLabel*>(QStringLiteral("mouseJogStatus"))->setText(
-                    tr("Could not capture the mouse. Uncheck continuous capture to use pad mode."));
+                fallBackToPad(tr("Could not capture the mouse."));
             }
             return true;
         }
     } else if (event->type() == QEvent::MouseMove && m_dragging) {
         auto* mouse = static_cast<QMouseEvent*>(event);
-        if (!(mouse->buttons() & Qt::LeftButton)) {
-            endDrag();
-        } else if (m_capture->active()) {
-            // Raw input is authoritative; do not count the legacy move twice.
+        if (m_continuous->isChecked()) {
+            // Windows release/focus monitoring is authoritative in raw mode.
+            if (mouse->position() != m_lastPoint)
+                noteLegacyInput();
             return true;
+        } else if (!(mouse->buttons() & Qt::LeftButton)) {
+            endDrag();
         } else if (!m_pad->rect().contains(mouse->position().toPoint())) {
             endDrag();
         } else {
@@ -161,15 +210,17 @@ bool MouseJogDialog::eventFilter(QObject* watched, QEvent* event)
         return true;
     } else if (event->type() == QEvent::Wheel) {
         auto* wheel = static_cast<QWheelEvent*>(event);
-        // Windows can report NoButton for wheel events while the pad owns an
-        // explicit mouse grab. m_dragging already proves that a valid hold is
-        // active and is cleared on release, focus loss, Esc and capture faults.
-        if (m_dragging)
-            m_controller->addInput(0, 0, float(wheel->angleDelta().y() / 120.0 * m_zStep->value()));
+        if (m_dragging && wheel->angleDelta().y()) {
+            if (m_continuous->isChecked())
+                noteLegacyInput();
+            else
+                m_controller->addInput(0, 0, float(wheel->angleDelta().y() / 120.0 * m_zStep->value()));
+        }
         event->accept();
         return true;
-    } else if (event->type() == QEvent::MouseButtonRelease ||
-               (event->type() == QEvent::Leave && !m_capture->active()) ||
+    } else if ((event->type() == QEvent::MouseButtonRelease &&
+                static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) ||
+               (event->type() == QEvent::Leave && !m_continuous->isChecked()) ||
                event->type() == QEvent::UngrabMouse) {
         endDrag();
     }

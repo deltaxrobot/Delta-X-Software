@@ -20,6 +20,7 @@ public:
     bool nativeEventFilter(const QByteArray& type, void* message, qintptr* result) override;
 signals:
     void moved(QPoint counts);
+    void scrolled(int angleDelta);
     void released();
     void failed(QString reason);
 protected:

@@ -2,6 +2,9 @@
 #include <QLabel>
 #include <QCheckBox>
 #include <QDoubleSpinBox>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 #include "RelativeMouseCapture.h"
 #include <limits>
 #include <cmath>
@@ -17,6 +20,7 @@ public:
     bool start(QWidget*) override { m_active = canStart; return m_active; }
     void stop() override { m_active = false; }
     void move(QPoint counts) { if (m_active) emit moved(counts); }
+    void scroll(int angleDelta) { if (m_active) emit scrolled(angleDelta); }
     bool canStart = true;
 };
 double value(const QString& command, QChar key)
@@ -532,6 +536,7 @@ private slots:
         DeviceCommandBroker broker;
         RobotEmulator robot(broker);
         MouseJogDialog dialog(&broker, "robot1");
+        QVERIFY(!dialog.findChild<QCheckBox*>("mouseJogContinuous")->isChecked());
         dialog.show();
         QTRY_VERIFY(broker.hasActiveCommand("robot1"));
         broker.HandleDeviceResponse("robot1", "Ok");
@@ -542,8 +547,7 @@ private slots:
         QTest::mousePress(pad, Qt::LeftButton, Qt::NoModifier, QPoint(60, 80));
         QMouseEvent move(QEvent::MouseMove, QPointF(70, 60), QPointF(70, 60), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
         QApplication::sendEvent(pad, &move);
-        // Native Windows capture can deliver wheel with NoButton even though
-        // the left-button hold is still active.
+        // A wheel event need not repeat the left-button state.
         QWheelEvent wheel(QPointF(70, 60), QPointF(70, 60), QPoint(), QPoint(0, 120), Qt::NoButton,
                           Qt::NoModifier, Qt::NoScrollPhase, false);
         QApplication::sendEvent(pad, &wheel);
@@ -573,6 +577,7 @@ private slots:
         RobotEmulator robot(broker);
         auto* capture = new FakeMouseCapture;
         MouseJogDialog dialog(&broker, "robot1", nullptr, capture);
+        dialog.findChild<QCheckBox*>("mouseJogContinuous")->setChecked(true);
         dialog.show();
         QTRY_VERIFY(broker.hasActiveCommand("robot1"));
         broker.HandleDeviceResponse("robot1", "Ok");
@@ -609,6 +614,7 @@ private slots:
         RobotEmulator robot(broker);
         auto* capture = new FakeMouseCapture;
         MouseJogDialog dialog(&broker, "robot1", nullptr, capture);
+        dialog.findChild<QCheckBox*>("mouseJogContinuous")->setChecked(true);
         dialog.show();
         QTRY_VERIFY(broker.hasActiveCommand("robot1"));
         broker.HandleDeviceResponse("robot1", "Ok");
@@ -630,12 +636,83 @@ private slots:
         QVERIFY(!capture->active());
         QVERIFY(!dialog.isVisible());
     }
-    void continuousCaptureFailureDoesNotMoveRobot() {
+    void rawBurstsKeepTheirDisplacementAndReleaseDiscardsPendingInput() {
         DeviceCommandBroker broker;
         RobotEmulator robot(broker);
         auto* capture = new FakeMouseCapture;
-        capture->canStart = false;
         MouseJogDialog dialog(&broker, "robot1", nullptr, capture);
+        dialog.findChild<QCheckBox*>("mouseJogContinuous")->setChecked(true);
+        dialog.show();
+        QTRY_VERIFY(broker.hasActiveCommand("robot1"));
+        broker.HandleDeviceResponse("robot1", "Ok");
+        broker.HandleDeviceResponse("robot1", "Ok");
+        broker.HandleDeviceResponse("robot1", "10,20,-300");
+        auto* pad = dialog.findChild<QLabel*>("mouseJogPad");
+        QVERIFY(pad);
+
+        QTest::mousePress(pad, Qt::LeftButton, Qt::NoModifier, QPoint(60, 80));
+        for (int i = 0; i < 2000; ++i) capture->move(QPoint(1, 0));
+        QTest::mouseRelease(pad, Qt::LeftButton, Qt::NoModifier, QPoint(60, 80));
+        QTest::qWait(40);
+        QVERIFY(robot.commands.isEmpty());
+
+        QTest::mousePress(pad, Qt::LeftButton, Qt::NoModifier, QPoint(60, 80));
+        QMouseEvent legacy(QEvent::MouseMove, QPointF(90, 70), QPointF(90, 70),
+                           Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(pad, &legacy);
+        QVERIFY(capture->active());
+        for (int i = 0; i < 1000; ++i) {
+            capture->move(QPoint(1, -1));
+            capture->move(QPoint(-1, 1));
+        }
+        for (int i = 0; i < 60; ++i) capture->move(QPoint(1, 0));
+        capture->scroll(120);
+        QWheelEvent legacyWheel(QPointF(90, 70), QPointF(90, 70), QPoint(), QPoint(0, 120),
+                                Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(pad, &legacyWheel);
+        QTRY_VERIFY_WITH_TIMEOUT((robot.position - QVector3D(19, 20, -299)).length() < 0.01f, 4000);
+        QTest::keyClick(&dialog, Qt::Key_Escape);
+        QVERIFY(!capture->active());
+    }
+    void nativeWindowsCaptureDoesNotLockTheCursor() {
+#ifdef Q_OS_WIN
+        RelativeMouseCapture capture;
+        if (!capture.available()) QSKIP("Requires the native Windows Qt platform.");
+        QWidget pad;
+        pad.resize(160, 100);
+        pad.show();
+        pad.activateWindow();
+        const auto window = reinterpret_cast<HWND>(pad.winId());
+        if (!QTest::qWaitFor([window] { return GetForegroundWindow() == window; }, 2000))
+            QSKIP("Windows did not grant foreground focus to the test window.");
+        if (GetAsyncKeyState(VK_LBUTTON) & 0x8000) QSKIP("Run with the physical mouse button released.");
+        RECT before{}, after{};
+        QVERIFY(GetClipCursor(&before));
+        QSignalSpy released(&capture, &RelativeMouseCapture::released);
+        QVERIFY(capture.start(&pad));
+        QVERIFY(GetClipCursor(&after));
+        QVERIFY(EqualRect(&before, &after));
+        QVERIFY(QWidget::mouseGrabber() != &pad);
+        QTRY_COMPARE_WITH_TIMEOUT(released.size(), 1, 1000);
+        QVERIFY(!capture.active());
+#else
+        QSKIP("Windows only.");
+#endif
+    }
+    void continuousCaptureFailureRequiresFreshPressInPadMode_data() {
+        QTest::addColumn<bool>("captureStarts");
+        QTest::newRow("registration-fails") << false;
+        QTest::newRow("no-raw-input") << true;
+    }
+    void continuousCaptureFailureRequiresFreshPressInPadMode() {
+        QFETCH(bool, captureStarts);
+        DeviceCommandBroker broker;
+        RobotEmulator robot(broker);
+        auto* capture = new FakeMouseCapture;
+        capture->canStart = captureStarts;
+        MouseJogDialog dialog(&broker, "robot1", nullptr, capture);
+        auto* continuous = dialog.findChild<QCheckBox*>("mouseJogContinuous");
+        continuous->setChecked(true);
         dialog.show();
         QTRY_VERIFY(broker.hasActiveCommand("robot1"));
         broker.HandleDeviceResponse("robot1", "Ok");
@@ -643,11 +720,21 @@ private slots:
         broker.HandleDeviceResponse("robot1", "10,20,-300");
         auto* pad = dialog.findChild<QLabel*>("mouseJogPad");
         QTest::mousePress(pad, Qt::LeftButton, Qt::NoModifier, QPoint(60, 80));
-        capture->move(QPoint(100, 0));
-        QTest::qWait(40);
+        QMouseEvent move(QEvent::MouseMove, QPointF(80, 80), QPointF(80, 80), Qt::NoButton,
+                         Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(pad, &move);
+        QTRY_VERIFY_WITH_TIMEOUT(!continuous->isChecked(), 1000);
         QVERIFY(!capture->active());
         QVERIFY(robot.commands.isEmpty());
-        QVERIFY(dialog.findChild<QLabel*>("mouseJogStatus")->text().contains("Could not capture"));
+        QVERIFY(dialog.findChild<QLabel*>("mouseJogStatus")->text().contains("Pad mode selected"));
+        QApplication::sendEvent(pad, &move);
+        QTest::qWait(30);
+        QVERIFY(robot.commands.isEmpty());
+        QTest::mouseRelease(pad, Qt::LeftButton, Qt::NoModifier, QPoint(80, 80));
+        QTest::mousePress(pad, Qt::LeftButton, Qt::NoModifier, QPoint(60, 80));
+        QApplication::sendEvent(pad, &move);
+        QTRY_VERIFY_WITH_TIMEOUT((robot.position - QVector3D(13, 20, -300)).length() < 0.01f, 3000);
+        QTest::mouseRelease(pad, Qt::LeftButton, Qt::NoModifier, QPoint(80, 80));
         dialog.reject();
     }
 };
