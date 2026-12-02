@@ -54,6 +54,8 @@ private:
     int executionLine = -1;
     QCompleter* completer = nullptr;
     QStringListModel* completionModel = nullptr;
+    QStringList completionWords;
+    QTextCursor guidedBody;
     QPoint variablePressPosition;
 
     void commentSelectedLines();
@@ -65,7 +67,8 @@ private:
     void showCompletionPopup(bool force = false);
 
 signals:
-    void variableClicked(const QString& name, const QRect& anchor, bool mayBeLocal);
+    void variableClicked(const QString& name, bool mayBeLocal);
+    void numberClicked(const QTextCursor& number);
 };
 
 //![codeeditordefinition]

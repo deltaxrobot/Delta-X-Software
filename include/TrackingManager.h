@@ -106,6 +106,7 @@ public:
 
     // Track lifecycle and association tuning.
     int minConfirmationHits = 2;
+    double admissionRadiusMm = 5.0;
     int maxMissedFrames = 5;
     int maxTentativeMissedFrames = 1;
     int typeSwitchConfirmationHits = 3;
@@ -176,7 +177,6 @@ public slots:
     void updatePositions(double displacement);
     void ClearTrackedObjects();
     void CancelPeriodicVisionFrames();
-    void RemoveTrackedObjects(int id);
     void SetObjectPickedByUID(int uid);
     void AddObjectDirectly(const ObjectInfo& obj);
     QVector<ObjectInfo> getTrackedObjectsCopy() const;
@@ -194,6 +194,11 @@ public slots:
                             int leaseMs = 30000);
     bool ReleaseObject(int uid, const QString& owner);
     bool CompleteObject(int uid, const QString& owner);
+    bool RemoveObject(int uid, const QString& owner);
+    bool SetObjectOffset(int uid, const QString& owner, QVector3D offset, double angle);
+    void ConfigureAdmission(int confirmationFrames, double duplicateRadiusMm);
+    QVariantMap ObjectsInRectangleSnapshot(double minX, double maxX, double minY, double maxY,
+                                          int typeFilter, bool requireReady = true);
     QString HealthStatus() const;
     quint64 LastCommittedFrameId() const;
 private:
@@ -292,6 +297,8 @@ private:
     QString healthStatusLocked(qint64 nowMonotonicMs) const;
     QString trackStateLocked(const ObjectInfo& object) const;
     QVariantMap objectToResult(const ObjectInfo& object) const;
+    QVector<ObjectInfo> visibleObjectsLocked() const;
+    bool completeObject(int uid, const QString& owner, bool hide);
     void publishTrackedObjectsSnapshot(bool force = true);
     QVariantMap realtimeSnapshotLocked(qint64 nowMonotonicMs) const;
     void emitRejectedFrames(const QVector<PendingFrame>& frames, const QString& reason);
@@ -333,6 +340,11 @@ public slots:
                                 int typeFilter = -1, int leaseMs = 30000);
     void ReleaseObjectCorrelated(quint64 requestId, int trackingID, int uid, QString owner);
     void CompleteObjectCorrelated(quint64 requestId, int trackingID, int uid, QString owner);
+    void GetObjectsInRectangleCorrelated(quint64 requestId, int trackingID, double minX,
+                                         double maxX, double minY, double maxY, int typeFilter);
+    void SetObjectOffsetCorrelated(quint64 requestId, int trackingID, int uid, QString owner,
+                                    QVector3D offset, double angle);
+    void RemoveObjectCorrelated(quint64 requestId, int trackingID, int uid, QString owner);
     void UpdateTrackingCorrelated(quint64 requestId, int trackingID);
     void OnCorrelatedUpdateTrackingDone(int trackingID, quint64 requestId, QString response);
     void ReadEncoderWhenSensorActive(int id);

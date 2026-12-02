@@ -27,8 +27,9 @@ What it emulates:
   - `Position` -> `X,Y,Z,W,U,V`
   - `G28`, `M85`, `M84`, `G0/G00/G1/G01`, `M03`, `M05`, `M203`, `M204`, `M205`
 - `conveyor`
-  - `M310`, `M311`, `M312`, `M313`
-  - `M422 Cn` -> `Pn:value`
+  - Choose the matching **Conveyor type** in **Linear devices**. The simulator defaults to **X Conveyor**.
+  - X Conveyor implements the motion and position-stop sequence for firmware 1.1.3, with absolute `M312` targets and built-in `M317` encoder reports (`P0:value`).
+  - The legacy profiles retain relative `M312` targets and `M422 Cn` replies.
 - `encoder`
   - `M316`, `M317`, `M318`, `M319`
   - `M317` -> `P1:value`

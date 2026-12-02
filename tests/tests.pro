@@ -4,6 +4,7 @@ CONFIG += ordered
 SUBDIRS += \
     cell_scene \
     mouse_jog \
+    motion_time \
     phone_camera \
     drawing \
     cli_transport \
@@ -27,6 +28,7 @@ SUBDIRS += \
 control_plane.file = $$PWD/control_plane/control_plane.pro
 cell_scene.file = $$PWD/cell_scene/cell_scene.pro
 mouse_jog.file = $$PWD/mouse_jog/mouse_jog.pro
+motion_time.file = $$PWD/motion_time/motion_time.pro
 phone_camera.file = $$PWD/phone_camera/phone_camera.pro
 drawing.file = $$PWD/drawing/drawing.pro
 cli_transport.file = $$PWD/cli_transport/cli_transport.pro

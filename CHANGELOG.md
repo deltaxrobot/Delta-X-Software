@@ -5,6 +5,28 @@ semantic versioning after the first governed public release.
 
 ## Unreleased
 
+### Delta X 2 move timing
+
+- Replace the Delta X 2 move-time estimate with `DeltaX2MotionModel`, a replica
+  of the `deltax2` firmware planner, step-limited segments, SmoothStep interrupt
+  ramp, early `Ok` (AlmostDone) and maple timer quantisation. It matches the
+  firmware sources exactly in a host harness (`tools/deltax2_firmware_truth`).
+- `G01 ... SYNC` on Delta X 2 keeps `W` and `F`, predicts from the real start and
+  end points including the move still queued in the firmware, and the
+  synchronisation search is bounded for every robot model.
+
+### G-Script live tuning
+
+- Tune coordinates (`X Y Z W U V`) as well as feeds with the dial while a
+  program runs. A coordinate switches only at the back-edge that starts a new
+  pass of the loop running it, including moves in functions and O-subprograms
+  it calls. Calls are resolved the same way the runtime resolves them, and a pass
+  is identified even when label blocks are entered and left with JUMPs. Values
+  that took effect are written back into the program as unsaved edits.
+- The value dial floats compactly at the editor's top-right. Run status and cell
+  state share one line, and diagnostics no longer open the Inspect pane by
+  themselves (the button shows their count).
+
 ### G-Script hardening
 
 - Correct inline control flow, function and subprogram return state, quoted

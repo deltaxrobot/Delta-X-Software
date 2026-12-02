@@ -25,6 +25,8 @@ private slots:
     void staleEncoderDoesNotIssueNewClaim();
     void encoderDisconnectRejectsPendingReadAndKeepsTrackingUnready();
     void newTracksRequireConfirmation();
+    void removedObjectSuppressesRedetectionWhileItMoves();
+    void rectangleAndPoseCorrectionRespectOwnership();
     void globalAssignmentIsIndependentOfDetectionOrder();
     void labelJitterPreservesUidAndUsesTypeHysteresis();
     void missedFramesExpireOnlyUnclaimedTracks();
@@ -508,10 +510,64 @@ void TrackingClaimTest::newTracksRequireConfirmation()
     QCOMPARE(firstClaim.value("Status").toString(), QString("READY"));
     QCOMPARE(tracking.getTrackedObjectsCopy().first().confirmed, false);
 
+    tracking.UpdateTrackedObjects({}, tracking.ListName);
+    tracking.UpdateTrackedObjects(detections, tracking.ListName);
+    QVERIFY(!tracking.ClaimObject("robot0", 0, 20, 0, 20, 2, 5000).value("Found").toBool());
     tracking.UpdateTrackedObjects(detections, tracking.ListName);
     QVariantMap secondClaim = tracking.ClaimObject("robot0", 0, 20, 0, 20, 2, 5000);
     QVERIFY(secondClaim.value("Found").toBool());
     QCOMPARE(tracking.getTrackedObjectsCopy().first().confirmed, true);
+}
+
+void TrackingClaimTest::removedObjectSuppressesRedetectionWhileItMoves()
+{
+    Tracking tracking;
+    tracking.ConfigureAdmission(1, 8);
+    tracking.SetAssociationThresholds(0, 2);
+    tracking.SetSceneDirection({1, 0, 0});
+    tracking.OnReceiveEncoderPosition(0);
+    const auto part = [](float x, int type = 2) {
+        return ObjectInfo(-1, type, QVector3D(x, 10, 0), 3, 3, 15);
+    };
+    tracking.UpdateTrackedObjects({part(10), part(30)}, tracking.ListName);
+    QCOMPARE(tracking.getTrackedObjectsCopy().size(), 2);
+    const auto uid = tracking.ClaimObject("worker", 0, 20, 0, 20).value("UID").toInt();
+    QVERIFY(!tracking.RemoveObject(uid, "other"));
+    QVERIFY(tracking.RemoveObject(uid, "worker"));
+    QCOMPARE(tracking.getTrackedObjectsCopy().size(), 1);
+    tracking.OnReceiveEncoderPosition(20);
+    tracking.UpdateTrackedObjects({part(34, 3), part(50)}, tracking.ListName);
+    QCOMPARE(tracking.getTrackedObjectsCopy().size(), 1);
+    QCOMPARE(tracking.ObjectsInRectangleSnapshot(20, 40, 0, 20, -1).value("Count").toInt(), 0);
+
+    // Disabling the admission guard permits a distinct detection this close.
+    tracking.ConfigureAdmission(1, 0);
+    tracking.UpdateTrackedObjects({part(34, 3), part(50)}, tracking.ListName);
+    QCOMPARE(tracking.ObjectsInRectangleSnapshot(20, 40, 0, 20, -1).value("Count").toInt(), 1);
+}
+
+void TrackingClaimTest::rectangleAndPoseCorrectionRespectOwnership()
+{
+    Tracking tracking;
+    tracking.OnReceiveEncoderPosition(0);
+    tracking.AddObjectDirectly(ObjectInfo(-1, 2, QVector3D(10, 10, 0), 4, 5, 10));
+    tracking.AddObjectDirectly(ObjectInfo(-1, 2, QVector3D(10, 40, 0), 4, 5, 10));
+    QCOMPARE(tracking.ObjectsInRectangleSnapshot(0, 20, 0, 20, 2).value("Count").toInt(), 1);
+    QCOMPARE(tracking.ObjectsInRectangleSnapshot(0, 20, 0, 20, 1).value("Count").toInt(), 0);
+    const auto claim = tracking.ClaimObject("worker", 0, 20, 0, 20, 2);
+    const int uid = claim.value("UID").toInt();
+    QVERIFY(claim.value("Found").toBool());
+    QVERIFY(!tracking.SetObjectOffset(uid, "other", {20, 0, 0}, 15));
+    QVERIFY(tracking.SetObjectOffset(uid, "worker", {20, 0, -5}, 15));
+    tracking.UpdateTrackedObjects({ObjectInfo(-1, 2, QVector3D(11, 10, 0), 4, 5, 10)}, tracking.ListName);
+    const auto corrected = tracking.ClaimObject("worker", 20, 40, 0, 20, 2);
+    QCOMPARE(corrected.value("UID").toInt(), uid);
+    QCOMPARE(corrected.value("X").toFloat(), 31.0f);
+    QCOMPARE(corrected.value("Z").toFloat(), -5.0f);
+    QCOMPARE(corrected.value("A").toDouble(), 25.0);
+    QCOMPARE(tracking.ObjectsInRectangleSnapshot(20, 40, 0, 20, 2).value("Count").toInt(), 0);
+    QVERIFY(tracking.CompleteObject(uid, "worker"));
+    QVERIFY(tracking.getTrackedObjectsCopy().first().isPicked);
 }
 
 void TrackingClaimTest::globalAssignmentIsIndependentOfDetectionOrder()

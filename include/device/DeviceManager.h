@@ -45,6 +45,7 @@ signals:
     void DeviceNotAvailable(QString device, QString reason);
     void DeviceResponded(QString id, QString response);
     void GotDeviceInfo(QString jsonDeviceInfo);
+    void ConveyorScanFinished(QString device, QString error);
     void Log(QString device, QString msg, int direction);
 
 public slots:
@@ -52,13 +53,16 @@ public slots:
     void EnsureRegistered(int deviceType, int id);
     void SetSelectedDevice(int deviceType, int id);
     void SetRobotModel(int id, QString model);
-    void SetEncoderLinkedConveyor(int encoderId, int conveyorId, int channel = 0);
+    void SetEncoderLinkedConveyor(int encoderId, int conveyorId, int channel = -1);
     void AddRobot(QString address);
     void AddConveyor(QString address);
     void AddEncoder(QString address);
     void AddSlider(QString address);
     void AddDevice(QString address);
     void SetDeviceState(QString deviceName, bool isOpen, QString address, int baudrate = 0);
+    void ScanConveyorSerial(const QString& device, const QString& preferredPath,
+                            const QString& preferredIdentity, const QStringList& portsInUse);
+    void CancelConveyorSerialScan(const QString& device);
     void RequestDeviceInfo(int deviceType);
     void SendGcode(int deviceType, QString gcode);
     void SendGcode(QString deviceName, QString gcode);

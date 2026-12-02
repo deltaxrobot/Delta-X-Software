@@ -2,11 +2,15 @@
 #include "ui_RobotWindow.h"
 #include "DeviceInventoryRow.h"
 #include "CellScene.h"
+#include "SerialPortIdentity.h"
 
+#include <QDateTime>
 #include <QHeaderView>
 #include <QContextMenuEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QInputDialog>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QStandardItemModel>
 #include <QTabBar>
@@ -80,6 +84,7 @@ protected:
 };
 const QString rosterKey = QStringLiteral("Devices.Inventory");
 const QString removedSerialKey = QStringLiteral("Devices.RemovedSerial");
+const QString serialHistoryKey = QStringLiteral("Devices/SerialPortHistory");
 constexpr int maxPerType = 20; // Same range as the legacy project loader.
 const QStringList prefixes = {"robot", "conveyor", "encoder", "slider", "device"};
 QString labelFor(int type)
@@ -115,6 +120,96 @@ QList<QLineEdit*> customFields(Ui::RobotWindow* ui)
             ui->pbStartCustomConveyor2Command, ui->pbStopCustomConveyor2Command,
             ui->pbStartCustomConveyor3Command, ui->pbStopCustomConveyor3Command};
 }
+}
+
+void RobotWindow::rememberSerialPort(const QString& device, const QString& port, const QString& identity)
+{
+    if (port.isEmpty() || port == "auto" || Device::IsTcpAddress(port))
+        return;
+    auto& variables = VariableManager::instance();
+    variables.updateBatchScoped(ProjectName, {{device + ".COM.LastSerialPort", port},
+                                              {device + ".COM.SerialIdentity", identity}});
+    variables.scheduleSave();
+
+    QSettings settings;
+    auto history = settings.value(serialHistoryKey).toMap();
+    history.insert(SerialPorts::pathKey(port), QVariantMap{
+        {"device", device}, {"project", ProjectName}, {"identity", identity},
+        {"usedAt", QDateTime::currentMSecsSinceEpoch()}
+    });
+    settings.setValue(serialHistoryKey, history);
+}
+
+QString RobotWindow::promptSerialPortPath(const QString& dialogTitle, const QString& device)
+{
+    const auto history = QSettings().value(serialHistoryKey).toMap();
+    const auto& variables = VariableManager::instance();
+    const QString savedPort = variables.getVarScoped(ProjectName, device + ".COM.LastSerialPort",
+        variables.getVarScoped(ProjectName, device + ".COM.Name")).toString();
+    const QString savedIdentity = variables.getVarScoped(ProjectName, device + ".COM.SerialIdentity").toString();
+    QStringList labels;
+    QStringList paths;
+    int preferred = -1;
+    for (const auto& port : SerialPorts::available()) {
+        const QString path = SerialPorts::path(port);
+        const QString key = SerialPorts::pathKey(path);
+        const QString identity = SerialPorts::identity(port);
+        auto record = history.value(key).toMap();
+        const QString previousIdentity = record.value("identity").toString();
+        if (!identity.isEmpty() && !previousIdentity.isEmpty() && previousIdentity != identity)
+            record.clear();
+        if (record.isEmpty() && !identity.isEmpty()) {
+            for (const auto& recordValue : history) {
+                const auto candidate = recordValue.toMap();
+                if (candidate.value("identity").toString() == identity &&
+                    candidate.value("usedAt").toLongLong() > record.value("usedAt").toLongLong())
+                    record = candidate;
+            }
+        }
+        QString lastDevice = record.value("device").toString();
+        QString lastProject = record.value("project").toString();
+        if (lastDevice.isEmpty() && !history.contains(key)) {
+            for (const auto& id : m_inventoryIds) {
+                const QString previous = variables.getVarScoped(ProjectName, id + ".COM.Name").toString();
+                if (variables.getVarScoped(ProjectName, id + ".COM.Baudrate").isValid() &&
+                    SerialPorts::pathKey(previous) == key) {
+                    lastDevice = id;
+                    lastProject = ProjectName;
+                    break;
+                }
+            }
+        }
+
+        QString label = port.portName();
+        if (!lastDevice.isEmpty()) {
+            label += tr("  —  Last used: %1").arg(friendly(lastDevice));
+            if (lastProject != ProjectName && !lastProject.isEmpty())
+                label += QStringLiteral(" (%1)").arg(lastProject);
+        } else if (!port.description().isEmpty()) {
+            label += QStringLiteral("  —  %1").arg(port.description());
+        }
+        if ((identity == savedIdentity && !savedIdentity.isEmpty()) ||
+            ((savedIdentity.isEmpty() || savedIdentity == identity) && key == SerialPorts::pathKey(savedPort)))
+            preferred = labels.size();
+        labels << label;
+        paths << path;
+    }
+
+    const QString custom = tr("Enter custom device path…");
+    labels << custom;
+    bool accepted = false;
+    const QString selected = QInputDialog::getItem(this, dialogTitle, tr("Serial port"), labels,
+                                                   qMax(0, preferred), false, &accepted);
+    if (!accepted)
+        return {};
+    if (selected != custom)
+        return paths.value(labels.indexOf(selected));
+
+    const QString initial = Device::IsTcpAddress(savedPort) || savedPort == "NONE" || savedPort == "auto"
+        ? QString() : savedPort;
+    const QString path = QInputDialog::getText(this, tr("Custom Serial Device"), tr("Device path"),
+                                               QLineEdit::Normal, initial, &accepted).trimmed();
+    return accepted ? path : QString();
 }
 
 QComboBox* RobotWindow::deviceSelector(int type) const
@@ -261,7 +356,7 @@ QString RobotWindow::removeInventoryDevice(const QString& id)
             }
         }
         applyRemovedSerialDevicesToSelectors();
-        updateProgramReconnect();
+        updateRobotRecoveryControls();
     } else {
         if (!CellScene::removeCamera(ProjectName, id))
             return tr("Could not remove camera.");
@@ -467,7 +562,7 @@ void RobotWindow::selectInventoryDevice(const QString& id)
     case DeviceManager::ROBOT:
         ui->pbConnectRobot->setText(action); ui->lbComName->setText(port); break;
     case DeviceManager::CONVEYOR:
-        ui->pbConveyorConnect->setText(action); ui->lbConveyorCOMName->setText(port); break;
+        updateConveyorConnectionButton(); ui->lbConveyorCOMName->setText(port); break;
     case DeviceManager::ENCODER:
         ui->pbConnectEncoder->setText(action); ui->lbEncoderCOMname->setText(port); break;
     case DeviceManager::SLIDER:

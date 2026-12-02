@@ -219,7 +219,7 @@ public:
     QList<GcodeScript*> GcodeScripts;
     QTimer* UIEvent;
     QString m_cleanGcodeText;
-    int baseFontSize;
+    int baseFontSize = 12;
     
     int RbID = 0;
     QVector<RobotPara> RobotParameters;
@@ -515,6 +515,9 @@ protected:
 
 private:
     QSet<int> m_pendingGScriptStarts;
+    // Workers whose current run was started without the operator (CLI/MCP);
+    // values tuned during such a run are not written back into the editor.
+    QSet<int> m_nonInteractiveRuns;
     // ========== ROBOT PARAMETER ACCESS ==========
     bool isRobotParametersValid() const;
     RobotPara getSafeRobotParameters() const;
@@ -538,7 +541,12 @@ private:
     void refreshProgramTargets();
     void runCurrentProgramLine();
     void refreshProgramRunSummary();
-    void updateProgramReconnect();
+    // Sets the program status line and keeps the cell state label consistent with it.
+    void setProgramStatusText(const QString& text);
+    void updateRobotRecoveryControls();
+    QString robotRecoveryAddress(const QString& device) const;
+    void confirmRobotRecovery(const QString& device);
+    void finishRobotRecovery(const QString& error);
     void updateModuleTabLabels();
     void updateHomeAvailability();
     void setupResponsiveShell();
@@ -651,6 +659,10 @@ private:
     void selectInventoryDevice(const QString& id);
     QComboBox* deviceSelector(int type) const;
     void loadConveyorSettings();
+    int conveyorProfile(const QString& conveyor) const;
+    void updateConveyorControls();
+    void readConveyorMode(const QString& conveyor);
+    void updateEncoderChannelControl();
     void makeCollapsibleGroup(QGroupBox* group, bool initiallyExpanded);
     void setupPointToolWorkspace();
     void setupHomographyEditor();
@@ -689,7 +701,10 @@ private:
 
     // ========== DIALOG & UI PRIVATE METHODS ==========
     bool openConnectionDialog(QSerialPort* comPort, QTcpSocket* socket,QPushButton* connectButton, QLabel* comNameInfo = NULL);
-    QString promptSerialPortPath(const QString& dialogTitle, const QString& defaultPath = "/dev/ttys000");
+    QString promptSerialPortPath(const QString& dialogTitle, const QString& device);
+    void rememberSerialPort(const QString& device, const QString& port, const QString& identity);
+    void startConveyorSerialScan(const QString& conveyor);
+    void updateConveyorConnectionButton();
     int savedSerialBaudrate(const QString& device) const;
     int promptSerialBaudrate(const QString& device);
     void applyEncoderRoute(const QString& encoder);
@@ -788,6 +803,7 @@ private:
     QStringList m_inventoryIds;
     QStringList m_removedSerialDevices;
     QSet<QString> m_openingInventoryDevices;
+    QSet<QString> m_scanningConveyors;
     QHash<QString, QString> m_inventoryPorts;
     QSet<QString> m_onlineDevices;
     QTreeWidget* m_inventoryList = nullptr;
@@ -836,7 +852,11 @@ private:
     QLabel* cellStateLabel = nullptr;
     QPushButton* cellResetButton = nullptr;
     QPushButton* programReconnectButton = nullptr;
-    QString reconnectingQueryDevice;
+    QPushButton* m_deviceRobotRecovery = nullptr;
+    QString m_reconnectingRobot;
+    bool m_recoveryResetsCell = false;
+    quint64 m_recoveryPositionRequest = 0;
+    quint64 m_robotRecoveryAttempt = 0;
     QTimer* gscriptRuntimeUiTimer = nullptr;
     QTimer* gscriptCompletionRefreshTimer = nullptr;
     QSet<QString> gscriptPinnedWatch;

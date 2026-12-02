@@ -1,6 +1,7 @@
 #include <QtTest>
 
 #include "CellSupervisor.h"
+#include "ConveyorProtocol.h"
 #include "DeviceCommandBroker.h"
 #include "RemoteControlApi.h"
 
@@ -12,8 +13,11 @@ private slots:
     void commandsAreSerializedAndResponsesReachOnlyTheirOwner();
     void manualMotionIsBlockedInAutoAndStopPreempts();
     void controlledStopCoversKnownActuators();
+    void lockedRobotRejectionNamesTheOriginalCause();
     void timeoutCancelsTheDeviceQueue();
     void cellFaultStopsOnceAndRequiresExplicitReset();
+    void robotRecoveryAllowsOnlyTypedPositionAfterReconnect();
+    void idleMotorReleaseKeepsTheTransportUsable();
     void synchronousProviderResponseCompletesActiveRequest();
     void unavailableDeviceRejectsImmediatelyWithoutTimeout();
     void robotHomeWaitsForPositionBeforeCompleting();
@@ -27,6 +31,10 @@ private slots:
     void reconnectRecoversStreamWithoutAcceptingLateAcks();
     void telemetryDoesNotCompleteRobotCommands();
     void linkedEncoderSharesPhysicalQueue();
+    void xConveyorPositionStopAllowsModeRecovery();
+    void xConveyorOriginResetKeepsTransportReservedAndCanRetry();
+    void xConveyorEncoderUsesNativeReplies();
+    void xConveyorVelocityStopPreservesTheSession();
     void remoteHoldIsLeasedAndStepUsesSavedPreset();
     void remoteHoldExpiresAndOldPulsesCannotRestart();
     void remoteHoldBelongsToThePairedSession();
@@ -572,6 +580,39 @@ void ControlPlaneTest::controlledStopCoversKnownActuators()
     }));
 }
 
+void ControlPlaneTest::lockedRobotRejectionNamesTheOriginalCause()
+{
+    DeviceCommandBroker broker;
+    broker.RegisterDevice(QStringLiteral("robot0"));
+    QSignalSpy rejected(&broker, &DeviceCommandBroker::CommandRejected);
+    auto submitMove = [&broker, &rejected]() {
+        const quint64 id = broker.Submit(QStringLiteral("gscript/thread0"), QStringLiteral("robot0"),
+                                         QStringLiteral("G01 Y-100 F800"),
+                                         DeviceCommandBroker::Origin::GScript, true, 1000);
+        return id == 0 && !rejected.isEmpty() ? rejected.takeLast().at(3).toString() : QString();
+    };
+
+    broker.RequestControlledStop(QStringLiteral("Operator pressed Stop"));
+    QString reason = submitMove();
+    QVERIFY2(reason.startsWith(QStringLiteral("robot0 is locked since ")), qPrintable(reason));
+    QVERIFY2(reason.contains(QStringLiteral("(Operator pressed Stop). ")), qPrintable(reason));
+    QVERIFY2(reason.endsWith(QStringLiteral("Use the recovery button in Device or Program to reconnect robot0.")),
+             qPrintable(reason));
+
+    // The fault raised by that rejection stops the cell again; the cause stays the first one.
+    broker.RequestControlledStop(QStringLiteral("Line 6: Device robot0 rejected 'G01 Y-100 F800'"));
+    reason = submitMove();
+    QVERIFY2(reason.contains(QStringLiteral("(Operator pressed Stop)")), qPrintable(reason));
+    QVERIFY2(!reason.contains(QStringLiteral("Line 6")), qPrintable(reason));
+
+    // Recovery clears the lock; the next one records its own cause.
+    QVERIFY(broker.ResetDeviceCommunication(QStringLiteral("robot0")));
+    broker.RequestControlledStop(QStringLiteral("Cell paused"));
+    reason = submitMove();
+    QVERIFY2(reason.contains(QStringLiteral("(Cell paused)")), qPrintable(reason));
+    QVERIFY2(!reason.contains(QStringLiteral("Operator pressed Stop")), qPrintable(reason));
+}
+
 void ControlPlaneTest::timeoutCancelsTheDeviceQueue()
 {
     DeviceCommandBroker broker;
@@ -621,6 +662,180 @@ void ControlPlaneTest::cellFaultStopsOnceAndRequiresExplicitReset()
     supervisor.ResetFault();
     QTRY_COMPARE(supervisor.state(), CellSupervisor::State::Ready);
     QVERIFY(supervisor.automationAllowed());
+}
+
+void ControlPlaneTest::robotRecoveryAllowsOnlyTypedPositionAfterReconnect()
+{
+    using Origin = DeviceCommandBroker::Origin;
+    DeviceCommandBroker broker;
+    QSignalSpy responses(&broker, &DeviceCommandBroker::ResponseForOwner);
+    broker.RegisterDevice("robot0");
+    broker.SetCellState("Faulted");
+    broker.RequestControlledStop("test fault");
+    QVERIFY(broker.needsReconnect("robot0"));
+    QCOMPARE(broker.Submit("recovery/robot", "robot0", "Position", Origin::Recovery), quint64(0));
+    QVERIFY(broker.ResetDeviceCommunication("robot0"));
+    QVERIFY(!broker.needsReconnect("robot0"));
+    QCOMPARE(broker.Submit("recovery/robot", "robot0", "G28", Origin::Recovery), quint64(0));
+    QCOMPARE(broker.Submit("manual/ui", "robot0", "Position", Origin::Manual), quint64(0));
+    QVERIFY(broker.Submit("recovery/robot", "robot0", "Position", Origin::Recovery));
+    broker.HandleDeviceResponse("robot0", "Ok");
+    QVERIFY(responses.isEmpty());
+    broker.HandleDeviceResponse("robot0", "0,-20,-300");
+    QCOMPARE(responses.size(), 1);
+    QCOMPARE(responses.first().at(2).toString(), QString("0,-20,-300"));
+    QCOMPARE(broker.Submit("manual/ui", "robot0", "G01 X10", Origin::Manual), quint64(0));
+    broker.SetCellState("Ready");
+    QVERIFY(broker.Submit("manual/ui", "robot0", "G01 X10", Origin::Manual));
+}
+
+void ControlPlaneTest::idleMotorReleaseKeepsTheTransportUsable()
+{
+    DeviceCommandBroker broker;
+    using Origin = DeviceCommandBroker::Origin;
+    QSignalSpy responses(&broker, &DeviceCommandBroker::ResponseForOwner);
+    QVERIFY(broker.Submit("manual/ui", "robot0", "M84", Origin::Manual));
+    QVERIFY(broker.hasActiveCommand("robot0"));
+    broker.HandleDeviceResponse("robot0", "Ok");
+    QCOMPARE(responses.size(), 1);
+    QVERIFY(!broker.needsReconnect("robot0"));
+    QVERIFY(broker.Submit("manual/ui", "robot0", "M85", Origin::Manual));
+    broker.HandleDeviceResponse("robot0", "Ok");
+    broker.HandleDeviceResponse("robot0", "0,0,-300");
+    QCOMPARE(responses.size(), 2);
+}
+
+void ControlPlaneTest::xConveyorPositionStopAllowsModeRecovery()
+{
+    using Origin = DeviceCommandBroker::Origin;
+    DeviceCommandBroker broker;
+    broker.setConveyorProfile("conveyor0", ConveyorProtocol::XConveyor);
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    QSignalSpy replies(&broker, &DeviceCommandBroker::ResponseForOwner);
+
+    QVERIFY(broker.Submit("ui", "conveyor0", "M315", Origin::Manual));
+    broker.HandleDeviceResponse("conveyor0", "Ok");
+    broker.HandleDeviceResponse("conveyor0", "P0:9.12");
+    QCOMPARE(replies.count(), 0);
+    broker.HandleDeviceResponse("conveyor0", "M:1 S:31.83 R:0");
+    QCOMPARE(broker.conveyorMode("conveyor0"), 1);
+    const auto move = broker.Submit("ui", "conveyor0", "M312 200", Origin::Manual);
+    QVERIFY(move);
+    QVERIFY(broker.conveyorPositionMoveActive("conveyor0"));
+    broker.HandleDeviceResponse("conveyor0", "I0 V1");
+    QCOMPARE(replies.count(), 1);
+
+    const auto stop = broker.Submit("ui", "conveyor0", "M315 P", Origin::Manual);
+    QVERIFY(stop);
+    QCOMPARE(writes.last().at(1).toString(), QString("M315 P"));
+    QCOMPARE(replies.last().at(3).toULongLong(), move);
+    broker.HandleDeviceResponse("conveyor0", "Ok"); // Completion can race the stop.
+    QCOMPARE(writes.last().at(1).toString(), QString("M315"));
+    broker.HandleDeviceResponse("conveyor0", "Ok");
+    QCOMPARE(replies.count(), 2);
+    broker.HandleDeviceResponse("conveyor0", "M:1 S:31.83 R:0");
+    QCOMPARE(replies.last().at(3).toULongLong(), stop);
+    QCOMPARE(replies.last().at(2).toString(), QString("Ok"));
+    QVERIFY(broker.conveyorPositionNeedsModeChange("conveyor0"));
+    QVERIFY(!broker.Submit("ui", "conveyor0", "M312 10", Origin::Manual));
+    QVERIFY(broker.ResetDeviceCommunication("conveyor0"));
+    QVERIFY(broker.conveyorPositionNeedsModeChange("conveyor0"));
+    QVERIFY(!broker.Submit("ui", "conveyor0", "M312 10", Origin::Manual));
+
+    QVERIFY(broker.Submit("ui", "conveyor0", "M310 1", Origin::Manual));
+    broker.HandleDeviceResponse("conveyor0", "Ok");
+    QVERIFY(broker.conveyorPositionNeedsModeChange("conveyor0"));
+    for (const auto& command : {"M310 2", "M310 1"}) {
+        QVERIFY(broker.Submit("ui", "conveyor0", command, Origin::Manual));
+        broker.HandleDeviceResponse("conveyor0", "Ok");
+    }
+    QVERIFY(!broker.conveyorPositionNeedsModeChange("conveyor0"));
+    QVERIFY(broker.Submit("ui", "conveyor0", "M312 10", Origin::Manual));
+    broker.HandleDeviceResponse("conveyor0", "Ok");
+    QCOMPARE(broker.pendingCommandCount("conveyor0"), 0);
+}
+
+void ControlPlaneTest::xConveyorOriginResetKeepsTransportReservedAndCanRetry()
+{
+    using Origin = DeviceCommandBroker::Origin;
+    DeviceCommandBroker broker;
+    broker.setConveyorProfile("conveyor0", ConveyorProtocol::XConveyor);
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    QSignalSpy replies(&broker, &DeviceCommandBroker::ResponseForOwner);
+    QVERIFY(!broker.resetConveyorPositionOrigin("ui", "conveyor0"));
+    QVERIFY(broker.Submit("ui", "conveyor0", "M312 100", Origin::Manual));
+    QVERIFY(broker.Submit("ui", "conveyor0", "M315 P", Origin::Manual));
+    broker.HandleDeviceResponse("conveyor0", "Ok");
+    broker.HandleDeviceResponse("conveyor0", "M:1 S:31.83 R:0");
+
+    const auto first = broker.resetConveyorPositionOrigin("ui", "conveyor0");
+    QVERIFY(first);
+    QCOMPARE(writes.last().at(1).toString(), QString("M310 2"));
+    QVERIFY(!broker.Submit("terminal", "conveyor0", "M311 80", Origin::Manual));
+    broker.HandleDeviceResponse("conveyor0", "Ok");
+    QCOMPARE(writes.last().at(1).toString(), QString("M310 1"));
+    QVERIFY(!broker.Submit("terminal", "conveyor0", "M311 80", Origin::Manual));
+    broker.HandleDeviceResponse("conveyor0", "Unknown:Gcode!");
+    QCOMPARE(replies.last().at(3).toULongLong(), first);
+    QCOMPARE(broker.conveyorMode("conveyor0"), 2);
+    QVERIFY(broker.conveyorPositionNeedsModeChange("conveyor0"));
+
+    const auto retry = broker.resetConveyorPositionOrigin("ui", "conveyor0");
+    QVERIFY(retry);
+    broker.HandleDeviceResponse("conveyor0", "Ok");
+    broker.HandleDeviceResponse("conveyor0", "Ok");
+    QCOMPARE(replies.last().at(3).toULongLong(), retry);
+    QCOMPARE(replies.last().at(2).toString(), QString("Ok"));
+    QCOMPARE(broker.conveyorMode("conveyor0"), 1);
+    QVERIFY(!broker.conveyorPositionNeedsModeChange("conveyor0"));
+}
+
+void ControlPlaneTest::xConveyorEncoderUsesNativeReplies()
+{
+    using Origin = DeviceCommandBroker::Origin;
+    DeviceCommandBroker broker;
+    broker.setConveyorProfile("conveyor1", ConveyorProtocol::XConveyor);
+    broker.SetDeviceRoute("encoder2", "conveyor1", 0);
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    QSignalSpy replies(&broker, &DeviceCommandBroker::ResponseForOwner);
+
+    QVERIFY(broker.Submit("tracking", "encoder2", "M422 C3", Origin::Tracking));
+    QCOMPARE(writes.last().at(0).toString(), QString("conveyor1"));
+    QCOMPARE(writes.last().at(1).toString(), QString("M317"));
+    broker.HandleDeviceResponse("conveyor1", "P1:22.00");
+    QCOMPARE(replies.count(), 0);
+    broker.HandleDeviceResponse("conveyor1", "P0:14.25");
+    QCOMPARE(replies.last().at(1).toString(), QString("encoder2"));
+    QCOMPARE(replies.last().at(2).toString(), QString("P0:14.25"));
+
+    QVERIFY(broker.Submit("ui", "encoder2", "M317 T500", Origin::Manual));
+    QCOMPARE(writes.last().at(1).toString(), QString("M317 T500"));
+    broker.HandleDeviceResponse("conveyor1", "P0:15.46");
+    QCOMPARE(replies.count(), 1);
+    broker.HandleDeviceResponse("conveyor1", "Ok");
+    QVERIFY(broker.Submit("ui", "encoder2", "M317 R", Origin::Manual));
+    QCOMPARE(writes.last().at(1).toString(), QString("M317 R"));
+    broker.HandleDeviceResponse("conveyor1", "Ok");
+    QCOMPARE(replies.count(), 3);
+}
+
+void ControlPlaneTest::xConveyorVelocityStopPreservesTheSession()
+{
+    using Origin = DeviceCommandBroker::Origin;
+    DeviceCommandBroker broker;
+    broker.setConveyorProfile("conveyor0", ConveyorProtocol::XConveyor);
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    QVERIFY(broker.Submit("ui", "conveyor0", "M310 2", Origin::Manual));
+    broker.HandleDeviceResponse("conveyor0", "Ok");
+    QVERIFY(!broker.Submit("ui", "conveyor0", "M312 45", Origin::Manual));
+
+    QVERIFY(broker.Submit("ui", "conveyor0", "M311 -50", Origin::Manual));
+    QVERIFY(broker.Submit("ui", "conveyor0", "M311 0", Origin::Manual));
+    QCOMPARE(writes.count(), 2);
+    broker.HandleDeviceResponse("conveyor0", "Ok");
+    QCOMPARE(writes.last().at(1).toString(), QString("M311 0"));
+    broker.HandleDeviceResponse("conveyor0", "Ok");
+    QVERIFY(broker.Submit("ui", "conveyor0", "M311 50", Origin::Manual));
 }
 
 QTEST_MAIN(ControlPlaneTest)

@@ -39,15 +39,16 @@ inline bool position(const QString& text)
 
 inline bool encoder(const QString& text, float* position = nullptr, int* channel = nullptr)
 {
-    static const QRegularExpression pattern(QStringLiteral("^P(?:(\\d+):)?(.+)$"));
+    static const QRegularExpression pattern(QStringLiteral("^P(?:(\\d*):)?(.+)$"));
     const auto match = pattern.match(text.trimmed());
     if (!match.hasMatch() || !number(match.captured(2), position))
         return false;
     if (channel) {
         bool ok = false;
         const int oneBased = match.captured(1).toInt(&ok);
-        if (!ok || oneBased < 1)
+        if (!ok || oneBased < 0)
             return false;
+        // P0 is the built-in encoder; P1..Pn are Conveyor Hub channels.
         *channel = oneBased - 1;
     }
     return true;

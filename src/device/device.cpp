@@ -1,4 +1,5 @@
 #include "device.h"
+#include "SerialPortIdentity.h"
 #include <QRegularExpression>
 
 namespace {
@@ -110,16 +111,7 @@ void Device::Connect()
     if (serialPort == nullptr)
     {
         serialPort = new QSerialPort(this);
-        connect(serialPort, &QSerialPort::errorOccurred, this,
-                [this](QSerialPort::SerialPortError error) {
-            if (error == QSerialPort::ResourceError ||
-                error == QSerialPort::DeviceNotFoundError ||
-                error == QSerialPort::PermissionError ||
-                error == QSerialPort::ReadError ||
-                error == QSerialPort::WriteError) {
-                closeTransport(serialPort->errorString());
-            }
-        });
+        watchSerialErrors();
     }
 
     if (serialPort->isOpen()) {
@@ -185,6 +177,38 @@ void Device::Connect()
         ReadData();
 }
 
+void Device::watchSerialErrors()
+{
+    connect(serialPort, &QSerialPort::errorOccurred, this, [this](QSerialPort::SerialPortError error) {
+        if (error == QSerialPort::ResourceError || error == QSerialPort::DeviceNotFoundError ||
+            error == QSerialPort::PermissionError || error == QSerialPort::ReadError ||
+            error == QSerialPort::WriteError)
+            closeTransport(serialPort->errorString());
+    });
+}
+
+void Device::adoptSerialPort(QSerialPort* verifiedPort)
+{
+    delete serialPort;
+    serialPort = verifiedPort;
+    serialPort->setParent(this);
+    SetSerialPortName(SerialPorts::path(QSerialPortInfo(*serialPort)));
+    if (GetSerialPortName().isEmpty())
+        SetSerialPortName(serialPort->portName());
+    {
+        QWriteLocker locker(&stateLock);
+        baudrate = serialPort->baudRate();
+    }
+    rxBuffer.clear();
+    watchSerialErrors();
+    connect(serialPort, &QSerialPort::readyRead, this, &Device::ReadData);
+    connType = ConnectionType::Serial;
+    connectionOpen.store(true, std::memory_order_release);
+    publishConnection("connect");
+    if (serialPort->bytesAvailable())
+        ReadData();
+}
+
 void Device::Disconnect()
 {
     closeTransport(tr("Device disconnected"), true);
@@ -213,6 +237,8 @@ void Device::publishConnection(const QString& operation, const QString& error)
     jsonObject["state"] = IsOpen() ? "open" : "close";
     jsonObject["com_name"] = IsOpen() && !tcp && serialPort ? serialPort->portName() : address;
     jsonObject["baudrate"] = tcp ? 0 : GetSerialPortBaudrate();
+    jsonObject["serial_identity"] = IsOpen() && !tcp && serialPort
+        ? SerialPorts::identity(QSerialPortInfo(*serialPort)) : QString();
     jsonObject["gcode"] = operation;
     jsonObject["connection_error"] = error;
     emit infoReady(QString::fromUtf8(QJsonDocument(jsonObject).toJson()));
@@ -272,9 +298,14 @@ void Device::ReadData()
         rxBuffer.remove(0, idx + 1);
         line.replace("\r", "");
         if (line.isEmpty()) continue;
-        IsGcodeDone = true;
-        emit receivedMsg(idName, line);
+        deliverLine(line);
     }
+}
+
+void Device::deliverLine(const QString& line)
+{
+    IsGcodeDone = true;
+    emit receivedMsg(idName, line);
 }
 
 QString Device::ReadLine(){

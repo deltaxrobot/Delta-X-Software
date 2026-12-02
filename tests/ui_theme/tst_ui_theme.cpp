@@ -113,7 +113,7 @@ class UiThemeTest : public QObject
             }
         }
     }
-    void variableInspectorAdjustsBothRingsAndAppliesExplicitly()
+    void variableInspectorAdjustsBothRingsImmediately()
     {
         const QString project = "ui_theme_variable_dial";
         const QString key = "#BeltTune.Speed";
@@ -121,14 +121,18 @@ class UiThemeTest : public QObject
         variables.updateVarScoped(project, key, 20.0);
         UiTheme::apply(*qApp, "Dark");
 
-        CodeEditor editor;
-        editor.resize(600, 440);
+        QWidget host;
+        QHBoxLayout row(&host);
+        CodeEditor editor(&host);
         const QString source = "G1 X0 F#BeltTune.Speed\n; #BeltTune.Speed\nPrint(\"#BeltTune.Speed\")\n"
                                "FUNCTION Test()\n#Speed = 12\nENDFUNCTION\n#Undefined";
         editor.setPlainText(source);
-        editor.show();
-        GScriptVariableInspector panel(project, editor.viewport());
+        GScriptVariableInspector panel(project, &editor, &host);
+        row.addWidget(&editor, 1);
+        row.addWidget(&panel, 0, Qt::AlignTop);
         connect(&editor, &CodeEditor::variableClicked, &panel, &GScriptVariableInspector::inspect);
+        host.resize(800, 440);
+        host.show();
         QApplication::processEvents();
 
         const auto clickText = [&](int line, int column) {
@@ -150,11 +154,10 @@ class UiThemeTest : public QObject
         QVERIFY(panel.isVisible());
         auto* knob = panel.findChild<QWidget*>("variableRotaryKnob");
         auto* value = panel.findChild<QLineEdit*>("gscriptVariableValue");
-        auto* apply = panel.findChild<QPushButton*>("gscriptVariableApply");
         auto* reload = panel.findChild<QPushButton*>("gscriptVariableReload");
-        QVERIFY(knob && value && apply && reload);
+        QVERIFY(knob && value && reload);
+        QVERIFY(!panel.findChild<QPushButton*>("gscriptVariableApply"));
         QCOMPARE(value->text(), QString("20"));
-        QVERIFY(!apply->isEnabled());
         snapshot(panel, "program-variable-knob-dark");
 
         const auto drag = [knob](int pressRadius, int moveRadius, double degrees) {
@@ -169,17 +172,17 @@ class UiThemeTest : public QObject
             QApplication::sendEvent(knob, &move);
             QTest::mouseRelease(knob, Qt::LeftButton, Qt::NoModifier, to);
         };
-        drag(74, 52, 20); // Crossing into the inner ring keeps the coarse increment.
+        const int outer = knob->property("outerRadius").toInt();
+        const int inner = knob->property("innerRadius").toInt();
+        QVERIFY(outer > inner && inner > 0);
+        QVERIFY(knob->width() <= 2 * outer + 16);  // compact: the rings fill the widget
+        drag(outer, inner, 20); // Crossing into the inner ring keeps the coarse increment.
         QCOMPARE(value->text(), QString("21"));
-        drag(52, 74, -20);
+        QCOMPARE(variables.getVarScoped(project, key).toDouble(), 21.0);
+        drag(inner, outer, -20);
         QCOMPARE(value->text(), QString("20.9"));
-        QCOMPARE(variables.getVarScoped(project, key).toDouble(), 20.0);
-
-        QTest::mouseClick(apply, Qt::LeftButton);
         QCOMPARE(variables.getVarScoped(project, key).toDouble(), 20.9);
-        QVERIFY(!apply->isEnabled());
-        drag(52, 52, 20);
-        QCOMPARE(value->text(), QString("21"));
+        value->setText("21");
         variables.updateVarScoped(project, key, 30.0);
         QTest::keyClick(value, Qt::Key_Return); // Even before the next refresh, the newer value wins.
         QCOMPARE(variables.getVarScoped(project, key).toDouble(), 30.0);
@@ -203,6 +206,117 @@ class UiThemeTest : public QObject
         QVERIFY(knob->isHidden());
         QVERIFY(!variables.getVarScoped(project, "Undefined").isValid());
         variables.removeVarScoped(project);
+    }
+
+    void numberInspectorEditsOnlyTheClickedCodeValue()
+    {
+        QWidget host;
+        QHBoxLayout row(&host);
+        CodeEditor editor(&host);
+        GScriptVariableInspector panel("ui_theme_numeric_literals", &editor, &host);
+        row.addWidget(&editor, 1);
+        row.addWidget(&panel, 0, Qt::AlignTop);
+        connect(&editor, &CodeEditor::variableClicked, &panel, &GScriptVariableInspector::inspect);
+        connect(&editor, &CodeEditor::numberClicked, &panel, &GScriptVariableInspector::inspectNumber);
+        const QString source = "N120 robot0 G01 X-12.50 Y.5 F1500\n"
+                               "#Speed = [10-5]\n"
+                               "IF #Height > 10 THEN G1X-2.5Y8\n"
+                               "delay(1e2)\n"
+                               "; 123\nPrint(\"456\")";
+        editor.setPlainText(source);
+        host.resize(800, 430);
+        host.show();
+        auto* value = panel.findChild<QLineEdit*>("gscriptVariableValue");
+        QVERIFY(value);
+        const auto click = [&editor](int line, const QString& token, int offset = 0) {
+            QApplication::processEvents();
+            const auto block = editor.document()->findBlockByNumber(line);
+            const int column = block.text().indexOf(token) + offset;
+            QVERIFY(column >= 0);
+            QTextCursor from(block);
+            from.setPosition(block.position() + column);
+            QTextCursor to(from);
+            to.movePosition(QTextCursor::NextCharacter);
+            const auto rect = editor.cursorRect(from);
+            QTest::mouseClick(editor.viewport(), Qt::LeftButton, Qt::NoModifier,
+                QPoint((rect.x() + editor.cursorRect(to).x()) / 2, rect.center().y()));
+        };
+        for (const auto& token : {"120", "robot0", "G01"}) {
+            click(0, token, QString(token).size() - 1);
+            QVERIFY(panel.isHidden());
+        }
+        click(0, "-12.50");
+        QVERIFY(panel.isVisible());
+        QCOMPARE(value->text(), QString("-12.50"));
+        QVERIFY(!editor.geometry().intersects(panel.geometry()));
+        value->setText("-15.25");
+        QCOMPARE(editor.toPlainText(), source);
+        QTest::keyClick(value, Qt::Key_Return);
+        QString edited = source;
+        edited.replace("-12.50", "-15.25");
+        QCOMPARE(editor.toPlainText(), edited);
+        QVERIFY(panel.isVisible());
+        editor.undo();
+        QCOMPARE(editor.toPlainText(), source);
+        QVERIFY(panel.isHidden());
+
+        click(0, "Y.5", 1);
+        QCOMPARE(value->text(), QString(".5"));
+        click(0, "F1500", 1);
+        QCOMPARE(value->text(), QString("1500"));
+        click(1, "-5", 1);
+        QCOMPARE(value->text(), QString("5"));
+        value->setText("-6");
+        QTest::keyClick(value, Qt::Key_Return);
+        QVERIFY(editor.toPlainText().contains("[10- -6]"));
+        editor.undo();
+        click(2, "-2.5");
+        QCOMPARE(value->text(), QString("-2.5"));
+        click(2, "Y8", 1);
+        QCOMPARE(value->text(), QString("8"));
+        click(3, "1e2", 2);
+        QCOMPARE(value->text(), QString("1e2"));
+        click(4, "123");
+        QVERIFY(panel.isHidden());
+        click(5, "456");
+        QVERIFY(panel.isHidden());
+
+        editor.setReadOnly(true);
+        auto* status = panel.findChild<QLabel*>("gscriptLiveSpeedStatus");
+        QVERIFY(status);
+        click(0, "F1500", 1);
+        QVERIFY(panel.isVisible());
+        QVERIFY(!value->isEnabled());
+        QCOMPARE(editor.toPlainText(), source);
+
+        std::optional<double> queued;
+        panel.setLiveSpeedAccess(
+            [&](const QTextCursor& selected) -> std::optional<GScriptSyntax::LiveSpeed> {
+                if (selected.selectedText() != "1500")
+                    return std::nullopt;
+                return GScriptSyntax::LiveSpeed{7, 1500.0, queued, false};
+            },
+            [&](const QTextCursor&, quint64 run, double speed) {
+                if (run != 7)
+                    return false;
+                queued = speed;
+                return true;
+            });
+        QTRY_VERIFY(value->isEnabled());
+        auto* knob = panel.findChild<QWidget*>("variableRotaryKnob");
+        const QPoint center = knob->rect().center();
+        const int outer = knob->property("outerRadius").toInt();
+        const QPoint from = center + QPoint(outer - 1, 0);
+        const QPoint to = center + QPoint(outer - 3, 16);  // ~21 degrees: one tick
+        QTest::mousePress(knob, Qt::LeftButton, Qt::NoModifier, from);
+        QMouseEvent move(QEvent::MouseMove, QPointF(to), QPointF(knob->mapToGlobal(to)),
+                         Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(knob, &move);
+        QTest::mouseRelease(knob, Qt::LeftButton, Qt::NoModifier, to);
+        QVERIFY(queued.has_value());
+        QCOMPARE(*queued, 1501.0);
+        QCOMPARE(status->text(), QString("Next cycle"));
+        QCOMPARE(editor.toPlainText(), source);
     }
 
     void firstProgramEntry()
@@ -802,6 +916,25 @@ class UiThemeTest : public QObject
         ui.tbStepXPlus->click();
         QVERIFY(!ui.rb10->isChecked());
         QCOMPARE(steps.last().second, 2.5f);
+
+        QToolButton* const rotaryMinus[] = {ui.pbSubRoll, ui.pbSubYaw, ui.pbSubPitch};
+        QToolButton* const rotaryPlus[] = {ui.pbPlusRoll, ui.pbPlusYaw, ui.pbPlusPitch};
+        for (int rotaryAxes : {0, 1, 2, 3}) {
+            ui.cbRobotDOF->setCurrentIndex(rotaryAxes);
+            for (int i = 0; i < 3; ++i) {
+                const auto before = steps.size();
+                rotaryMinus[i]->click();
+                rotaryPlus[i]->click();
+                if (i < rotaryAxes) {
+                    QCOMPARE(steps.size(), before + 2);
+                    const QChar axis = QLatin1Char("WUV"[i]);
+                    QCOMPARE(steps[before], qMakePair(axis, -2.5f));
+                    QCOMPARE(steps[before + 1], qMakePair(axis, 2.5f));
+                } else {
+                    QCOMPARE(steps.size(), before);
+                }
+            }
+        }
     }
     void robotWorkspace_data()
     {
@@ -863,12 +996,13 @@ class UiThemeTest : public QObject
         ui.pbConnectRobot->setText("Disconnect");
         ui.lbComName->setText("COM123");
         panel->show();
-        for (int dof : {0, 3})
+        const QList<QLineEdit*> axes = {ui.leX, ui.leY, ui.leZ, ui.leW, ui.leU, ui.leV};
+        for (int dof : {0, 1, 2, 3})
         {
             ui.cbRobotDOF->setCurrentIndex(dof); // Isolated form: no device/controller.
             for (int width : {380, 420, 480, 720})
             {
-                panel->resize(width, 850);
+                panel->resize(width, 650);
                 QTest::qWait(20);
                 QCOMPARE(panel->width(), width);
                 QVERIFY(ui.cbSelectedRobot->width() >= ui.cbSelectedRobot->sizeHint().width());
@@ -886,6 +1020,23 @@ class UiThemeTest : public QObject
                                             .arg(scroll->horizontalScrollBar()->maximum())));
                     if (index == 0)
                     {
+                        QVERIFY(ui.leW->geometry().top() > ui.leX->geometry().bottom());
+                        for (int i = 0; i < axes.size(); ++i) {
+                            auto* field = axes[i];
+                            QVERIFY(field->isVisible());
+                            QCOMPARE(field->isEnabled(), i < 3 + dof);
+                            QCOMPARE(field->y(), axes[(i / 3) * 3]->y());
+                            QVERIFY(ui.frame_28->rect().contains(field->geometry()));
+                            QVERIFY(field->geometry().bottom() < ui.tbDisableRobot->geometry().top());
+                        }
+                        for (QLabel* label : ui.frame_28->findChildren<QLabel*>()) {
+                            if (!axes.contains(qobject_cast<QLineEdit*>(label->buddy())))
+                                continue;
+                            auto* field = label->buddy();
+                            QVERIFY(label->isVisible());
+                            QCOMPARE(label->isEnabled(), field->isEnabled());
+                            QVERIFY(qAbs(label->geometry().center().y() - field->geometry().center().y()) <= 1);
+                        }
                         for (QToolButton* button : ui.frame_31->findChildren<QToolButton*>())
                         {
                             if (!button->isVisible())
@@ -896,6 +1047,19 @@ class UiThemeTest : public QObject
                                          button->mapTo(ui.frame_31, QPoint()), button->size())),
                                      qPrintable(button->objectName() + " escapes jogging panel"));
                         }
+                        const QList<QToolButton*> rotary = {ui.pbSubRoll, ui.pbPlusRoll,
+                            ui.pbSubYaw, ui.pbPlusYaw, ui.pbSubPitch, ui.pbPlusPitch};
+                        for (int i = 0; i < rotary.size(); ++i) {
+                            QVERIFY(rotary[i]->isVisible());
+                            QCOMPARE(rotary[i]->isEnabled(), i / 2 < dof);
+                            QCOMPARE(rotary[i]->size(), QSize(48, 48));
+                        }
+                        for (QRadioButton* preset : ui.frame_32->findChildren<QRadioButton*>()) {
+                            QVERIFY(preset->isVisible());
+                            QCOMPARE(preset->y(), ui.rb01->y());
+                        }
+                        QVERIFY(scroll->viewport()->rect().contains(QRect(
+                            ui.leVelocity->mapTo(scroll->viewport(), QPoint()), ui.leVelocity->size())));
                         QVERIFY(!ui.frame_31->geometry().intersects(ui.frame_32->geometry()));
                     }
                     snapshot(*panel,

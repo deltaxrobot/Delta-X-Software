@@ -12,7 +12,7 @@ SOURCES += \
     $$PWD/tst_device_state.cpp \
     $$PWD/../variable_manager/UnityTool_stub.cpp \
     $$PWD/../../src/VariableManager.cpp \
-    $$PWD/../../src/MovementTimeCalculator.cpp \
+    $$PWD/../../src/DeltaX2MotionModel.cpp \
     $$PWD/../../src/device/DeviceManager.cpp \
     $$PWD/../../src/device/robot.cpp \
     $$PWD/../../src/device/slider.cpp \

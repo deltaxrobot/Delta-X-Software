@@ -4,6 +4,7 @@
 #include <QRegularExpression>
 #include <QStringList>
 #include <QVector>
+#include <optional>
 
 // Shared lexical rules and immutable built-in contracts. No device or UI state.
 namespace GScriptSyntax {
@@ -82,6 +83,84 @@ inline QString effectiveStatement(const QString& input)
     }
 }
 
+struct SpeedOperand {
+    int start;
+    int length;
+    QString text;
+    bool signedSpeed;   // a negative value is meaningful (coordinates, belt direction)
+    QChar axis = QChar();  // X, Y, Z, W, U, V or F on a move; empty for a conveyor speed
+};
+
+struct LiveSpeed {
+    quint64 run;
+    double active;
+    std::optional<double> pending;
+    bool signedSpeed;
+};
+
+// Values a running worker may retune on one line: the written coordinates and
+// the feed of a robot G0-G3 move, or the speed of a conveyor M311/M313. A
+// coordinate must be a number; a speed may also be a variable. Either may sit
+// in a single bracket pair.
+inline QList<SpeedOperand> liveOperands(const QString& source)
+{
+    const QString masked = maskStringsAndComments(source);
+    const QString statement = effectiveStatement(masked);
+    const int offset = masked.lastIndexOf(statement);
+    static const QString value = QStringLiteral(
+        R"((?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?|#[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*))");
+    static const QString argument = QStringLiteral(R"((?:\[\s*(%1)\s*\]|(%1))(?=\s|$))").arg(value);
+    static const QRegularExpression robot(
+        QStringLiteral(R"(^(?:robot\d+\s+)?G0*[0-3](?=\s|$))"),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression parameter(
+        QStringLiteral(R"(\s([XYZWUVF]))").append(argument),
+        QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression belt(
+        QStringLiteral(R"(^(?:conveyor\d+\s+)?M(311|313)\s+)").append(argument),
+        QRegularExpression::CaseInsensitiveOption);
+
+    QList<SpeedOperand> operands;
+    const auto conveyor = belt.match(statement);
+    if (conveyor.hasMatch()) {
+        const int group = conveyor.capturedStart(2) >= 0 ? 2 : 3;
+        operands.append(SpeedOperand{offset + int(conveyor.capturedStart(group)),
+                                     int(conveyor.capturedLength(group)),
+                                     conveyor.captured(group), conveyor.captured(1) == "311"});
+        return operands;
+    }
+    const auto motion = robot.match(statement);
+    if (!motion.hasMatch())
+        return operands;
+    auto parameters = parameter.globalMatch(statement, motion.capturedEnd());
+    while (parameters.hasNext()) {
+        const auto match = parameters.next();
+        // Skip words inside an expression such as [#X + 5] or a call argument.
+        const auto before = statement.left(match.capturedStart());
+        if (before.count('[') != before.count(']') || before.count('(') != before.count(')'))
+            continue;
+        const QChar axis = match.captured(1).at(0).toUpper();
+        const int group = match.capturedStart(2) >= 0 ? 2 : 3;
+        // A coordinate held in a variable is usually recomputed each cycle
+        // (vision, claims) and checked by the program; overriding it with a
+        // constant would bypass both, so only a written number is tunable.
+        if (axis != 'F' && match.captured(group).startsWith('#'))
+            continue;
+        operands.append(SpeedOperand{offset + int(match.capturedStart(group)), int(match.capturedLength(group)),
+                                     match.captured(group), axis != 'F', axis});
+    }
+    return operands;
+}
+
+inline std::optional<SpeedOperand> liveSpeedOperand(const QString& source)
+{
+    for (const auto& operand : liveOperands(source)) {
+        if (operand.axis.isNull() || operand.axis == 'F')
+            return operand;
+    }
+    return std::nullopt;
+}
+
 inline int findSubprogramEnd(const QStringList& lines, int definitionIndex)
 {
     QStringList blocks;
@@ -146,6 +225,10 @@ inline const QVector<Primitive>& builtInPrimitives()
         {"claimobject", "PclaimObject", "M98 PclaimObject(trackingId, result, owner, minX, maxX, minY, maxY[, typeFilter[, leaseMs]])", "GS1910", 7, 9},
         {"releaseobject", "PreleaseObject", "M98 PreleaseObject(trackingId, uid, owner)", "GS1911", 3, 3},
         {"completeobject", "PcompleteObject", "M98 PcompleteObject(trackingId, uid, owner)", "GS1911", 3, 3},
+        {"objectsinarea", "PobjectsInArea", "M98 PobjectsInArea(trackingId, result, minX, maxX, minY, maxY[, type])", "GS1917", 6, 7},
+        {"setobjectoffset", "PsetObjectOffset", "M98 PsetObjectOffset(trackingId, uid, owner, dx, dy, dz[, angle])", "GS1917", 6, 7},
+        {"removeobject", "PremoveObject", "M98 PremoveObject(trackingId, uid, owner)", "GS1911", 3, 3},
+        {"syncdelay", "PsyncDelay", "M98 PsyncDelay(robotId, milliseconds)", "GS1912", 2, 2},
         {"delay", "Pdelay", "M98 Pdelay(milliseconds)", "GS1912", 1, 1},
         {"addobject", "PaddObject", "M98 PaddObject(list, type, x, y, z, width, length, angle)", "GS1917", 8, 8},
         {"clearobjects", "PclearObjects", "M98 PclearObjects(list)", "GS1917", 1, 1, true},

@@ -8,13 +8,11 @@
 #include <QtSerialPort/QSerialPort>
 #include <QtSerialPort/QSerialPortInfo>
 #include <ScurveInterpolator.h>
-#include <MovementTimeCalculator.h>
+#include <DeltaX2MotionModel.h>
+#include <QElapsedTimer>
 #include <QtMath>
 #include <QVector3D>
 #include <VariableManager.h>
-#include <QVector3D>
-
-using namespace Delta::Motion;
 
 class Robot : public Device
 {
@@ -52,8 +50,17 @@ private:
     float path_vel;
     float path_angle;
     QVector3D sync_vector;
+    bool syncVectorConfigured = false;
+    bool absoluteMoveCoordinates = true;
     Scurve_Interpolator scurve_tool;
-    MovementRequest request;
+
+    // Delta X 2: replica of the firmware planner fed with every line sent, and
+    // the host-clock time at which the queued motion is expected to finish.
+    Delta::Motion::X2::FirmwareModel x2Firmware;
+    QElapsedTimer x2Clock;
+    double x2MotionEndsAtUs = 0.0;
+    quint64 syncReplyGeneration = 0;
+    int syncReplyDelayMs = 0;
 
     float home_X, home_Y, home_Z, home_W, home_U, home_V;
     float old_X, old_Y, old_Z;
@@ -68,8 +75,17 @@ private:
     bool checkSetSyncPathCmd(QString cmd);
     bool checkJoggingCmd(QString cmd);
     QString syncGcode(QString cmd);
+    QString synchronizedDwell(int milliseconds);
+    void deliverLine(const QString& line) override;
     double calculateMovingTime(double distance);
     QVector3D calculateSyncPosition(QVector3D robotPos, QVector3D objectPos, QVector3D beltVelocity, double tolerance = 1e-3);
+
+    void trackDeltaX2Command(const QString& gcode);
+    double deltaX2NowUs() const;
+    double deltaX2ArrivalSeconds(const QString& moveCommand, bool* reachable = nullptr) const;
+    QString deltaX2SyncCommand(const QVector3D& position, const QString& original) const;
+    QVector3D calculateSyncPositionDeltaX2(const QString& original, QVector3D objectPos, QVector3D beltVelocity,
+                                           double tolerance = 1e-4);
 
 };
 

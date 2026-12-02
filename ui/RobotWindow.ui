@@ -1545,13 +1545,6 @@ color: rgb(44, 44, 44);</string>
                                <height>300</height>
                               </size>
                              </property>
-                             <property name="font">
-                              <font>
-                               <pointsize>8</pointsize>
-                               <bold>false</bold>
-                               <kerning>true</kerning>
-                              </font>
-                             </property>
                              <property name="styleSheet">
                               <string notr="true"/>
                              </property>
@@ -5551,7 +5544,38 @@ QGroupBox::title
                               <property name="value"><number>24</number></property>
                              </widget>
                             </item>
-                            <item row="19" column="0" colspan="3">
+                            <item row="19" column="0">
+                             <widget class="QLabel" name="labelTrackingConfirmationFrames">
+                              <property name="text"><string>Confirm frames</string></property>
+                              <property name="buddy"><cstring>sbTrackingConfirmationFrames</cstring></property>
+                              <property name="alignment"><set>Qt::AlignmentFlag::AlignRight|Qt::AlignmentFlag::AlignVCenter</set></property>
+                             </widget>
+                            </item>
+                            <item row="19" column="2">
+                             <widget class="QSpinBox" name="sbTrackingConfirmationFrames">
+                              <property name="toolTip"><string>Consecutive detections required before a new object can be selected.</string></property>
+                              <property name="minimum"><number>1</number></property>
+                              <property name="maximum"><number>60</number></property>
+                              <property name="value"><number>2</number></property>
+                             </widget>
+                            </item>
+                            <item row="20" column="0">
+                             <widget class="QLabel" name="labelTrackingDuplicateRadius">
+                              <property name="text"><string>Duplicate radius</string></property>
+                              <property name="buddy"><cstring>sbTrackingDuplicateRadius</cstring></property>
+                              <property name="alignment"><set>Qt::AlignmentFlag::AlignRight|Qt::AlignmentFlag::AlignVCenter</set></property>
+                             </widget>
+                            </item>
+                            <item row="20" column="2">
+                             <widget class="QDoubleSpinBox" name="sbTrackingDuplicateRadius">
+                              <property name="toolTip"><string>Reject new detections within this distance of a processed object's predicted position. Choose a radius smaller than the part spacing.</string></property>
+                              <property name="maximum"><double>1000.000000000000000</double></property>
+                              <property name="value"><double>5.000000000000000</double></property>
+                              <property name="suffix"><string> mm</string></property>
+                              <property name="specialValueText"><string>Off</string></property>
+                             </widget>
+                            </item>
+                            <item row="21" column="0" colspan="3">
                              <widget class="QLabel" name="lbTrackingRealtimeState">
                               <property name="text"><string>Tracking status: not started</string></property>
                               <property name="wordWrap"><bool>true</bool></property>
@@ -15945,15 +15969,12 @@ QLabel
                       </spacer>
                      </item>
                      <item>
-                      <widget class="QCheckBox" name="checkBox">
-                       <property name="minimumSize">
-                        <size>
-                         <width>100</width>
-                         <height>0</height>
-                        </size>
+                      <widget class="QCheckBox" name="cbAutoScanConveyor">
+                       <property name="toolTip">
+                        <string>Find the X Conveyor serial port when you click Connect.</string>
                        </property>
                        <property name="text">
-                        <string>Auto Scan</string>
+                        <string>Auto</string>
                        </property>
                       </widget>
                      </item>
@@ -16496,7 +16517,7 @@ QPushButton
                      </font>
                     </property>
                     <property name="toolTip">
-                     <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;&lt;a name=&quot;31&quot;/&gt;&lt;span style=&quot; font-family:'-apple-system','BlinkMacSystemFont','Segoe UI','Roboto','Helvetica Neue','Arial','Noto Sans','sans-serif','Apple Color Emoji','Segoe UI Emoji','Segoe UI Symbol','Noto Color Emoji'; font-weight:600; color:#212529;&quot;&gt;M&lt;/span&gt;&lt;span style=&quot; font-family:'-apple-system','BlinkMacSystemFont','Segoe UI','Roboto','Helvetica Neue','Arial','Noto Sans','sans-serif','Apple Color Emoji','Segoe UI Emoji','Segoe UI Symbol','Noto Color Emoji'; font-weight:600; color:#212529;&quot;&gt;310 – Set Mode&lt;/span&gt;&lt;/p&gt;&lt;p&gt;&lt;span style=&quot; font-family:'-apple-system','BlinkMacSystemFont','Segoe UI','Roboto','Helvetica Neue','Arial','Noto Sans','sans-serif','Apple Color Emoji','Segoe UI Emoji','Segoe UI Symbol','Noto Color Emoji'; color:#212529; background-color:#ffffff;&quot;&gt;Description: .&lt;/span&gt;&lt;/p&gt;&lt;p&gt;&lt;span style=&quot; font-family:'-apple-system','BlinkMacSystemFont','Segoe UI','Roboto','Helvetica Neue','Arial','Noto Sans','sans-serif','Apple Color Emoji','Segoe UI Emoji','Segoe UI Symbol','Noto Color Emoji'; color:#212529; background-color:#ffffff;&quot;&gt;Usage: M310 [&amp;lt;index&amp;gt;]&lt;/span&gt;&lt;/p&gt;&lt;p&gt;&lt;span style=&quot; font-family:'-apple-system','BlinkMacSystemFont','Segoe UI','Roboto','Helvetica Neue','Arial','Noto Sans','sans-serif','Apple Color Emoji','Segoe UI Emoji','Segoe UI Symbol','Noto Color Emoji'; color:#212529; background-color:#ffffff;&quot;&gt;Parameters:&lt;/span&gt;&lt;/p&gt;&lt;p&gt;&lt;span style=&quot; font-family:'-apple-system','BlinkMacSystemFont','Segoe UI','Roboto','Helvetica Neue','Arial','Noto Sans','sans-serif','Apple Color Emoji','Segoe UI Emoji','Segoe UI Symbol','Noto Color Emoji'; color:#212529; background-color:#ffffff;&quot;&gt;1: Serial Mode.&lt;/span&gt;&lt;/p&gt;&lt;p&gt;&lt;span style=&quot; font-family:'-apple-system','BlinkMacSystemFont','Segoe UI','Roboto','Helvetica Neue','Arial','Noto Sans','sans-serif','Apple Color Emoji','Segoe UI Emoji','Segoe UI Symbol','Noto Color Emoji'; color:#212529; background-color:#ffffff;&quot;&gt;0: Volume Mode.&lt;/span&gt;&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
+                     <string>Select a mode, then click Apply Mode.</string>
                     </property>
                     <item>
                      <property name="text">
@@ -16577,7 +16598,7 @@ QPushButton
                      <enum>Qt::LayoutDirection::LeftToRight</enum>
                     </property>
                     <property name="text">
-                     <string>Control Mode</string>
+                     <string>Apply Mode</string>
                     </property>
                    </widget>
                   </item>
@@ -16626,6 +16647,42 @@ QPushButton
                     </property>
                     <property name="text">
                      <string>Target Position</string>
+                    </property>
+                   </widget>
+                  </item>
+                  <item row="5" column="0" colspan="5">
+                   <widget class="QFrame" name="fConveyorMotorPins">
+                    <layout class="QHBoxLayout" name="conveyorMotorPinsLayout">
+                     <property name="leftMargin"><number>0</number></property>
+                     <property name="rightMargin"><number>0</number></property>
+                     <item>
+                      <widget class="QComboBox" name="cbConveyorMotorPin">
+                       <property name="toolTip"><string>Motor output pin</string></property>
+                       <item><property name="text"><string>PUL</string></property></item>
+                       <item><property name="text"><string>DIR</string></property></item>
+                       <item><property name="text"><string>EN</string></property></item>
+                      </widget>
+                     </item>
+                     <item>
+                      <widget class="QPushButton" name="pbConveyorPinLow">
+                       <property name="text"><string>Low</string></property>
+                      </widget>
+                     </item>
+                     <item>
+                      <widget class="QPushButton" name="pbConveyorPinHigh">
+                       <property name="text"><string>High</string></property>
+                      </widget>
+                     </item>
+                    </layout>
+                   </widget>
+                  </item>
+                  <item row="6" column="0" colspan="3">
+                   <widget class="QPushButton" name="pbResetConveyorOrigin">
+                    <property name="text">
+                     <string>Reset Position Origin</string>
+                    </property>
+                    <property name="toolTip">
+                     <string>Set the current motor position to 0 mm and re-enable position moves.</string>
                     </property>
                    </widget>
                   </item>

@@ -35,6 +35,26 @@ double finiteNumber(const QString& value, const QString& context)
     return number;
 }
 
+QString conditionNumber(const QString& value)
+{
+    // Tracking and device status fields are stored as typed Qt booleans.
+    // Keep their text for display but accept both boolean and numeric tests.
+    if (value.compare("true", Qt::CaseInsensitive) == 0)
+        return QStringLiteral("1");
+    if (value.compare("false", Qt::CaseInsensitive) == 0)
+        return QStringLiteral("0");
+    return value;
+}
+
+QString liveSpeedText(double speed)
+{
+    const QString simple = QString::number(speed, 'g', 15);
+    if (!simple.contains('e', Qt::CaseInsensitive))
+        return simple;
+    static const QRegularExpression trailingZeroes(QStringLiteral("\\.?0+$"));
+    return QString::number(speed, 'f', 16).remove(trailingZeroes);
+}
+
 int boundedInteger(double value, int minimum, int maximum, const QString& context)
 {
     if (!std::isfinite(value) || std::trunc(value) != value || value < minimum || value > maximum)
@@ -99,6 +119,7 @@ QString transformUnquotedText(const QString& input, Transform transform,
 #include <QDebug>
 #include <QTimer>
 #include <QRegularExpression>
+#include <numeric>
 #include <QPointF>
 
 // Initialize cloud point mapper member variables
@@ -211,6 +232,464 @@ bool GcodeScript::IsRunning()
 GcodeScript::ExecutionState GcodeScript::State() const
 {
     return executionState.load(std::memory_order_acquire);
+}
+
+std::optional<GScriptSyntax::LiveSpeed> GcodeScript::liveSpeed(int line, const QString& source) const
+{
+    const auto speed = GScriptSyntax::liveSpeedOperand(source);
+    return speed ? liveValue(line, source, speed->start) : std::nullopt;
+}
+
+bool GcodeScript::queueLiveSpeed(int line, const QString& source, quint64 run, double speed)
+{
+    const auto operand = GScriptSyntax::liveSpeedOperand(source);
+    return operand && queueLiveValue(line, source, operand->start, run, speed);
+}
+
+const GcodeScript::SpeedTarget* GcodeScript::liveTarget(int line, const QString& source, int start) const
+{
+    // Caller holds m_liveSpeedLock.
+    const auto targets = m_speedTargets.constFind(line);
+    if (targets == m_speedTargets.cend())
+        return nullptr;
+    for (const SpeedTarget& target : *targets) {
+        if (target.operand.start == start && target.source == source)
+            return &target;
+    }
+    return nullptr;
+}
+
+std::optional<GScriptSyntax::LiveSpeed> GcodeScript::liveValue(int line, const QString& source, int start) const
+{
+    QMutexLocker locker(&m_liveSpeedLock);
+    const SpeedTarget* target = liveTarget(line, source, start);
+    if (!m_liveSpeedRun || !isRunning || !target)
+        return std::nullopt;
+    bool ok = true;
+    double active = 0;
+    if (m_liveSpeeds.contains(target->key))
+        active = m_liveSpeeds.value(target->key);
+    else if (target->operand.text.startsWith('#'))
+        active = VariableManager::instance().getVarScoped(ProjectName, target->operand.text).toDouble(&ok);
+    else
+        active = target->operand.text.toDouble(&ok);
+    if (!ok || !std::isfinite(active))
+        return std::nullopt;
+    const auto pending = m_pendingSpeeds.constFind(target->key);
+    return GScriptSyntax::LiveSpeed{m_liveSpeedRun, active,
+        pending == m_pendingSpeeds.cend() ? std::nullopt : std::optional<double>(*pending),
+        !m_positiveSpeeds.contains(target->key)};
+}
+
+bool GcodeScript::queueLiveValue(int line, const QString& source, int start, quint64 run, double value)
+{
+    if (!std::isfinite(value) || (value != 0 && liveSpeedText(value).toDouble() == 0))
+        return false;
+    QMutexLocker locker(&m_liveSpeedLock);
+    const SpeedTarget* target = liveTarget(line, source, start);
+    if (!run || run != m_liveSpeedRun || !isRunning || State() == ExecutionState::Stopping ||
+        !target || (value <= 0 && m_positiveSpeeds.contains(target->key)))
+        return false;
+    m_pendingSpeeds.insert(target->key, value);
+    return true;
+}
+
+void GcodeScript::prepareLiveSpeeds(const QStringList& lines)
+{
+    static const QRegularExpression jump(QStringLiteral("^JUMP\\s+#?(\\S+)$"),
+                                         QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression goTo(QStringLiteral("^GOTO\\s+(\\d+)$"),
+                                         QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression subprogram(QStringLiteral("^O[A-Za-z0-9_]+$"),
+                                               QRegularExpression::CaseInsensitiveOption);
+    const auto jumpTarget = [this](const QString& code, const QString& statement) {
+        if (code == "JUMP") {
+            const auto match = jump.match(statement);
+            return labelDefinitions.value(match.captured(1).toUpper(), -2) + 1;
+        }
+        if (code == "GOTO") {
+            const auto match = goTo.match(statement);
+            if (match.hasMatch()) {
+                buildLineNumberCache();
+                return lineNumberCache.value(match.captured(1).toInt(), -1);
+            }
+        }
+        return -1;
+    };
+
+    bool hasLoop = false;
+    m_backwardCycles.clear();
+    QList<bool> conditionalCycle;
+    QList<bool> unconditionalJump;
+    int depth = 0;
+    for (int line = 0; line < lines.size(); ++line) {
+        const QString plain = GScriptSyntax::withoutLineNumber(GScriptSyntax::stripComment(lines.at(line)));
+        const QString written = GScriptSyntax::command(plain);
+        const QString statement = GScriptSyntax::effectiveStatement(lines.at(line));
+        const QString code = GScriptSyntax::command(statement);
+        hasLoop |= code == "WHILE" || code == "FOR";
+        // A jump behind an inline IF or inside a block is only taken sometimes.
+        const bool conditional = written != code || depth > 0;
+        unconditionalJump.append(!conditional && (code == "JUMP" || code == "GOTO"));
+        const int target = jumpTarget(code, statement);
+        if (target >= 0 && target <= line) {
+            m_backwardCycles.append({target, line});
+            conditionalCycle.append(conditional);
+        }
+        if ((written == "IF" && GScriptSyntax::inlineStatement(plain).isEmpty()) || written == "SWITCH" ||
+            written == "WHILE" || written == "FOR" || written == "FUNCTION")
+            ++depth;
+        else if (written == "ENDIF" || written == "ENDSWITCH" || written == "ENDWHILE" ||
+                 written == "ENDFOR" || written == "ENDFUNCTION")
+            depth = std::max(0, depth - 1);
+    }
+
+    QMutexLocker locker(&m_liveSpeedLock);
+    m_liveSpeedRun = executionGeneration;
+    m_speedTargets.clear();
+    m_positiveSpeeds.clear();
+    m_pendingSpeeds.clear();
+    m_liveSpeeds.clear();
+    m_speedLines.clear();
+    m_liveBodies.clear();
+    m_lineBody.clear();
+    m_keyLines.clear();
+    m_cycleGroupOf.clear();
+    m_cycleGroups.clear();
+    if (!hasLoop && m_backwardCycles.isEmpty())
+        return;
+
+    // Bodies that run through calls, keyed the way the runtime resolves them:
+    // FUNCTIONs as preprocessGcodeScript registered them, O-subprograms by
+    // their name without the O and underscores (first definition wins, as in
+    // the M98 dispatcher).
+    QHash<QString, QPair<int, int>> bodies;  // "F:NAME" / "O:name" -> [first, end)
+    QHash<int, int> skipTo;                  // definition line -> first line after it
+    for (auto it = functionDefinitions.cbegin(); it != functionDefinitions.cend(); ++it) {
+        if (it->startLine < 0 || it->endLine <= it->startLine || it->endLine >= lines.size())
+            continue;
+        bodies.insert(QStringLiteral("F:") + it.key(), {it->startLine + 1, it->endLine});
+        skipTo.insert(it->startLine, it->endLine + 1);
+    }
+    for (int line = 0; line < lines.size(); ++line) {
+        const QString token = GScriptSyntax::command(GScriptSyntax::stripComment(lines.at(line)));
+        if (!subprogram.match(token).hasMatch())
+            continue;
+        const int end = GScriptSyntax::findSubprogramEnd(lines, line);
+        if (end <= line)
+            continue;
+        const QString key = QStringLiteral("O:") + QString(token).remove('_').toLower().mid(1);
+        if (!bodies.contains(key))
+            bodies.insert(key, {line + 1, end});
+        skipTo.insert(line, end + 1);
+    }
+    QHash<QString, int> bodyIndex;
+    for (auto it = bodies.cbegin(); it != bodies.cend(); ++it) {
+        bodyIndex.insert(it.key(), m_liveBodies.size());
+        m_liveBodies.append({it->first, it->second, {}});
+        for (int line = it->first; line < it->second; ++line)
+            m_lineBody.insert(line, m_liveBodies.size() - 1);
+    }
+
+    // Who calls each body. A direct call prefers a FUNCTION, then an
+    // O-subprogram (as the runtime does); M98 only reaches O-subprograms.
+    static const QRegularExpression directCall(QStringLiteral(R"(\b([A-Za-z_][A-Za-z0-9_]*)\s*\()"));
+    static const QRegularExpression m98(QStringLiteral(R"(\bM98\s+([A-Za-z0-9_]+))"),
+                                        QRegularExpression::CaseInsensitiveOption);
+    QSet<int> busyLines;  // lines that move something or call a body
+    for (int line = 0; line < lines.size(); ++line) {
+        // The whole line, so a call in an IF or WHILE condition counts too.
+        const QString masked = GScriptSyntax::maskStringsAndComments(lines.at(line));
+        if (GScriptSyntax::command(GScriptSyntax::effectiveStatement(masked)) == "FUNCTION")
+            continue;
+        QStringList callees;
+        auto names = directCall.globalMatch(masked);
+        while (names.hasNext()) {
+            const QString name = names.next().captured(1);
+            const QString function = QStringLiteral("F:") + name.toUpper();
+            const QString named = QStringLiteral("O:") + QString(name).remove('_').toLower();
+            if (bodies.contains(function))
+                callees.append(function);
+            else if (bodies.contains(named) && !GScriptSyntax::findPrimitive(name))
+                callees.append(named);
+        }
+        auto macros = m98.globalMatch(masked);
+        while (macros.hasNext()) {
+            const QString named = QStringLiteral("O:") + GScriptSyntax::normalizeMacroTarget(macros.next().captured(1));
+            if (bodies.contains(named))
+                callees.append(named);
+        }
+        for (const QString& callee : std::as_const(callees)) {
+            QList<int>& callers = m_liveBodies[bodyIndex.value(callee)].callers;
+            if (!callers.contains(line))
+                callers.append(line);
+        }
+        if (!callees.isEmpty())
+            busyLines.insert(line);
+    }
+
+    for (int line = 0; line < lines.size(); ++line) {
+        const QString& source = lines.at(line);
+        QList<SpeedTarget> targets;
+        for (const auto& operand : GScriptSyntax::liveOperands(source)) {
+            // Qualified variables can be used by several moves. Keep the
+            // override private to this worker rather than changing the shared store.
+            const QString key = operand.text.startsWith('#') && operand.text.contains('.')
+                ? operand.text : QStringLiteral("%1:%2").arg(line).arg(operand.start);
+            targets.append({source, key, operand});
+            if (!operand.signedSpeed)
+                m_positiveSpeeds.insert(key);
+            QList<int>& keyLines = m_keyLines[key];
+            if (keyLines.isEmpty() || keyLines.last() != line)
+                keyLines.append(line);
+        }
+        if (targets.isEmpty())
+            continue;
+        m_speedTargets.insert(line, targets);
+        busyLines.insert(line);
+    }
+
+    // Group the jump cycles. Two cycles that cross (a label block entered and
+    // left by JUMPs) or that return to the same label belong to one pass.
+    const int cycleCount = m_backwardCycles.size();
+    QList<int> parent(cycleCount);
+    std::iota(parent.begin(), parent.end(), 0);
+    const auto root = [&parent](int index) {
+        while (parent[index] != index)
+            index = parent[index] = parent[parent[index]];
+        return index;
+    };
+    for (int a = 0; a < cycleCount; ++a) {
+        for (int b = a + 1; b < cycleCount; ++b) {
+            const auto& one = m_backwardCycles.at(a);
+            const auto& two = m_backwardCycles.at(b);
+            const bool overlap = one.first <= two.second && two.first <= one.second;
+            const bool nested = (one.first <= two.first && one.second >= two.second) ||
+                                (two.first <= one.first && two.second >= one.second);
+            if (one.first == two.first || (overlap && !nested))
+                parent[root(a)] = root(b);
+        }
+    }
+    // Labels and blank lines do nothing, so a pass entering on one of them
+    // starts where the next statement does.
+    const auto settle = [&lines](int line) {
+        while (line >= 0 && line < lines.size()) {
+            const QString code = GScriptSyntax::command(GScriptSyntax::effectiveStatement(lines.at(line)));
+            if (!code.isEmpty() && code != "LABEL")
+                break;
+            ++line;
+        }
+        return line;
+    };
+    // Where straight-line execution from the top first reaches [first, last],
+    // following unconditional jumps and skipping definitions.
+    const auto entryOf = [&](int first, int last) {
+        QSet<int> seen;
+        int line = 0;
+        while (line >= 0 && line < lines.size() && !seen.contains(line)) {
+            seen.insert(line);
+            if (line >= first && line <= last)
+                return settle(line);
+            if (skipTo.contains(line)) {
+                line = skipTo.value(line);
+            } else if (unconditionalJump.at(line)) {
+                const QString statement = GScriptSyntax::effectiveStatement(lines.at(line));
+                line = jumpTarget(GScriptSyntax::command(statement), statement);
+            } else {
+                ++line;
+            }
+        }
+        return -1;
+    };
+    QHash<int, int> groupOfRoot;
+    for (int index = 0; index < cycleCount; ++index) {
+        const int top = root(index);
+        if (!groupOfRoot.contains(top)) {
+            groupOfRoot.insert(top, m_cycleGroups.size());
+            m_cycleGroups.append({m_backwardCycles.at(index).first, m_backwardCycles.at(index).second, -1});
+        }
+        const int group = groupOfRoot.value(top);
+        m_cycleGroupOf.append(group);
+        m_cycleGroups[group].first = std::min(m_cycleGroups[group].first, m_backwardCycles.at(index).first);
+        m_cycleGroups[group].last = std::max(m_cycleGroups[group].last, m_backwardCycles.at(index).second);
+    }
+    for (int group = 0; group < m_cycleGroups.size(); ++group) {
+        QSet<int> destinations;
+        QSet<int> unconditional;
+        for (int index = 0; index < cycleCount; ++index) {
+            if (m_cycleGroupOf.at(index) != group)
+                continue;
+            destinations.insert(m_backwardCycles.at(index).first);
+            if (!conditionalCycle.at(index))
+                unconditional.insert(m_backwardCycles.at(index).first);
+        }
+        // A pass starts where execution enters the group and runs on to the
+        // first label the group jumps back to. When reaching that label takes
+        // a jump back after a move or a call, the back-edges to it fall in
+        // the middle of the pass, and no back-edge can switch coordinates.
+        // A conditional jump to another label (retry, recover, restart) is a
+        // detour inside the pass.
+        const QSet<int>& ends = unconditional.isEmpty() ? destinations : unconditional;
+        QHash<int, int> startAt;  // settled line -> destination
+        for (int destination : ends)
+            startAt.insert(settle(destination), destination);
+        int mainStart = -1;
+        const int entry = entryOf(m_cycleGroups.at(group).first, m_cycleGroups.at(group).last);
+        if (entry >= 0) {
+            QSet<int> seen;
+            bool busy = false;
+            bool midPass = false;
+            int line = entry;
+            while (line >= 0 && line < lines.size() && !seen.contains(line)) {
+                seen.insert(line);
+                const auto start = startAt.constFind(line);
+                if (start != startAt.cend()) {
+                    mainStart = midPass ? -1 : *start;
+                    break;
+                }
+                busy |= busyLines.contains(line);
+                if (skipTo.contains(line)) {
+                    line = skipTo.value(line);
+                } else if (unconditionalJump.at(line)) {
+                    const QString statement = GScriptSyntax::effectiveStatement(lines.at(line));
+                    const int target = jumpTarget(GScriptSyntax::command(statement), statement);
+                    midPass |= busy && target >= 0 && target <= line;
+                    line = target;
+                } else {
+                    ++line;
+                }
+            }
+        } else if (ends.size() == 1) {
+            // Reached only through calls or conditional jumps: keep the
+            // label every back-edge returns to.
+            mainStart = *ends.cbegin();
+        }
+        m_cycleGroups[group].mainStart = mainStart;
+    }
+
+}
+
+void GcodeScript::latchLiveSpeeds(int firstLine, int lastLine)
+{
+    QMutexLocker locker(&m_liveSpeedLock);
+    if (m_pendingSpeeds.isEmpty())
+        return;
+    const int self = m_backwardCycles.indexOf(QPair<int, int>(firstLine, lastLine));
+    // A structured loop or short jump inside a larger label cycle is still
+    // part of that cycle. Only the enclosing back edge may take the update.
+    // Jumps back to the same label all end a pass there, so none of them
+    // waits for another.
+    for (const auto& range : std::as_const(m_backwardCycles)) {
+        const bool sameLabel = self >= 0 && range.first == firstLine;
+        if (!sameLabel && range.first <= firstLine && range.second >= lastLine &&
+            (range.first != firstLine || range.second != lastLine))
+            return;
+        const auto inCycle = [&range](int line) {
+            return line >= range.first && line < range.second;
+        };
+        for (const auto& frame : std::as_const(callStack))
+            if (inCycle(frame.callLine - 1))
+                return;
+        for (int depth = 0; depth <= returnPointerOrder; ++depth)
+            if (inCycle(returnSubProPointer[depth]))
+                return;
+    }
+
+    // A tuned coordinate only takes effect at a back-edge that ends a pass in
+    // which its line runs, so one pass never mixes an old and a new position
+    // (an approach at the old X and a descent at the new one). Speeds may
+    // change at any back-edge, as before: mixing feeds does not change the path.
+    int windowFirst = firstLine;
+    int windowLast = lastLine;
+    bool coordinates = true;
+    if (self >= 0) {
+        const LiveCycleGroup& group = m_cycleGroups.at(m_cycleGroupOf.at(self));
+        windowFirst = group.first;
+        windowLast = group.last;
+        coordinates = group.mainStart == firstLine;
+    } else {
+        // A FOR/WHILE that a jump enters or leaves part-way has no clean pass.
+        for (const auto& range : std::as_const(m_backwardCycles)) {
+            const bool overlap = range.first <= lastLine && range.second >= firstLine;
+            const bool nested = (range.first <= firstLine && range.second >= lastLine) ||
+                                (range.first >= firstLine && range.second <= lastLine);
+            coordinates = coordinates && (!overlap || nested);
+        }
+    }
+    // A line runs in the pass when it lies in the window, in the window's own
+    // scope (the program text, or the function/O-subprogram the loop is in).
+    // A line in another body runs there when a call into it, followed back to
+    // that scope, lies in the window and none lies after it: a call after
+    // the loop would run the new value next to moves the loop ran with the
+    // old one. A body reached from outside that scope is not in the pass.
+    const int scope = m_lineBody.value(windowFirst, -1) == m_lineBody.value(windowLast, -1)
+        ? m_lineBody.value(windowFirst, -1) : -1;
+    const auto runsOnlyInPass = [&](int line) {
+        const int body = m_lineBody.value(line, -1);
+        if (body < 0 || body == scope)
+            return body == scope && line >= windowFirst && line <= windowLast;
+        QList<int> sites = m_liveBodies.at(body).callers;
+        QSet<int> visited{body};
+        bool called = false;
+        while (!sites.isEmpty()) {
+            const int site = sites.takeLast();
+            const int owner = m_lineBody.value(site, -1);
+            if (owner == scope) {
+                if (site > windowLast)
+                    return false;
+                called = called || site >= windowFirst;
+            } else if (owner < 0) {
+                return false;
+            } else if (!visited.contains(owner)) {
+                visited.insert(owner);
+                sites += m_liveBodies.at(owner).callers;
+            }
+        }
+        return called;
+    };
+    QHash<QString, double> latched;
+    for (auto it = m_pendingSpeeds.cbegin(); it != m_pendingSpeeds.cend(); ++it) {
+        bool ready = true;
+        for (int line : m_keyLines.value(it.key())) {
+            const auto targets = m_speedTargets.constFind(line);
+            if (targets == m_speedTargets.cend())
+                continue;
+            for (const SpeedTarget& target : *targets) {
+                const bool coordinate = !target.operand.axis.isNull() && target.operand.axis != 'F';
+                if (target.key == it.key() && coordinate)
+                    ready = ready && coordinates && runsOnlyInPass(line);
+            }
+        }
+        if (ready)
+            latched.insert(it.key(), it.value());
+    }
+    if (latched.isEmpty())
+        return;
+    QSet<int> touched;
+    for (auto it = latched.cbegin(); it != latched.cend(); ++it) {
+        m_liveSpeeds.insert(it.key(), it.value());
+        m_pendingSpeeds.remove(it.key());
+        for (int line : m_keyLines.value(it.key()))
+            touched.insert(line);
+    }
+    for (int lineIndex : std::as_const(touched)) {
+        const auto found = m_speedTargets.constFind(lineIndex);
+        if (found == m_speedTargets.cend())
+            continue;
+        // Rebuild from the source with every live value of the line, right to
+        // left so earlier columns stay valid.
+        QList<SpeedTarget> targets = *found;
+        std::sort(targets.begin(), targets.end(), [](const SpeedTarget& a, const SpeedTarget& b) {
+            return a.operand.start > b.operand.start;
+        });
+        QString line = targets.first().source;
+        for (const SpeedTarget& target : std::as_const(targets)) {
+            const auto value = m_liveSpeeds.constFind(target.key);
+            if (value != m_liveSpeeds.cend())
+                line.replace(target.operand.start, target.operand.length, liveSpeedText(*value));
+        }
+        m_speedLines.insert(lineIndex, DeleteExcessSpace(line));
+    }
 }
 
 QList<GScriptDiagnostic> GcodeScript::Validate(const QString& source) const
@@ -366,10 +845,9 @@ void GcodeScript::ExecuteGcode(QString gcodes, int startMode)
         gcodeList.push_back(line);
     }
 
-    tempGcodeList.clear();
-
     // Pre-scan to collect all function definitions before execution
     preprocessGcodeScript();
+    prepareLiveSpeeds(tempGcodeList);
 
     TransmitNextGcode();
 }
@@ -421,7 +899,8 @@ void GcodeScript::GetResponse(QString deviceId, QString response)
     }
 
     if (deviceId == transmitDeviceId &&
-        (response == "CompleteRejected" || response == "ReleaseRejected"))
+        (response == "CompleteRejected" || response == "ReleaseRejected" ||
+         response == "RemoveRejected" || response == "UpdateRejected"))
     {
         saveRuntimeVariable("Response", response);
         const QString message = QString("Tracking ownership operation failed: %1 (%2).")
@@ -555,7 +1034,7 @@ void GcodeScript::TransmitNextGcode()
     int statementsExecuted = 0;
     while (true)
     {
-        currentLine = gcodeList.at(gcodeOrder);
+        currentLine = m_speedLines.value(gcodeOrder, gcodeList.at(gcodeOrder));
         publishExecutionVariable("CurrentLine", gcodeOrder + 1);
         publishExecutionVariable("CurrentSource", currentLine);
         bool isGcode = true;
@@ -695,6 +1174,40 @@ void GcodeScript::finishExecution(bool abortActiveMotion, const QString& detail,
 
     isRunning = false;
     ++executionGeneration;
+    QVariantList keptValues;
+    {
+        QMutexLocker locker(&m_liveSpeedLock);
+        // Values that took effect stay with the program; queued ones never ran.
+        // A failed run drops the values of the line it stopped on: the device
+        // may have rejected exactly that value.
+        const bool failed = result == ExecutionState::Faulted || result == ExecutionState::Failed;
+        for (auto it = m_speedTargets.cbegin(); it != m_speedTargets.cend(); ++it) {
+            if (failed && it.key() == currentGcodeEditorCursor)
+                continue;
+            for (const SpeedTarget& target : *it) {
+                const auto value = m_liveSpeeds.constFind(target.key);
+                if (value == m_liveSpeeds.cend() || target.operand.text.startsWith('#'))
+                    continue;
+                keptValues.append(QVariantMap{{"line", it.key()},
+                                              {"start", target.operand.start},
+                                              {"length", target.operand.length},
+                                              {"source", target.source},
+                                              {"text", liveSpeedText(*value)}});
+            }
+        }
+        m_liveSpeedRun = 0;
+        m_speedTargets.clear();
+        m_pendingSpeeds.clear();
+        m_liveSpeeds.clear();
+        m_speedLines.clear();
+        m_liveBodies.clear();
+        m_lineBody.clear();
+        m_keyLines.clear();
+        m_cycleGroupOf.clear();
+        m_cycleGroups.clear();
+    }
+    if (!keptValues.isEmpty())
+        emit LiveValuesKept(keptValues);
     pendingResponseToken++;
     pendingConditionToken = 0;
     pendingConditionExpression.clear();
@@ -917,7 +1430,7 @@ void GcodeScript::pollPendingCondition()
 
     double value;
     try {
-        value = finiteNumber(calculateExpressions(pendingConditionExpression), "waitUntil condition");
+        value = finiteNumber(conditionNumber(calculateExpressions(pendingConditionExpression)), "waitUntil condition");
     } catch (const GScriptEvaluationError& error) {
         faultExecution(QString::fromUtf8(error.what()));
         return;
@@ -1956,7 +2469,7 @@ bool GcodeScript::isGlobalVariable(QString name)
 
 bool GcodeScript::isConveyorGcode(QString gcode)
 {
-    QString conveyorGcodes = "M310 M311 M312 M313";
+    QString conveyorGcodes = "M310 M311 M312 M313 M314 M315";
     QString prefix = gcode.trimmed().section(' ', 0, 0).toUpper();
     if (conveyorGcodes.split(' ').contains(prefix))
         return true;
@@ -2498,8 +3011,8 @@ bool GcodeScript::executeCurrentStatement()
                         faultExecution("assert requires: condition[, message].");
                         return true;
                     }
-                    const bool passed = !qFuzzyIsNull(
-                        static_cast<float>(numericParameter(paramList[0], 0.0)));
+                    const bool passed = !qFuzzyIsNull(static_cast<float>(
+                        finiteNumber(conditionNumber(calculateExpressions(paramList[0])), "assert condition")));
                     if (!passed) {
                         const QString message = paramList.size() > 1
                             ? textParameter(paramList[1]) : QStringLiteral("G-Script assertion failed.");
@@ -2692,6 +3205,71 @@ bool GcodeScript::executeCurrentStatement()
                         emit CompleteObjectCorrelatedRequest(expectedTrackingRequestId, trackingId, uid, owner);
                     else
                         emit CompleteObjectRequest(trackingId, uid, owner);
+                    return true;
+                }
+
+                if (functionName == "objectsinarea" || functionName == "setobjectoffset" ||
+                    functionName == "removeobject")
+                {
+                    const int trackingId = integerParameter(paramList[0], 0, std::numeric_limits<int>::max(), "Tracking ID");
+                    const bool isQuery = functionName == "objectsinarea";
+                    const bool isUpdate = functionName == "setobjectoffset";
+                    const QString resultName = isQuery ? identifierParameter(paramList[1]) : QString();
+                    const int uid = isQuery ? -1 :
+                        integerParameter(paramList[1], 0, std::numeric_limits<int>::max(), "Object UID");
+                    const QString owner = isQuery ? QString() : textParameter(paramList[2]);
+                    double bounds[4] = {};
+                    int type = -1;
+                    QVector3D offset;
+                    double angleOffset = 0;
+                    if (isQuery) {
+                        for (int bound = 0; bound < 4; ++bound)
+                            bounds[bound] = numericParameter(paramList[bound + 2], 0);
+                        if (resultName.isEmpty() || bounds[0] > bounds[1] || bounds[2] > bounds[3])
+                            throw GScriptEvaluationError("Invalid area bounds or result variable.");
+                        if (paramList.size() > 6)
+                            type = integerParameter(paramList[6], -1, std::numeric_limits<int>::max(), "Type filter");
+                    } else if (isUpdate) {
+                        for (int axis = 0; axis < 3; ++axis) {
+                            const double delta = numericParameter(paramList[axis + 3], 0);
+                            if (std::abs(delta) > std::numeric_limits<float>::max())
+                                throw GScriptEvaluationError("Object offset exceeds the supported coordinate range.");
+                            offset[axis] = static_cast<float>(delta);
+                        }
+                        if (paramList.size() > 6)
+                            angleOffset = numericParameter(paramList[6], 0);
+                    }
+                    if (!isQuery && owner.isEmpty())
+                        throw GScriptEvaluationError("A claim owner is required.");
+
+                    transmitDeviceId = QString("tracking%1").arg(trackingId);
+                    transmitMsg = currentLine;
+                    ++pendingResponseToken;
+                    expectedTrackingRequestId = nextVisionRequestId();
+                    pendingClaimResult = resultName;
+                    pendingAreaResult = isQuery;
+                    requireCorrelatedTrackingResponse = true;
+                    gcodeOrder++;
+                    startPendingResponseTimeout(transmitDeviceId, transmitMsg, 1500);
+                    if (isQuery)
+                        emit ObjectsInRectangleRequest(expectedTrackingRequestId, trackingId,
+                                                       bounds[0], bounds[1], bounds[2], bounds[3], type);
+                    else if (isUpdate)
+                        emit SetObjectOffsetRequest(expectedTrackingRequestId, trackingId, uid, owner, offset, angleOffset);
+                    else
+                        emit RemoveObjectRequest(expectedTrackingRequestId, trackingId, uid, owner);
+                    return true;
+                }
+
+                if (functionName == "syncdelay")
+                {
+                    const QString robot = textParameter(paramList[0]).trimmed().toLower();
+                    const int delayMs = integerParameter(paramList[1], 0, 86400000, "Sync delay duration");
+                    static const QRegularExpression robotId(QStringLiteral(R"(^robot\d+$)"));
+                    if (!robotId.match(robot).hasMatch())
+                        throw GScriptEvaluationError("syncDelay requires an explicit robot ID such as robot0.");
+                    gcodeOrder++;
+                    beginDeviceRequest(robot, QString("G04 P%1 SYNC").arg(delayMs), delayMs + 5000);
                     return true;
                 }
 
@@ -3154,7 +3732,10 @@ bool GcodeScript::executeCurrentStatement()
 
                 if (vector.at(0) == '#')
                 {
-                    QVector3D val = getValueAsQVariant(vector).value<QVector3D>();
+                    const auto value = getValueAsQVariant(vector);
+                    if (value.userType() != qMetaTypeId<QVector3D>())
+                        throw GScriptEvaluationError("SYNC requires a three-component velocity vector.");
+                    const auto val = value.value<QVector3D>();
                     vector = QString("(%1, %2, %3)")
                             .arg(val.x())
                             .arg(val.y())
@@ -3339,7 +3920,7 @@ bool GcodeScript::handleIF(QList<QString> valuePairs, int i)
     else
         conditionStr = valuePairs.size() > i + 1 ? valuePairs[i + 1] : "";
 
-    bool conditionResult = finiteNumber(calculateExpressions(conditionStr), "IF condition") != 0;
+    bool conditionResult = finiteNumber(conditionNumber(calculateExpressions(conditionStr)), "IF condition") != 0;
     
     // Check if there's a single-line THEN statement
     QString statement;
@@ -3708,14 +4289,17 @@ QString GcodeScript::calculateExpressions(QString expression)
         if (split < 0) continue;
         QString left = calculateExpressions(expression.left(split));
         // Boolean guards do not evaluate an unreachable right-hand expression.
-        if ((operation == "OR" || operation == "||") && finiteNumber(left, "OR") != 0)
+        if ((operation == "OR" || operation == "||") && finiteNumber(conditionNumber(left), "OR") != 0)
             return QStringLiteral("1");
-        if ((operation == "AND" || operation == "&&") && finiteNumber(left, "AND") == 0)
+        if ((operation == "AND" || operation == "&&") && finiteNumber(conditionNumber(left), "AND") == 0)
             return QStringLiteral("0");
         QString right = calculateExpressions(expression.mid(split + operation.size()));
         bool leftNumeric = false, rightNumeric = false;
-        const double a = left.toDouble(&leftNumeric), b = right.toDouble(&rightNumeric);
         const bool equality = operation == "==" || operation == "EQ" || operation == "!=" || operation == "NE";
+        const bool logical = operation == "OR" || operation == "||" || operation == "AND" ||
+                             operation == "&&" || operation == "XOR" || operation == "^^";
+        const double a = (equality || logical ? conditionNumber(left) : left).toDouble(&leftNumeric);
+        const double b = (equality || logical ? conditionNumber(right) : right).toDouble(&rightNumeric);
         if (!equality && (!leftNumeric || !rightNumeric || !std::isfinite(a) || !std::isfinite(b)))
             throw GScriptEvaluationError(QString("Operator %1 requires finite numeric operands.").arg(operation));
         const bool equal = leftNumeric && rightNumeric ? a == b : left == right;
@@ -3808,6 +4392,8 @@ bool GcodeScript::handleGOTO_Optimized(int goID)
     
     auto it = lineNumberCache.find(goID);
     if (it != lineNumberCache.end()) {
+        if (it.value() <= gcodeOrder && forLoopStack.isEmpty() && whileLoopStack.isEmpty())
+            latchLiveSpeeds(it.value(), gcodeOrder);
         gcodeOrder = it.value();
         return false;
     }
@@ -3929,25 +4515,17 @@ bool GcodeScript::handleJUMP(QList<QString> valuePairs, int i)
         preprocessGcodeScript();
     }
 
-    if (labelDefinitions.contains(label))
-    {
-        // Jump to the line after the label marker
-        gcodeOrder = labelDefinitions.value(label) + 1;
-        return false;
-    }
-    else
-    {
-        // Try rescanning once more in case script changed
+    if (!labelDefinitions.contains(label))
         preprocessGcodeScript();
-        if (labelDefinitions.contains(label))
-        {
-            gcodeOrder = labelDefinitions.value(label) + 1;
-            return false;
-        }
-        // Label not found: skip line
+    const int destination = labelDefinitions.value(label, -2) + 1;
+    if (destination < 0) {
         gcodeOrder++;
         return false;
     }
+    if (destination <= gcodeOrder && forLoopStack.isEmpty() && whileLoopStack.isEmpty())
+        latchLiveSpeeds(destination, gcodeOrder);
+    gcodeOrder = destination;
+    return false;
 }
 
 // Split a comma-separated argument list while respecting (), [], quotes
@@ -4577,7 +5155,7 @@ bool GcodeScript::handleELIF(QList<QString> valuePairs, int i)
         conditionStr = currentLine.mid(elifPos + 4).trimmed();
     else
         conditionStr = valuePairs.size() > i + 1 ? valuePairs[i + 1] : "";
-    bool conditionResult = finiteNumber(calculateExpressions(conditionStr), "ELIF condition") != 0;
+    bool conditionResult = finiteNumber(conditionNumber(calculateExpressions(conditionStr)), "ELIF condition") != 0;
     
     // Single-line THEN statement extraction
     QString statement;
@@ -4813,6 +5391,8 @@ bool GcodeScript::handleFOR(QList<QString> valuePairs, int i)
             if (shouldRun)
             {
                 // Set initial counter value and start first iteration
+                if (forLoopStack.size() == 1 && whileLoopStack.isEmpty())
+                    latchLiveSpeeds(gcodeOrder, endForLine);
                 saveVariable(counterVar, QString::number(startValue));
 
                 gcodeOrder++;
@@ -4865,6 +5445,8 @@ bool GcodeScript::handleENDFOR(QList<QString> valuePairs, int i)
         if (continueLoop)
         {
             // Continue loop - update counter variable and jump back to start
+            if (forLoopStack.size() == 1 && whileLoopStack.isEmpty())
+                latchLiveSpeeds(currentLoop.startLine, currentLoop.endForLine);
             saveVariable(currentLoop.counterVar, QString::number(currentLoop.currentValue));
             forLoopStack.top() = currentLoop; // Update the stack
 
@@ -4918,6 +5500,8 @@ bool GcodeScript::executeForLoopIteration()
     if (currentLoop.type == FOREACH_FOR)
     {
         // Set loop variable to current object index
+        if (forLoopStack.size() == 1 && whileLoopStack.isEmpty())
+            latchLiveSpeeds(currentLoop.startLine, currentLoop.endForLine);
         saveVariable(currentLoop.counterVar, QString::number(currentLoop.currentIndex));
         
         // Set convenience variables for current object
@@ -5017,7 +5601,7 @@ bool GcodeScript::handleWHILE(QList<QString> valuePairs, int i)
     }
 
     const QString condition = match.captured(1).trimmed();
-    const bool conditionResult = finiteNumber(calculateExpressions(condition), "WHILE condition") != 0.0;
+    const bool conditionResult = finiteNumber(conditionNumber(calculateExpressions(condition)), "WHILE condition") != 0;
     const bool sameLoop = !whileLoopStack.isEmpty() &&
                           whileLoopStack.top().startLine == gcodeOrder;
     if (!conditionResult) {
@@ -5038,6 +5622,8 @@ bool GcodeScript::handleWHILE(QList<QString> valuePairs, int i)
         whileLoopStack.top().condition = condition;
         whileLoopStack.top().endWhileLine = endLine;
     }
+    if (whileLoopStack.size() == 1 && forLoopStack.isEmpty())
+        latchLiveSpeeds(gcodeOrder, endLine);
     gcodeOrder++;
     return false;
 }

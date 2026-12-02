@@ -649,14 +649,14 @@ void ImagePipelineController::completeDetections(VisionDetections detections, QL
                     return;
                 }
             }
-            detections.capturedAtMonotonicNs = frame.capturedAtMonotonicNs;
-            detections.inputEpoch = frame.inputEpoch;
-            detections.detectorRevision = frame.detectorRevision;
         } else if (space != "conveyor" && space != "world") {
             rejectFrame(m_activeFrame, tr("Unsupported detector coordinate space"));
             finishActiveFrame();
             return;
         }
+        detections.capturedAtMonotonicNs = frame.capturedAtMonotonicNs;
+        detections.inputEpoch = frame.inputEpoch;
+        detections.detectorRevision = frame.detectorRevision;
         detections.coordinateSpace = QStringLiteral("conveyor");
         emit detectionsReady(std::move(detections));
     }

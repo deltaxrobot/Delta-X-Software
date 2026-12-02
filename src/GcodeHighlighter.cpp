@@ -79,11 +79,28 @@ void GCodeHighlighter::refreshTheme()
 
 void GCodeHighlighter::highlightBlock(const QString &text)
 {
+    if (!editorFormat.isEmpty())
+        setFormat(0, text.size(), editorFormat);
     for (const highlightRule &rule : qAsConst(highlightRules)) {
+        QTextCharFormat format = editorFormat;
+        format.merge(rule.format);
         QRegularExpressionMatchIterator i = rule.pattern.globalMatch(text);
         while (i.hasNext()) {
             QRegularExpressionMatch match = i.next();
-            setFormat(match.capturedStart(), match.capturedLength(), rule.format);
+            setFormat(match.capturedStart(), match.capturedLength(), format);
         }
     }
+}
+
+void GCodeHighlighter::setEditorFont(const QFont& font)
+{
+    QTextCharFormat format;
+    format.setFontFamilies(font.families());
+    format.setFontPointSize(font.pointSizeF());
+    if (editorFormat == format)
+        return;
+    // Layout formatting takes precedence over character sizes inherited
+    // from the original editor font and never enters the document's undo stack.
+    editorFormat = format;
+    rehighlight();
 }

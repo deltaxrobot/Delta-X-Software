@@ -99,6 +99,17 @@ private slots:
     void earlyFunctionReturnRestoresCallerBlocks();
     void mixedLoopTransfersUnwindCrossedBlocks_data();
     void mixedLoopTransfersUnwindCrossedBlocks();
+    void liveSpeedChangesWaitForTheNextOuterIteration_data();
+    void liveSpeedChangesWaitForTheNextOuterIteration();
+    void liveOperandsCoverCoordinatesAndFeed();
+    void liveCoordinatesTuneInTheNextIterationAndAreKept();
+    void liveValuesOnlyChangeLinesInsideTheRepeatedCycle();
+    void aRejectedTunedValueIsNotKept();
+    void liveValuesInsideACalledFunctionApplyAtTheCallersCycle();
+    void aPollingLoopBetweenCallsDoesNotSwitchTheirCoordinates();
+    void tunedCoordinatesSwitchOnlyBetweenPasses_data();
+    void tunedCoordinatesSwitchOnlyBetweenPasses();
+    void aNamedCycleLatchesSpeedAfterItsNestedLoop();
     void invalidExpressionsAndParametersFaultBeforeDevice_data();
     void invalidExpressionsAndParametersFaultBeforeDevice();
     void strictMathAndExpressionForRemainCompatible();
@@ -1685,6 +1696,7 @@ void GScriptRuntimeTest::commandTour()
         });
     });
     int captures = 0, updates = 0, claims = 0, releases = 0, completions = 0;
+    int rectangleQueries = 0, edits = 0, removals = 0;
     int areaQueries = 0;
     connect(&script, &GcodeScript::GetObjectsRequest, &script,
             [&](int tracking, const QString& result, float minimum, float maximum, bool xDirection) {
@@ -1735,6 +1747,34 @@ void GScriptRuntimeTest::commandTour()
         ++completions;
         QTimer::singleShot(1, &script, [&script, owner]() { script.GetResponse("tracking0:" + owner, "Completed"); });
     });
+    connect(&script, &GcodeScript::ObjectsInRectangleRequest, &script,
+            [&](quint64 id, int tracking, double minX, double maxX, double minY, double maxY, int type) {
+        QCOMPARE(tracking, 0);
+        QCOMPARE(minX, -100.0); QCOMPARE(maxX, 100.0);
+        QCOMPARE(minY, -100.0); QCOMPARE(maxY, 100.0);
+        QCOMPARE(type, -1);
+        ++rectangleQueries;
+        QTimer::singleShot(1, &script, [&script, id] {
+            script.GetTrackingResponse(id, "tracking0", "Done", {{"Count", 1}, {"Status", "READY"}});
+        });
+    });
+    connect(&script, &GcodeScript::SetObjectOffsetRequest, &script,
+            [&](quint64 id, int tracking, int uid, const QString& owner, QVector3D offset, double angle) {
+        QCOMPARE(tracking, 0); QCOMPARE(uid, 42); QCOMPARE(owner, "robot0");
+        QCOMPARE(offset, QVector3D(2, -1, 0)); QCOMPARE(angle, 5.0);
+        ++edits;
+        QTimer::singleShot(1, &script, [&script, id] {
+            script.GetTrackingResponse(id, "tracking0", "Updated", {});
+        });
+    });
+    connect(&script, &GcodeScript::RemoveObjectRequest, &script,
+            [&](quint64 id, int tracking, int uid, const QString& owner) {
+        QCOMPARE(tracking, 0); QCOMPARE(uid, 42); QCOMPARE(owner, "robot0");
+        ++removals;
+        QTimer::singleShot(1, &script, [&script, id] {
+            script.GetTrackingResponse(id, "tracking0", "Removed", {});
+        });
+    });
     QSignalSpy added(&script, &GcodeScript::AddObject);
     QSignalSpy cleared(&script, qOverload<QString>(&GcodeScript::DeleteAllObjects));
     QSignalSpy deleted(&script, &GcodeScript::DeleteObject);
@@ -1754,7 +1794,7 @@ void GScriptRuntimeTest::commandTour()
         QCOMPARE(variables.getVarScoped(scope, "Examples." + completionVariable).toInt(), 1);
     }
     if (fileName == "10-device-routing.gcode") {
-        QCOMPARE(dispatched.size(), 12);
+        QCOMPARE(dispatched.size(), 13);
         QVERIFY(dispatched.contains("robot0:G01 X15 F200"));
         QVERIFY(dispatched.contains("robot1:G01 X20"));
         QVERIFY(dispatched.contains("conveyor0:M311 S10"));
@@ -1762,6 +1802,7 @@ void GScriptRuntimeTest::commandTour()
         QVERIFY(dispatched.contains("slider0:M320"));
         QVERIFY(dispatched.contains("device0:M42 P0"));
         QVERIFY(dispatched.contains("robot0:SYNC (10,0,0)"));
+        QVERIFY(dispatched.contains("robot0:G04 P200 SYNC"));
     } else if (fileName == "20-robot-readonly.gcode") {
         QCOMPARE(dispatched, QStringList({"robot0:Position", "robot0:ROBOTMODEL"}));
         const QStringList messages = [&logs]() {
@@ -1784,8 +1825,9 @@ void GScriptRuntimeTest::commandTour()
         }));
     }
     if (fileName == "11-vision-tracking.gcode") {
-        QCOMPARE(captures, 1); QCOMPARE(updates, 1); QCOMPARE(claims, 2);
+        QCOMPARE(captures, 1); QCOMPARE(updates, 1); QCOMPARE(claims, 3);
         QCOMPARE(releases, 1); QCOMPARE(completions, 1);
+        QCOMPARE(rectangleQueries, 1); QCOMPARE(edits, 1); QCOMPARE(removals, 1);
         QCOMPARE(pause.count(), 1); QCOMPARE(capture.count(), 1); QCOMPARE(resume.count(), 1);
     }
     if (fileName == "12-object-primitives.gcode") {
@@ -1798,6 +1840,491 @@ void GScriptRuntimeTest::commandTour()
     }
     if (fileName == "14-legacy-area-query.gcode")
         QCOMPARE(areaQueries, 2);
+}
+
+void GScriptRuntimeTest::liveSpeedChangesWaitForTheNextOuterIteration_data()
+{
+    QTest::addColumn<bool>("whileCycle");
+    QTest::newRow("for") << false;
+    QTest::newRow("while") << true;
+}
+
+void GScriptRuntimeTest::liveSpeedChangesWaitForTheNextOuterIteration()
+{
+    QFETCH(bool, whileCycle);
+    GcodeScript worker;
+    worker.ProjectName = scope;
+    const QString source = QStringLiteral("#Tuning.Shared = 50\n") +
+        (whileCycle ? QStringLiteral("WHILE #Main < 2\n") : QStringLiteral("FOR #Main = 1 TO 2\n")) +
+        QStringLiteral("    robot0 G01 X10 F[40]\n"
+        "    FOR #Inner = 1 TO 2\n"
+        "        robot0 G01 X0 F[#Tuning.Shared]\n"
+        "    ENDFOR\n"
+        "    robot0 G01 X5 F[#Tuning.Shared]\n") +
+        (whileCycle ? QStringLiteral("    #Main = #Main + 1\nENDWHILE") : QStringLiteral("ENDFOR"));
+    const auto lines = source.split('\n');
+    QSignalSpy sent(&worker, &GcodeScript::SendGcodeToDevice);
+    VariableManager::instance().updateVarScoped(scope, "Main", 0);
+    worker.ExecuteGcode(source, GcodeScript::BEGIN);
+    QTRY_COMPARE(sent.size(), 1);
+    QVERIFY(sent.at(0).at(1).toString().endsWith("F40"));
+    const auto feed = worker.liveSpeed(2, lines.at(2));
+    const auto other = worker.liveSpeed(4, lines.at(4));
+    QVERIFY(feed && other);
+    QCOMPARE(feed->active, 40.0);
+    QCOMPARE(other->active, 50.0);
+    QVERIFY(!worker.queueLiveSpeed(2, lines.at(2), feed->run, -4));
+    QVERIFY(!worker.queueLiveSpeed(2, "robot0 G01 X10 F[41]", feed->run, 70));
+    QVERIFY(worker.queueLiveSpeed(2, lines.at(2), feed->run, 60));
+    QVERIFY(worker.queueLiveSpeed(2, lines.at(2), feed->run, 62.1));
+    QVERIFY(worker.queueLiveSpeed(4, lines.at(4), other->run, 65));
+    QCOMPARE(worker.liveSpeed(2, lines.at(2))->pending.value_or(0), 62.1);
+    QCOMPARE(worker.liveSpeed(6, lines.at(6))->pending.value_or(0), 65.0);
+    QCOMPARE(worker.GetGcodeScript(), source);
+    for (int move = 1; move < 4; ++move) {
+        worker.GetResponse("robot0", "Ok");
+        QTRY_COMPARE(sent.size(), move + 1);
+        QVERIFY(sent.last().at(1).toString().endsWith("F50"));
+    }
+    worker.GetResponse("robot0", "Ok");
+    QTRY_COMPARE(sent.size(), 5);
+    QVERIFY(sent.last().at(1).toString().endsWith("F62.1"));
+    QVERIFY(!worker.liveSpeed(2, lines.at(2))->pending);
+    for (int move = 5; move < 8; ++move) {
+        worker.GetResponse("robot0", "Ok");
+        QTRY_COMPARE(sent.size(), move + 1);
+        QVERIFY(sent.last().at(1).toString().endsWith("F65"));
+    }
+    QCOMPARE(VariableManager::instance().getVarScoped(scope, "Tuning.Shared").toDouble(), 50.0);
+    worker.GetResponse("robot0", "Ok");
+    QTRY_VERIFY(!worker.IsRunning());
+    VariableManager::instance().updateVarScoped(scope, "Main", 0);
+    worker.ExecuteGcode(source, GcodeScript::BEGIN);
+    QTRY_COMPARE(sent.size(), 9);
+    QVERIFY(sent.last().at(1).toString().endsWith("F40"));
+    QVERIFY(!worker.queueLiveSpeed(2, lines.at(2), feed->run, 77));
+    worker.Stop();
+}
+
+void GScriptRuntimeTest::liveOperandsCoverCoordinatesAndFeed()
+{
+    const auto move = GScriptSyntax::liveOperands("\tG01 Y100 F80");
+    QCOMPARE(move.size(), 2);
+    QCOMPARE(move.at(0).axis, QChar('Y'));
+    QCOMPARE(move.at(0).text, QString("100"));
+    QCOMPARE(move.at(0).start, 6);
+    QVERIFY(move.at(0).signedSpeed);
+    QCOMPARE(move.at(1).axis, QChar('F'));
+    QCOMPARE(move.at(1).text, QString("80"));
+    QVERIFY(!move.at(1).signedSpeed);
+
+    // Expressions and coordinate variables stay out (a program recomputes and
+    // checks those); a bracketed number and a speed variable are tunable.
+    const auto mixed = GScriptSyntax::liveOperands("robot0 G01 X[#A + 5] Y[20] Z#Pick.Z F[#Tuning.Speed] ; Y5");
+    QCOMPARE(mixed.size(), 2);
+    QCOMPARE(mixed.at(0).axis, QChar('Y'));
+    QCOMPARE(mixed.at(0).text, QString("20"));
+    QCOMPARE(mixed.at(1).axis, QChar('F'));
+    QCOMPARE(mixed.at(1).text, QString("#Tuning.Speed"));
+    QVERIFY(GScriptSyntax::liveOperands("M03 S100").isEmpty());
+    QVERIFY(GScriptSyntax::liveOperands("G28").isEmpty());
+
+    // The speed helper still finds the feed among the coordinates.
+    const auto speed = GScriptSyntax::liveSpeedOperand("G01 X10 Y5 F1500");
+    QVERIFY(speed);
+    QCOMPARE(speed->text, QString("1500"));
+}
+
+void GScriptRuntimeTest::liveCoordinatesTuneInTheNextIterationAndAreKept()
+{
+    GcodeScript worker;
+    worker.ProjectName = scope;
+    const QString source =
+        "FOR #Pass = 1 TO 2\n"
+        "    robot0 G01 Y-100 F800\n"
+        "\trobot0 G01 Y100 F80\n"
+        "ENDFOR";
+    const auto lines = source.split('\n');
+    QSignalSpy sent(&worker, &GcodeScript::SendGcodeToDevice);
+    QSignalSpy kept(&worker, &GcodeScript::LiveValuesKept);
+    worker.ExecuteGcode(source, GcodeScript::BEGIN);
+    QTRY_COMPARE(sent.size(), 1);
+    QCOMPARE(sent.last().at(1).toString(), QString("G01 Y-100 F800"));
+
+    const auto operands = GScriptSyntax::liveOperands(lines.at(1));
+    QCOMPARE(operands.size(), 2);
+    const int y = operands.at(0).start;
+    const int feed = operands.at(1).start;
+    const auto current = worker.liveValue(1, lines.at(1), y);
+    QVERIFY(current);
+    QCOMPARE(current->active, -100.0);
+    QVERIFY(current->signedSpeed);
+    QVERIFY(worker.queueLiveValue(1, lines.at(1), y, current->run, -80));
+    QVERIFY(worker.queueLiveValue(1, lines.at(1), feed, current->run, 600));
+    QVERIFY(!worker.queueLiveValue(1, lines.at(1), feed, current->run, -5));     // a feed stays positive
+    QVERIFY(!worker.queueLiveValue(1, lines.at(1), y + 1, current->run, 1));      // not an operand
+    QVERIFY(!worker.queueLiveValue(1, "robot0 G01 Y-99 F800", y, current->run, 1)); // stale source
+    QCOMPARE(worker.liveValue(1, lines.at(1), y)->pending.value_or(0), -80.0);
+
+    // The running iteration keeps its values; the next one takes both at once.
+    worker.GetResponse("robot0", "Ok");
+    QTRY_COMPARE(sent.size(), 2);
+    QCOMPARE(sent.last().at(1).toString(), QString("G01 Y100 F80"));
+    worker.GetResponse("robot0", "Ok");
+    QTRY_COMPARE(sent.size(), 3);
+    QCOMPARE(sent.last().at(1).toString(), QString("G01 Y-80 F600"));
+    QCOMPARE(worker.liveValue(1, lines.at(1), y)->active, -80.0);
+    QVERIFY(!worker.liveValue(1, lines.at(1), y)->pending);
+    QCOMPARE(worker.GetGcodeScript(), source);
+
+    worker.GetResponse("robot0", "Ok");
+    QTRY_COMPARE(sent.size(), 4);
+    QCOMPARE(sent.last().at(1).toString(), QString("G01 Y100 F80"));
+    worker.GetResponse("robot0", "Ok");
+    QTRY_VERIFY(!worker.IsRunning());
+
+    // Values that took effect are reported once, for writing back into the source.
+    QTRY_COMPARE(kept.size(), 1);
+    QVariantList edits = kept.first().at(0).toList();
+    QCOMPARE(edits.size(), 2);
+    std::sort(edits.begin(), edits.end(), [](const QVariant& a, const QVariant& b) {
+        return a.toMap().value("start").toInt() > b.toMap().value("start").toInt();
+    });
+    QString line = lines.at(1);
+    for (const QVariant& edit : std::as_const(edits)) {
+        const QVariantMap value = edit.toMap();
+        QCOMPARE(value.value("line").toInt(), 1);
+        QCOMPARE(value.value("source").toString(), lines.at(1));
+        line.replace(value.value("start").toInt(), value.value("length").toInt(), value.value("text").toString());
+    }
+    QCOMPARE(line, QString("    robot0 G01 Y-80 F600"));
+}
+
+void GScriptRuntimeTest::liveValuesOnlyChangeLinesInsideTheRepeatedCycle()
+{
+    GcodeScript worker;
+    worker.ProjectName = scope;
+    const QString source =
+        "robot0 G01 X100 F1000\n"
+        "FOR #Wait = 1 TO 2\n"
+        "    robot0 G01 Z-300 F500\n"
+        "ENDFOR\n"
+        "robot0 G01 X110 F1000";
+    const auto lines = source.split('\n');
+    QSignalSpy sent(&worker, &GcodeScript::SendGcodeToDevice);
+    worker.ExecuteGcode(source, GcodeScript::BEGIN);
+    QTRY_COMPARE(sent.size(), 1);
+    const int z = GScriptSyntax::liveOperands(lines.at(2)).at(0).start;
+    const int x = GScriptSyntax::liveOperands(lines.at(4)).at(0).start;
+    const auto run = worker.liveValue(2, lines.at(2), z);
+    QVERIFY(run);
+    QVERIFY(worker.queueLiveValue(2, lines.at(2), z, run->run, -310));
+    QVERIFY(worker.queueLiveValue(4, lines.at(4), x, run->run, 120));
+
+    // Entering the loop starts its first cycle: the Z move, which has not run
+    // yet in this run, takes the tuned value in both passes.
+    worker.GetResponse("robot0", "Ok");
+    QTRY_COMPARE(sent.size(), 2);
+    QCOMPARE(sent.last().at(1).toString(), QString("G01 Z-310 F500"));
+    worker.GetResponse("robot0", "Ok");
+    QTRY_COMPARE(sent.size(), 3);
+    QCOMPARE(sent.last().at(1).toString(), QString("G01 Z-310 F500"));
+    // The move after the loop is not part of the repeated cycle: it keeps its
+    // written value and the tuned one stays queued.
+    worker.GetResponse("robot0", "Ok");
+    QTRY_COMPARE(sent.size(), 4);
+    QCOMPARE(sent.last().at(1).toString(), QString("G01 X110 F1000"));
+    QCOMPARE(worker.liveValue(4, lines.at(4), x)->pending.value_or(0), 120.0);
+    worker.Stop();
+}
+
+void GScriptRuntimeTest::liveValuesInsideACalledFunctionApplyAtTheCallersCycle()
+{
+    GcodeScript worker;
+    worker.ProjectName = scope;
+    const QString source =
+        "LABEL Main\n"
+        "Pick()\n"
+        "JUMP Main\n"
+        "FUNCTION Pick()\n"
+        "    Lower()\n"
+        "ENDFUNCTION\n"
+        "FUNCTION Lower()\n"
+        "    robot0 G01 Z-300 F[500]\n"
+        "ENDFUNCTION";
+    const auto lines = source.split('\n');
+    QSignalSpy sent(&worker, &GcodeScript::SendGcodeToDevice);
+    worker.ExecuteGcode(source, GcodeScript::BEGIN);
+    QTRY_COMPARE(sent.size(), 1);
+    QCOMPARE(sent.last().at(1).toString(), QString("G01 Z-300 F500"));
+    const auto operands = GScriptSyntax::liveOperands(lines.at(7));
+    const int z = operands.at(0).start;
+    const int feed = operands.at(1).start;
+    const auto run = worker.liveValue(7, lines.at(7), feed);
+    QVERIFY(run);
+    QVERIFY(worker.queueLiveValue(7, lines.at(7), z, run->run, -310));
+    QVERIFY(worker.queueLiveValue(7, lines.at(7), feed, run->run, 650));
+    // Main calls Pick(), which calls Lower(): its move belongs to the Main pass.
+    worker.GetResponse("robot0", "Ok");
+    QTRY_COMPARE(sent.size(), 2);
+    QCOMPARE(sent.last().at(1).toString(), QString("G01 Z-310 F650"));
+    QVERIFY(!worker.liveValue(7, lines.at(7), z)->pending);
+    worker.Stop();
+}
+
+void GScriptRuntimeTest::aPollingLoopBetweenCallsDoesNotSwitchTheirCoordinates()
+{
+    GcodeScript worker;
+    worker.ProjectName = scope;
+    const QString source =
+        "Approach()\n"
+        "#Poll = 0\n"
+        "WHILE #Poll < 2\n"
+        "    #Poll = #Poll + 1\n"
+        "    IF #Poll > 5 THEN Descend()\n"
+        "    Probe()\n"
+        "ENDWHILE\n"
+        "Descend()\n"
+        "FUNCTION Approach()\n"
+        "    robot0 G01 X100 F1000\n"
+        "ENDFUNCTION\n"
+        "FUNCTION Probe()\n"
+        "    robot0 G01 Z-300 F500\n"
+        "ENDFUNCTION\n"
+        "FUNCTION Descend()\n"
+        "    robot0 G01 X100 Z-320 F1000\n"
+        "ENDFUNCTION";
+    const auto lines = source.split('\n');
+    QSignalSpy sent(&worker, &GcodeScript::SendGcodeToDevice);
+    worker.ExecuteGcode(source, GcodeScript::BEGIN);
+    QTRY_COMPARE(sent.size(), 1);
+    QCOMPARE(sent.last().at(1).toString(), QString("G01 X100 F1000"));
+    worker.GetResponse("robot0", "Ok");
+    QTRY_COMPARE(sent.size(), 2);
+    QCOMPARE(sent.last().at(1).toString(), QString("G01 Z-300 F500"));
+
+    // The approach already ran; both X values and the probe depth are tuned
+    // while the robot polls.
+    const int approach = GScriptSyntax::liveOperands(lines.at(9)).at(0).start;
+    const int probe = GScriptSyntax::liveOperands(lines.at(12)).at(0).start;
+    const int descend = GScriptSyntax::liveOperands(lines.at(15)).at(0).start;
+    const auto run = worker.liveValue(9, lines.at(9), approach);
+    QVERIFY(run);
+    QVERIFY(worker.queueLiveValue(9, lines.at(9), approach, run->run, 120));
+    QVERIFY(worker.queueLiveValue(12, lines.at(12), probe, run->run, -310));
+    QVERIFY(worker.queueLiveValue(15, lines.at(15), descend, run->run, 120));
+
+    // The polling loop calls Probe(), so the next poll takes its new depth.
+    // Approach() runs only before it, and Descend() also runs after it (the
+    // call inside the loop is conditional), so the descent still lines up
+    // with the approach that already ran.
+    worker.GetResponse("robot0", "Ok");
+    QTRY_COMPARE(sent.size(), 3);
+    QCOMPARE(sent.last().at(1).toString(), QString("G01 Z-310 F500"));
+    worker.GetResponse("robot0", "Ok");
+    QTRY_COMPARE(sent.size(), 4);
+    QCOMPARE(sent.last().at(1).toString(), QString("G01 X100 Z-320 F1000"));
+    QCOMPARE(worker.liveValue(15, lines.at(15), descend)->pending.value_or(0), 120.0);
+    QCOMPARE(worker.liveValue(9, lines.at(9), approach)->pending.value_or(0), 120.0);
+    worker.Stop();
+}
+
+void GScriptRuntimeTest::tunedCoordinatesSwitchOnlyBetweenPasses_data()
+{
+    // Each tune is {line, operand index, value}, queued right after the
+    // `tuneAfter`-th move was sent. `expected` lists every move sent, in order.
+    QTest::addColumn<QString>("source");
+    QTest::addColumn<int>("tuneAfter");
+    QTest::addColumn<QVariantList>("tunes");
+    QTest::addColumn<QStringList>("expected");
+    const auto tune = [](int line, int operand, double value) {
+        return QVariant(QVariantList{line, operand, value});
+    };
+    const QStringList approachAndDescent{
+        "G01 X100 Z-250 F1000", "G01 X100 Z-300 F500", "G01 X110 Z-250 F1000", "G01 X110 Z-300 F500"};
+
+    // Calls resolve the way the runtime runs them.
+    QTest::newRow("o-subprogram called by name")
+        << QStringLiteral("LABEL Main\nrobot0 G01 X100 Z-250 F1000\nPick()\nJUMP Main\n"
+                          "O_Pick\nrobot0 G01 X100 Z-300 F500\nM99")
+        << 1 << QVariantList{tune(1, 0, 110), tune(5, 0, 110)} << approachAndDescent;
+    QTest::newRow("o-subprogram through M98")
+        << QStringLiteral("LABEL Main\nrobot0 G01 X100 Z-250 F1000\nM98 PPick_Down\nJUMP Main\n"
+                          "OPickDown\nrobot0 G01 X100 Z-300 F500\nM99")
+        << 1 << QVariantList{tune(1, 0, 110), tune(5, 0, 110)} << approachAndDescent;
+    QTest::newRow("function named with #")
+        << QStringLiteral("LABEL Main\nrobot0 G01 X100 Z-250 F1000\nPick()\nJUMP Main\n"
+                          "FUNCTION #Pick()\nrobot0 G01 X100 Z-300 F500\nENDFUNCTION")
+        << 1 << QVariantList{tune(1, 0, 110), tune(5, 0, 110)} << approachAndDescent;
+    QTest::newRow("function before an o-subprogram of the same name")
+        << QStringLiteral("LABEL Main\nrobot0 G01 X100 Z-250 F1000\nPick()\nJUMP Main\n"
+                          "FUNCTION Pick()\nrobot0 G01 X100 Z-300 F500\nENDFUNCTION\n"
+                          "OPick\nrobot0 G01 X0 Z-200 F500\nM99")
+        << 1 << QVariantList{tune(1, 0, 110), tune(5, 0, 110)} << approachAndDescent;
+
+    // Label blocks entered and left by JUMPs: only the back-edge that ends
+    // the pass switches coordinates, and it switches all the blocks it runs.
+    QTest::newRow("helper block after the main loop")
+        << QStringLiteral("LABEL Main\nrobot0 G01 X100 F1000\nJUMP WaitPart\nLABEL AfterWait\n"
+                          "robot0 G01 X200 F1000\nJUMP Main\nLABEL WaitPart\nrobot0 G01 Z-300 F500\n"
+                          "JUMP AfterWait")
+        << 1 << QVariantList{tune(1, 0, 110), tune(4, 0, 210), tune(7, 0, -310)}
+        << QStringList{"G01 X100 F1000", "G01 Z-300 F500", "G01 X200 F1000",
+                       "G01 X110 F1000", "G01 Z-310 F500", "G01 X210 F1000"};
+    QTest::newRow("helper block before the main loop")
+        << QStringLiteral("JUMP Main\nLABEL WaitPart\nrobot0 G01 Z-300 F500\nJUMP AfterWait\n"
+                          "LABEL Main\nrobot0 G01 X100 F1000\nJUMP WaitPart\nLABEL AfterWait\n"
+                          "robot0 G01 X200 F1000\nJUMP Main")
+        << 1 << QVariantList{tune(5, 0, 110), tune(8, 0, 210), tune(2, 0, -310)}
+        << QStringList{"G01 X100 F1000", "G01 Z-300 F500", "G01 X200 F1000",
+                       "G01 X110 F1000", "G01 Z-310 F500", "G01 X210 F1000"};
+    QTest::newRow("chain of three blocks")
+        << QStringLiteral("LABEL Main\nrobot0 G01 X100 F1000\nJUMP Pick\nLABEL Back\n"
+                          "robot0 G01 X200 F1000\nJUMP Main\nLABEL Pick\nrobot0 G01 Z-300 F500\n"
+                          "JUMP Grip\nLABEL AfterGrip\nrobot0 G01 Z-100 F500\nJUMP Back\n"
+                          "LABEL Grip\nrobot0 G01 Z-310 F200\nJUMP AfterGrip")
+        << 1 << QVariantList{tune(1, 0, 110), tune(4, 0, 210), tune(7, 0, -305), tune(10, 0, -110)}
+        << QStringList{"G01 X100 F1000", "G01 Z-300 F500", "G01 Z-310 F200", "G01 Z-100 F500",
+                       "G01 X200 F1000", "G01 X110 F1000", "G01 Z-305 F500", "G01 Z-310 F200",
+                       "G01 Z-110 F500", "G01 X210 F1000"};
+    QTest::newRow("conditional restart above the main loop")
+        << QStringLiteral("#Fault = 0\nLABEL Restart\nrobot0 G01 Z0 F1000\nLABEL Main\n"
+                          "robot0 G01 X100 F1000\nIF #Fault == 1 THEN JUMP Restart\n"
+                          "robot0 G01 X200 F1000\nJUMP Main")
+        << 2 << QVariantList{tune(4, 0, 110), tune(6, 0, 210)}
+        << QStringList{"G01 Z0 F1000", "G01 X100 F1000", "G01 X200 F1000",
+                       "G01 X110 F1000", "G01 X210 F1000"};
+    QTest::newRow("init statement inside the jump blocks")
+        << QStringLiteral("JUMP Init\nLABEL WaitPart\nrobot0 G01 Z-300 F500\nJUMP AfterWait\n"
+                          "LABEL Init\n#Count = 0\nLABEL Main\nrobot0 G01 X100 F1000\nJUMP WaitPart\n"
+                          "LABEL AfterWait\nrobot0 G01 X200 F1000\nJUMP Main")
+        << 1 << QVariantList{tune(7, 0, 110), tune(10, 0, 210), tune(2, 0, -310)}
+        << QStringList{"G01 X100 F1000", "G01 Z-300 F500", "G01 X200 F1000",
+                       "G01 X110 F1000", "G01 Z-310 F500", "G01 X210 F1000"};
+    // Entered at Main, the loop only jumps back to Pick: that back-edge falls
+    // between the hover and the descent, so coordinates keep their values.
+    QTest::newRow("loop whose only back-edge is mid-pass")
+        << QStringLiteral("JUMP Main\nLABEL Pick\nrobot0 G01 X100 Z-300 F500\n"
+                          "robot0 G01 X100 Z-250 F1000\nrobot0 G01 X300 Z-250 F1000\nJUMP Main\n"
+                          "LABEL Main\nrobot0 G01 X100 Z-250 F1000\nJUMP Pick")
+        << 1 << QVariantList{tune(7, 0, 110), tune(2, 0, 110), tune(3, 0, 110)}
+        << QStringList{"G01 X100 Z-250 F1000", "G01 X100 Z-300 F500", "G01 X100 Z-250 F1000",
+                       "G01 X300 Z-250 F1000", "G01 X100 Z-250 F1000", "G01 X100 Z-300 F500"};
+
+    // The main loop lives in a body that runs once.
+    const QStringList loopInBody{
+        "G01 X100 Z-250 F1000", "G01 X100 Z-300 F500", "G01 X110 Z-250 F1000", "G01 X110 Z-300 F500"};
+    QTest::newRow("loop inside a function")
+        << QStringLiteral("Main()\nFUNCTION Main()\nWHILE 1\nrobot0 G01 X100 Z-250 F1000\n"
+                          "robot0 G01 X100 Z-300 F500\nENDWHILE\nENDFUNCTION")
+        << 1 << QVariantList{tune(3, 0, 110), tune(4, 0, 110)} << loopInBody;
+    QTest::newRow("loop inside an o-subprogram")
+        << QStringLiteral("M98 PMain\nOMain\nFOR #i = 1 TO 99\nrobot0 G01 X100 Z-250 F1000\n"
+                          "robot0 G01 X100 Z-300 F500\nENDFOR\nM99")
+        << 1 << QVariantList{tune(3, 0, 110), tune(4, 0, 110)} << loopInBody;
+    QTest::newRow("loop inside a function calls another")
+        << QStringLiteral("Main()\nFUNCTION Main()\nWHILE 1\nrobot0 G01 X100 Z-250 F1000\nPick()\n"
+                          "ENDWHILE\nENDFUNCTION\nFUNCTION Pick()\nrobot0 G01 X100 Z-300 F500\nENDFUNCTION")
+        << 1 << QVariantList{tune(3, 0, 110), tune(8, 0, 110)} << loopInBody;
+    // The second pass detours through Recover: it already runs the new Z,
+    // like the rest of that pass.
+    QTest::newRow("two jumps back to the same label")
+        << QStringLiteral("#Pass = 0\nLABEL Main\n#Pass = #Pass + 1\nrobot0 G01 X100 F1000\n"
+                          "IF #Pass == 2 THEN JUMP Recover\nrobot0 G01 X200 F1000\nJUMP Main\n"
+                          "LABEL Recover\nrobot0 G01 Z0 F1000\nJUMP Main")
+        << 1 << QVariantList{tune(3, 0, 110), tune(5, 0, 210), tune(8, 0, -5)}
+        << QStringList{"G01 X100 F1000", "G01 X200 F1000", "G01 X110 F1000", "G01 Z-5 F1000",
+                       "G01 X110 F1000", "G01 X210 F1000"};
+}
+
+void GScriptRuntimeTest::tunedCoordinatesSwitchOnlyBetweenPasses()
+{
+    QFETCH(QString, source);
+    QFETCH(int, tuneAfter);
+    QFETCH(QVariantList, tunes);
+    QFETCH(QStringList, expected);
+    GcodeScript worker;
+    worker.ProjectName = scope;
+    const auto lines = source.split('\n');
+    QSignalSpy sent(&worker, &GcodeScript::SendGcodeToDevice);
+    worker.ExecuteGcode(source, GcodeScript::BEGIN);
+    for (int move = 0; move < expected.size(); ++move) {
+        if (move > 0)
+            worker.GetResponse("robot0", "Ok");
+        QTRY_COMPARE(sent.size(), move + 1);
+        QCOMPARE(sent.last().at(1).toString(), expected.at(move));
+        if (move + 1 != tuneAfter)
+            continue;
+        for (const QVariant& item : std::as_const(tunes)) {
+            const QVariantList value = item.toList();
+            const int line = value.at(0).toInt();
+            const int start = GScriptSyntax::liveOperands(lines.at(line)).at(value.at(1).toInt()).start;
+            const auto current = worker.liveValue(line, lines.at(line), start);
+            QVERIFY2(current, qPrintable(QStringLiteral("line %1 is not tunable").arg(line)));
+            QVERIFY(worker.queueLiveValue(line, lines.at(line), start, current->run, value.at(2).toDouble()));
+        }
+    }
+    worker.Stop();
+}
+
+void GScriptRuntimeTest::aRejectedTunedValueIsNotKept()
+{
+    GcodeScript worker;
+    worker.ProjectName = scope;
+    const QString source =
+        "FOR #Pass = 1 TO 2\n"
+        "    robot0 G01 Y-100 F800\n"
+        "    robot0 G01 Y100 F80\n"
+        "ENDFOR";
+    const auto lines = source.split('\n');
+    QSignalSpy sent(&worker, &GcodeScript::SendGcodeToDevice);
+    QSignalSpy kept(&worker, &GcodeScript::LiveValuesKept);
+    worker.ExecuteGcode(source, GcodeScript::BEGIN);
+    QTRY_COMPARE(sent.size(), 1);
+    const int y = GScriptSyntax::liveOperands(lines.at(1)).at(0).start;
+    const int feed = GScriptSyntax::liveOperands(lines.at(2)).at(1).start;
+    const auto run = worker.liveValue(1, lines.at(1), y);
+    QVERIFY(run);
+    QVERIFY(worker.queueLiveValue(1, lines.at(1), y, run->run, -480));
+    QVERIFY(worker.queueLiveValue(2, lines.at(2), feed, run->run, 90));
+    worker.GetResponse("robot0", "Ok");
+    QTRY_COMPARE(sent.size(), 2);
+    worker.GetResponse("robot0", "Ok");
+    QTRY_COMPARE(sent.size(), 3);
+    QCOMPARE(sent.at(2).at(1).toString(), QString("G01 Y-480 F800"));
+    worker.GetResponse("robot0", "Unknown:DesiredPoint is outside the moving area!");
+    QTRY_VERIFY(!worker.IsRunning());
+    QTRY_COMPARE(kept.size(), 1);
+    const QVariantList edits = kept.first().at(0).toList();
+    QCOMPARE(edits.size(), 1);  // the rejected Y-480 is dropped; the feed tuned on another line stays
+    QCOMPARE(edits.first().toMap().value("line").toInt(), 2);
+    QCOMPARE(edits.first().toMap().value("text").toString(), QString("90"));
+}
+
+void GScriptRuntimeTest::aNamedCycleLatchesSpeedAfterItsNestedLoop()
+{
+    GcodeScript worker;
+    worker.ProjectName = scope;
+    const QString source =
+        "LABEL Cycle\n"
+        "FOR #Pick = 1 TO 2\n"
+        "    conveyor0 M311 20\n"
+        "ENDFOR\n"
+        "JUMP Cycle";
+    const QString line = "    conveyor0 M311 20";
+    QSignalSpy sent(&worker, &GcodeScript::SendGcodeToDevice);
+    worker.ExecuteGcode(source, GcodeScript::BEGIN);
+    QTRY_COMPARE(sent.size(), 1);
+    const auto speed = worker.liveSpeed(2, line);
+    QVERIFY(speed && speed->signedSpeed);
+    QVERIFY(worker.queueLiveSpeed(2, line, speed->run, -12.5));
+    worker.GetResponse("conveyor0", "Ok");
+    QTRY_COMPARE(sent.size(), 2);
+    QCOMPARE(sent.last().at(1).toString(), QString("M311 20"));
+    worker.GetResponse("conveyor0", "Ok");
+    QTRY_COMPARE(sent.size(), 3);
+    QCOMPARE(sent.last().at(1).toString(), QString("M311 -12.5"));
+    worker.Stop();
 }
 
 QTEST_MAIN(GScriptRuntimeTest)

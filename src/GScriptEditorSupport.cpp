@@ -1,4 +1,5 @@
 #include "GScriptEditorSupport.h"
+#include "GScriptCompletionGuides.h"
 #include "GScriptSyntax.h"
 #include "PluginExtensionRegistry.h"
 
@@ -86,6 +87,12 @@ QStringList GScriptEditorSupport::builtInCompletions()
 QString GScriptEditorSupport::signatureHelp(const QString& line, int cursorColumn)
 {
     const QString beforeCursor = uncommentedLine(line.left(qBound(0, cursorColumn, line.size())));
+    const auto* guide = GScriptCompletionGuides::find(GScriptSyntax::withoutLineNumber(beforeCursor));
+    if (guide && !guide->closing.isEmpty()) {
+        return guide->keyword == "FOR"
+            ? QStringLiteral("Enter a range · FOR #i = start TO end")
+            : QStringLiteral("Enter a condition · %1 #Value > 0").arg(guide->keyword);
+    }
     const QString statement = GScriptSyntax::effectiveStatement(beforeCursor);
     const auto call = GScriptSyntax::parseMacroCall(beforeCursor);
     if (!call.parenthesized)

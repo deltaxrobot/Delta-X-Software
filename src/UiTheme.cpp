@@ -279,7 +279,7 @@ QToolButton[jogStrip="vertical"] { width: 10px; height: 48px; }
 QToolButton[Func="Jogging"]:hover { background-color: @accentHover; }
 QToolButton[Func="Jogging"]:pressed { background-color: @accentPressed; }
 QToolButton[Func="Jogging"]:disabled { background-color: @surface; color: @disabled; }
-QFrame#frame_32 QRadioButton { background-color: @raised; color: @text; padding: 5px; min-width: 30px; border: 1px solid @border; }
+QFrame#frame_32 QRadioButton { background-color: @raised; color: @text; padding: 3px 4px; min-width: 22px; border: 1px solid @border; border-radius: 4px; }
 QFrame#frame_32 QRadioButton::indicator { width: 0; height: 0; border: none; image: none; }
 QFrame#frame_32 QRadioButton:checked { background-color: @accent; color: @selectionText; border-color: @accent; }
 QFrame#frame_32 QRadioButton:focus { border-color: @accentHover; }

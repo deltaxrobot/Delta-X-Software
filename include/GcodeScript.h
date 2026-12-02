@@ -20,8 +20,10 @@
 #include <QVariant>
 #include <QRegularExpression>
 #include <QStack>
+#include <QSet>
 #include <atomic>
 #include "GScriptAnalyzer.h"
+#include "GScriptSyntax.h"
 
 // Forward declarations for cloud point mapping
 class CloudPointMapper;
@@ -72,6 +74,11 @@ public:
     bool IsRunning();
     ExecutionState State() const;
     QList<GScriptDiagnostic> Validate(const QString& source) const;
+    std::optional<GScriptSyntax::LiveSpeed> liveSpeed(int line, const QString& source) const;
+    bool queueLiveSpeed(int line, const QString& source, quint64 run, double speed);
+    // Any operand from GScriptSyntax::liveOperands, addressed by its column.
+    std::optional<GScriptSyntax::LiveSpeed> liveValue(int line, const QString& source, int start) const;
+    bool queueLiveValue(int line, const QString& source, int start, quint64 run, double value);
 
 public slots:
     void ExecuteGcode(QString gcodes, int position);
@@ -100,6 +107,9 @@ signals:
     void DiagnosticsReady(QList<GScriptDiagnostic> diagnostics);
     void ExecutionStateChanged(GcodeScript::ExecutionState state, QString message);
     void ExecutionFinished(bool success, QString message);
+    // Literal values retuned during the run, for writing back into the source.
+    // Each entry: line (0-based), start, length, source (line text), text (new value).
+    void LiveValuesKept(QVariantList edits);
 
     void UpdateTrackingRequest(int id);
     void GetObjectsRequest(int trackingID, QString inAreaListName, float min, float max, bool isXDirection);
@@ -117,6 +127,11 @@ signals:
                                       int typeFilter, int leaseMs);
     void ReleaseObjectCorrelatedRequest(quint64 requestId, int trackingID, int uid, QString owner);
     void CompleteObjectCorrelatedRequest(quint64 requestId, int trackingID, int uid, QString owner);
+    void ObjectsInRectangleRequest(quint64 requestId, int trackingID, double minX,
+                                   double maxX, double minY, double maxY, int typeFilter);
+    void SetObjectOffsetRequest(quint64 requestId, int trackingID, int uid, QString owner,
+                                QVector3D offset, double angle);
+    void RemoveObjectRequest(quint64 requestId, int trackingID, int uid, QString owner);
 
     void SendGcodeToDevice(QString deviceId, QString gcode);
 
@@ -256,6 +271,41 @@ private:
     std::atomic_bool isRunning;
     std::atomic<ExecutionState> executionState{ExecutionState::Idle};
     bool completedDeviceAction = false;
+
+    struct SpeedTarget {
+        QString source;
+        QString key;
+        GScriptSyntax::SpeedOperand operand;
+    };
+    mutable QMutex m_liveSpeedLock;
+    quint64 m_liveSpeedRun = 0;
+    QHash<int, QList<SpeedTarget>> m_speedTargets;
+    QSet<QString> m_positiveSpeeds;
+    QHash<QString, double> m_pendingSpeeds;
+    QHash<QString, double> m_liveSpeeds;
+    QHash<int, QString> m_speedLines;
+    // Jump cycles that cross each other or return to the same label form one
+    // group: one pass runs all of them, and only the back-edges to mainStart
+    // end that pass.
+    struct LiveCycleGroup {
+        int first = 0;
+        int last = 0;
+        int mainStart = -1;  // -1: no back-edge of the group is known to end the pass
+    };
+    struct LiveBody {
+        int first = 0;      // first body line
+        int end = 0;        // ENDFUNCTION / M99 line
+        QList<int> callers; // lines (in any scope) that call this body
+    };
+    QList<LiveBody> m_liveBodies;            // FUNCTION and O-subprogram bodies
+    QHash<int, int> m_lineBody;              // body line -> index in m_liveBodies
+    QHash<QString, QList<int>> m_keyLines;   // live value key -> lines that use it
+    QList<QPair<int, int>> m_backwardCycles;
+    QList<int> m_cycleGroupOf;               // parallel to m_backwardCycles
+    QList<LiveCycleGroup> m_cycleGroups;
+    void prepareLiveSpeeds(const QStringList& lines);
+    void latchLiveSpeeds(int firstLine, int lastLine);
+    const SpeedTarget* liveTarget(int line, const QString& source, int start) const;
 
     //......... Global values
 

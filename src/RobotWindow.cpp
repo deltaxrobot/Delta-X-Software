@@ -12,6 +12,7 @@
 #include "GScriptEditorSupport.h"
 #include "GScriptVariableInspector.h"
 #include "DeviceReplies.h"
+#include "ConveyorProtocol.h"
 #include "PluginManager.h"
 #include "PluginManagerWidget.h"
 #include "PluginExtensionRegistry.h"
@@ -46,6 +47,7 @@
 #include <QFont>
 #include <QVector3D>
 #include <QDialog>
+#include <QFontDatabase>
 #include <QLineEdit>
 #include <QDoubleSpinBox>
 #include <QPushButton>
@@ -54,6 +56,13 @@
 #include <QVBoxLayout>
 #include <QLabel>
 #include <QScrollBar>
+#include <QAbstractScrollArea>
+#include <QHelpEvent>
+#include <QScopedValueRollback>
+#include <QStyleOption>
+#include <QTextBlock>
+#include <QTextDocument>
+#include <QToolTip>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QSpinBox>
@@ -90,6 +99,7 @@
 namespace
 {
 const QString deviceShareKey = QStringLiteral("Layout/DeviceWidthFraction");
+constexpr double defaultDeviceShare = 0.375;
 constexpr int compactWindowWidth = 1380;
 constexpr int workspaceHandleWidth = 30;
 
@@ -155,7 +165,150 @@ int manualCommandTimeoutMs(const QString& deviceId, const QString& command)
         opcode == QStringLiteral("G28")) {
         return 120000;
     }
+    if (deviceId.startsWith(QStringLiteral("conveyor")) && opcode == QStringLiteral("M312"))
+        return 120000;
     return 5000;
+}
+
+// Hosts the program editor and floats the value inspector over its top-right
+// corner, clear of the scroll bar, so opening the knob never takes space from
+// the code at any window width.
+class ProgramValueArea final : public QWidget
+{
+public:
+    explicit ProgramValueArea(QWidget* parent)
+        : QWidget(parent), m_layout(new QVBoxLayout(this))
+    {
+        setObjectName(QStringLiteral("programValueArea"));
+        m_layout->setContentsMargins(0, 0, 0, 0);
+        m_layout->setSpacing(0);
+    }
+
+    void setWidgets(QAbstractScrollArea* editor, QWidget* inspector)
+    {
+        m_editor = editor;
+        m_inspector = inspector;
+        m_layout->addWidget(editor, 1);
+        inspector->setParent(this);
+        inspector->installEventFilter(this);
+        editor->verticalScrollBar()->installEventFilter(this);
+        placeInspector();
+    }
+
+protected:
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QWidget::resizeEvent(event);
+        placeInspector();
+    }
+
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+        switch (event->type()) {
+        case QEvent::Show:
+        case QEvent::Hide:
+        case QEvent::Resize:
+        case QEvent::LayoutRequest:
+            placeInspector();
+            break;
+        default:
+            break;
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
+private:
+    void placeInspector()
+    {
+        if (!m_editor || !m_inspector || m_placing)
+            return;
+        const QScopedValueRollback placing(m_placing, true);
+        // Size for the panel's fixed width so wrapped text gets its full height.
+        const int width = m_inspector->width();
+        const int height = m_inspector->hasHeightForWidth() ? m_inspector->heightForWidth(width)
+                                                            : m_inspector->sizeHint().height();
+        m_inspector->resize(width, qMax(height, m_inspector->minimumSizeHint().height()));
+        const QScrollBar* bar = m_editor->verticalScrollBar();
+        const int scrollBar = bar && bar->isVisible() ? bar->width() : 0;
+        constexpr int margin = 6;
+        const QRect editor = m_editor->geometry();
+        m_inspector->move(editor.right() + 1 - scrollBar - margin - m_inspector->width(),
+                          editor.top() + margin);
+        m_inspector->raise();
+    }
+
+    QVBoxLayout* m_layout;
+    QAbstractScrollArea* m_editor = nullptr;
+    QWidget* m_inspector = nullptr;
+    bool m_placing = false;
+};
+
+// Status text that always stays on one line: a long fault is elided instead of
+// wrapping and pushing the editor down. Hover shows the whole message.
+class OneLineLabel final : public QLabel
+{
+public:
+    explicit OneLineLabel(const QString& text, QWidget* parent)
+        : QLabel(text, parent)
+    {
+        setWordWrap(false);
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    }
+
+    QSize minimumSizeHint() const override { return {0, lineHeight()}; }
+    // A "hintText" property asks only for the room of that text (e.g. the cell
+    // state without its reason); the rest of the line elides into what is left.
+    QSize sizeHint() const override
+    {
+        const QMargins margins = contentsMargins();
+        const QVariant hint = property("hintText");
+        const QString measured = hint.isValid() ? hint.toString() : text();
+        return {fontMetrics().horizontalAdvance(measured) + margins.left() + margins.right(), lineHeight()};
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QStyleOption option;
+        option.initFrom(this);
+        QPainter painter(this);
+        style()->drawPrimitive(QStyle::PE_Widget, &option, &painter, this);
+        const QRect area = contentsRect();
+        style()->drawItemText(&painter, area, int(alignment()) | Qt::TextSingleLine, palette(), isEnabled(),
+                              fontMetrics().elidedText(text(), Qt::ElideRight, area.width()), foregroundRole());
+    }
+
+    bool event(QEvent* event) override
+    {
+        if (event->type() == QEvent::ToolTip && toolTip().isEmpty() &&
+            fontMetrics().horizontalAdvance(text()) > contentsRect().width()) {
+            QToolTip::showText(static_cast<QHelpEvent*>(event)->globalPos(), text(), this);
+            return true;
+        }
+        return QLabel::event(event);
+    }
+
+private:
+    int lineHeight() const
+    {
+        const QMargins margins = contentsMargins();
+        return fontMetrics().height() + margins.top() + margins.bottom();
+    }
+};
+
+// "CELL: STATE", plus the reason unless the program status beside it already
+// shows that message, so one fault is not printed twice.
+void formatCellState(QLabel* cell, const QLabel* program)
+{
+    if (!cell)
+        return;
+    const QString state = cell->property("cellState").toString();
+    const QString reason = cell->property("cellReason").toString();
+    const bool shownBeside = !reason.isEmpty() && program && program->text().contains(reason);
+    cell->setText(reason.isEmpty() || shownBeside ? state : QStringLiteral("%1 — %2").arg(state, reason));
+    cell->setToolTip(reason.isEmpty() ? QString() : QStringLiteral("%1 — %2").arg(state, reason));
+    cell->setProperty("hintText", state);
+    cell->updateGeometry();
 }
 }
 
@@ -224,6 +377,14 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     }
     setupProgressiveDisclosure();
     RobotPanelLayout::setup(*ui);
+    m_deviceRobotRecovery = new QPushButton(tr("Recover robot"), ui->frame_12);
+    m_deviceRobotRecovery->setObjectName("deviceRobotRecovery");
+    UiTheme::setControlRole(m_deviceRobotRecovery, QStringLiteral("primary"));
+    ui->frame_12->layout()->addWidget(m_deviceRobotRecovery);
+    connect(m_deviceRobotRecovery, &QPushButton::clicked, this, [this] {
+        confirmRobotRecovery(m_deviceRobotRecovery->property("robot").toString());
+    });
+    updateRobotRecoveryControls();
     setupDeviceInventory();
     Load3DComponents();
     setupProgramStart();
@@ -481,6 +642,17 @@ void RobotWindow::InitOtherThreadObjects()
     thread->start();
 
     connect(DeviceManagerInstance, SIGNAL(GotDeviceInfo(QString)), this, SLOT(GetDeviceInfo(QString)));
+    connect(DeviceManagerInstance, &DeviceManager::ConveyorScanFinished, this,
+            [this](const QString& device, const QString& error) {
+        m_scanningConveyors.remove(device);
+        m_openingInventoryDevices.remove(device);
+        if (device == ui->cbSelectedConveyor->currentText())
+            updateConveyorConnectionButton();
+        if (!error.isEmpty()) {
+            statusBar()->showMessage(error, 7000);
+            SoftwareLog(tr("%1: %2").arg(device, error));
+        }
+    });
     for (const auto& id : std::as_const(m_removedSerialDevices))
         QMetaObject::invokeMethod(DeviceManagerInstance, "SetDeviceExcluded", Qt::QueuedConnection,
                                   Q_ARG(QString, id), Q_ARG(bool, true));
@@ -490,8 +662,15 @@ void RobotWindow::InitOtherThreadObjects()
             statusBar()->showMessage(tr("Restore this device in Devices before connecting it."), 5000);
             return;
         }
+        if (open && id.startsWith("conveyor") &&
+            address.trimmed().compare("auto", Qt::CaseInsensitive) == 0) {
+            startConveyorSerialScan(id);
+            return;
+        }
         if (open)
             m_openingInventoryDevices.insert(id);
+        if (id.startsWith("conveyor") && id == ui->cbSelectedConveyor->currentText())
+            updateConveyorConnectionButton();
         QMetaObject::invokeMethod(DeviceManagerInstance, "SetDeviceState", Qt::QueuedConnection,
                                   Q_ARG(QString, id), Q_ARG(bool, open),
                                   Q_ARG(QString, address), Q_ARG(int, baudrate));
@@ -557,7 +736,15 @@ void RobotWindow::InitOtherThreadObjects()
         //-------- Conveyor --------
     connect(ui->cbSelectedConveyor, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeSelectedConveyor(int)));
     connect(ui->pbConveyorConnect, SIGNAL(clicked(bool)), this, SLOT(ConnectConveyor()));
-    connect(ui->cbConveyorMode, SIGNAL(currentIndexChanged(int)), this, SLOT(SetConveyorMode(int)));
+    connect(ui->cbAutoScanConveyor, &QCheckBox::toggled, this, [this](bool automatic) {
+        const QString conveyor = ui->cbSelectedConveyor->currentText();
+        if (!conveyor.startsWith("conveyor"))
+            return;
+        auto& variables = VariableManager::instance();
+        variables.updateVarScoped(ProjectName, conveyor + ".AutoScan", automatic);
+        variables.scheduleSave();
+    });
+    connect(ui->cbConveyorMode, &QComboBox::currentIndexChanged, this, [this] { updateConveyorControls(); });
     connect(ui->pbSetConveyorMode, &QPushButton::clicked, [=](bool checked)
     {
         SetConveyorMode(ui->cbConveyorMode->currentIndex());
@@ -570,12 +757,27 @@ void RobotWindow::InitOtherThreadObjects()
     connect(ui->leConveyorXSpeed, SIGNAL(returnPressed()), this, SLOT(SetConveyorSpeed()));
     connect(ui->pbSetConveyorSpeed, SIGNAL(clicked(bool)), this, SLOT(SetConveyorSpeed()));
     connect(ui->pbStopConveyor, SIGNAL(clicked(bool)), this, SLOT(StopConveyor()));
+    connect(ui->pbResetConveyorOrigin, &QPushButton::clicked, this, [this] {
+        const QString conveyor = ui->cbSelectedConveyor->currentText();
+        if (!m_deviceCommandBroker->resetConveyorPositionOrigin("manual/conveyor-origin", conveyor))
+            return;
+        ui->leConveyorXAbsolutePosition->clear();
+        auto& variables = VariableManager::instance();
+        variables.updateVarScoped(ProjectName, conveyor + ".ConveyorAbsolutePosition", QStringLiteral(""));
+        variables.scheduleSave();
+    });
     connect(ui->cbConveyorType, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeConveyorType(int)));
     ChangeConveyorType(0);
-    connect(ui->pbForwardConveyor, SIGNAL(pressed()), this, SLOT(ForwardConveyor()));
-    connect(ui->pbForwardConveyor, SIGNAL(released()), this, SLOT(StopConveyor()));
-    connect(ui->pbBackwardConveyor, SIGNAL(pressed()), this, SLOT(BackwardConveyor()));
-    connect(ui->pbBackwardConveyor, SIGNAL(released()), this, SLOT(StopConveyor()));
+    connect(ui->pbForwardConveyor, &QPushButton::pressed, this, &RobotWindow::ForwardConveyor);
+    connect(ui->pbForwardConveyor, &QPushButton::released, this, &RobotWindow::StopConveyor);
+    connect(ui->pbBackwardConveyor, &QPushButton::pressed, this, &RobotWindow::BackwardConveyor);
+    connect(ui->pbBackwardConveyor, &QPushButton::released, this, &RobotWindow::StopConveyor);
+    const auto setMotorPin = [this](int level) {
+        emit Send(DeviceManager::CONVEYOR,
+                  QStringLiteral("M314 P%1 V%2").arg(ui->cbConveyorMotorPin->currentIndex()).arg(level));
+    };
+    connect(ui->pbConveyorPinLow, &QPushButton::clicked, this, [setMotorPin] { setMotorPin(0); });
+    connect(ui->pbConveyorPinHigh, &QPushButton::clicked, this, [setMotorPin] { setMotorPin(1); });
 
     connect(ui->leSubConveyor1Speed, SIGNAL(returnPressed()), this, SLOT(SetConveyorSpeed()));
     connect(ui->leSubConveyor2Speed, SIGNAL(returnPressed()), this, SLOT(SetConveyorSpeed()));
@@ -632,6 +834,7 @@ void RobotWindow::InitOtherThreadObjects()
         VariableManager::instance().updateVarScoped(ProjectName, encoder + ".ConveyorSource", conveyor);
         VariableManager::instance().scheduleSave();
         applyEncoderRoute(encoder);
+        updateEncoderChannelControl();
     });
     connect(ui->sbConveyorEncoderChannel, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int channel) {
         const QString encoder = ui->cbSelectedEncoder->currentText();
@@ -703,6 +906,11 @@ void RobotWindow::InitControlPlane()
             this, [this](const QString& deviceId, const QString& command) {
         if (PluginExtensionRegistry::instance().hasDevice(deviceId))
             return;
+        if (command.compare("M84", Qt::CaseInsensitive) == 0 &&
+            deviceId == selectedDeviceName(DeviceManager::ROBOT)) {
+            const QSignalBlocker blocker(ui->tbDisableRobot);
+            ui->tbDisableRobot->setChecked(false);
+        }
         QMetaObject::invokeMethod(
             DeviceManagerInstance, "SendGcode", Qt::QueuedConnection,
             Q_ARG(QString, deviceId), Q_ARG(QString, command));
@@ -726,6 +934,21 @@ void RobotWindow::InitControlPlane()
     connect(DeviceManagerInstance, &DeviceManager::DeviceNotAvailable,
             m_deviceCommandBroker, &DeviceCommandBroker::HandleDeviceUnavailable,
             Qt::QueuedConnection);
+    const auto refreshConveyor = [this](const QString& device) {
+        if (device == ui->cbSelectedConveyor->currentText())
+            updateConveyorControls();
+    };
+    connect(m_deviceCommandBroker, &DeviceCommandBroker::ConveyorModeChanged, this, [this](const QString& device) {
+        if (device != ui->cbSelectedConveyor->currentText())
+            return;
+        const int mode = m_deviceCommandBroker->conveyorMode(device);
+        if (mode >= 0 && ConveyorProtocol::hasModeQuery(conveyorProfile(device))) {
+            const QSignalBlocker blocker(ui->cbConveyorMode);
+            ui->cbConveyorMode->setCurrentIndex(ConveyorProtocol::Outputs - mode);
+        }
+        updateConveyorControls();
+    });
+    connect(m_deviceCommandBroker, &DeviceCommandBroker::QueueDepthChanged, this, refreshConveyor);
 
     connect(this, &RobotWindow::Send, this,
             [this](int deviceType, const QString& command) {
@@ -746,6 +969,7 @@ void RobotWindow::InitControlPlane()
             m_remoteControl->cancelJog();
         updateCellStateUi(state, stateName, reason);
         updateHomeAvailability();
+        updateConveyorControls();
 
         QHash<QString, QVariant> values;
         values.insert(QStringLiteral("Cell.State"), stateName);
@@ -763,9 +987,7 @@ void RobotWindow::InitControlPlane()
         values.insert(QStringLiteral("Cell.ActiveWorkerCount"), owners.size());
         VariableManager::instance().updateBatchScoped(
             ProjectName, values, VariableManager::Persistence::Runtime);
-        if (cellResetButton)
-            cellResetButton->setEnabled(owners.isEmpty() && m_cellSupervisor &&
-                                        m_cellSupervisor->state() == CellSupervisor::State::Faulted);
+        updateRobotRecoveryControls();
     });
     connect(m_cellSupervisor, &CellSupervisor::ControlledStopRequested,
             this, &RobotWindow::performControlledCellStop);
@@ -776,6 +998,8 @@ void RobotWindow::InitControlPlane()
         const QString message = tr("Command rejected [%1 → %2]: %3 (%4)")
                                     .arg(owner, device, command, reason);
         SoftwareLog(message);
+        if (owner.startsWith("manual/") && (device.startsWith("conveyor") || device.startsWith("robot")))
+            statusBar()->showMessage(reason, 6000);
         QHash<QString, QVariant> values;
         values.insert(QStringLiteral("Cell.LastRejectedCommand"), command);
         values.insert(QStringLiteral("Cell.LastRejectedDevice"), device);
@@ -793,8 +1017,22 @@ void RobotWindow::InitControlPlane()
         }
     });
     connect(m_deviceCommandBroker, &DeviceCommandBroker::ResponseForOwner, this,
-            [](const QString& owner, const QString& device,
+            [this](const QString& owner, const QString& device,
                const QString& response, quint64 requestId) {
+        if (owner == "recovery/robot" && device == m_reconnectingRobot &&
+            requestId == m_recoveryPositionRequest) {
+            finishRobotRecovery(DeviceReplies::position(response) ? QString() : response);
+            return;
+        }
+        if (owner == "manual/conveyor-origin" && device == ui->cbSelectedConveyor->currentText()) {
+            const bool reset = response.trimmed().compare("Ok", Qt::CaseInsensitive) == 0;
+            QString message = tr("Position reset interrupted. %1").arg(response);
+            if (reset)
+                message = tr("Position reset to 0 mm. Enter a new target.");
+            else if (response == "error: command broker timeout")
+                message = tr("No position reset reply. Reconnect the conveyor and retry.");
+            statusBar()->showMessage(message, 8000);
+        }
         if (!owner.startsWith(QStringLiteral("plugin/")))
             return;
         PluginExtensionRegistry::instance().publishEvent(
@@ -817,7 +1055,10 @@ void RobotWindow::InitControlPlane()
                  {QStringLiteral("deviceId"), device},
                  {QStringLiteral("command"), command}});
         }
-        if (m_cellSupervisor && !DeviceReplies::isRobotInfoQuery(device, command)) {
+        if (owner == "manual/conveyor-mode")
+            statusBar()->showMessage(tr("No conveyor mode reply. Check the selected type and reconnect."), 8000);
+        else if (owner != "manual/conveyor-origin" && m_cellSupervisor &&
+                 !DeviceReplies::isRobotInfoQuery(device, command)) {
             QMetaObject::invokeMethod(m_cellSupervisor,
                                       [this, fault]() {
                 if (m_cellSupervisor)
@@ -891,9 +1132,14 @@ void RobotWindow::updateHomeAvailability()
 
     const bool cellReady = m_cellSupervisor &&
         m_cellSupervisor->state() == CellSupervisor::State::Ready;
-    ui->pbHome->setEnabled(m_selectedRobotConnected && cellReady);
+    const auto robot = selectedDeviceName(DeviceManager::ROBOT);
+    const bool recoveryRequired = m_reconnectingRobot == robot ||
+        (m_deviceCommandBroker && m_deviceCommandBroker->needsReconnect(robot));
+    ui->pbHome->setEnabled(m_selectedRobotConnected && cellReady && !recoveryRequired);
 
-    if (!m_selectedRobotConnected) {
+    if (recoveryRequired) {
+        ui->pbHome->setToolTip(tr("Recover the robot connection before homing"));
+    } else if (!m_selectedRobotConnected) {
         ui->pbHome->setToolTip(tr("Connect the selected robot before homing"));
     } else if (!cellReady) {
         ui->pbHome->setToolTip(tr("Homing is unavailable while the cell is %1")
@@ -901,6 +1147,14 @@ void RobotWindow::updateHomeAvailability()
     } else {
         ui->pbHome->setToolTip(tr("Home the selected robot"));
     }
+
+    const bool deltaX2 = ui->cbRobotModel->currentText() == "Delta X 2";
+    ui->tbDisableRobot->setCheckable(!deltaX2);
+    ui->tbDisableRobot->setToolButtonStyle(deltaX2 ? Qt::ToolButtonTextOnly : Qt::ToolButtonTextBesideIcon);
+    ui->tbDisableRobot->setText(deltaX2 ? tr("Release motors") : tr("Motor hold"));
+    ui->tbDisableRobot->setToolTip(deltaX2
+        ? tr("Disable the motors. Use Home to enable them again.")
+        : tr("Toggle motor holding state (M85 / M84)."));
 }
 
 bool RobotWindow::submitManualDeviceCommand(const QString& commandLine,
@@ -964,18 +1218,11 @@ void RobotWindow::updateCellStateUi(CellSupervisor::State state,
         else if (state == CellSupervisor::State::Faulted)
             statusRole = QStringLiteral("danger");
         UiTheme::setStatusRole(cellStateLabel, statusRole);
-        cellStateLabel->setText(reason.isEmpty()
-            ? tr("CELL: %1").arg(stateName.toUpper())
-            : tr("CELL: %1 — %2").arg(stateName.toUpper(), reason));
-        cellStateLabel->setToolTip(reason);
+        cellStateLabel->setProperty("cellState", tr("CELL: %1").arg(stateName.toUpper()));
+        cellStateLabel->setProperty("cellReason", reason);
+        formatCellState(cellStateLabel, gscriptStatusLabel);
     }
-    if (cellResetButton) {
-        cellResetButton->setVisible(state == CellSupervisor::State::Faulted);
-        cellResetButton->setEnabled(state == CellSupervisor::State::Faulted &&
-                                    m_cellSupervisor &&
-                                    m_cellSupervisor->activeOwners().isEmpty());
-    }
-    updateProgramReconnect();
+    updateRobotRecoveryControls();
 }
 
 void RobotWindow::InitSocketConnection()
@@ -1890,14 +2137,39 @@ void RobotWindow::InitGScriptWorkspace()
         return;
 
     auto* editor = ui->pteGcodeArea;
-    auto* inspector = new GScriptVariableInspector(ProjectName, editor->viewport());
-    connect(editor, &CodeEditor::variableClicked, inspector,
-            [this, inspector](const QString& name, const QRect& anchor, bool mayBeLocal) {
-        inspector->inspect(name, anchor, mayBeLocal);
-    });
-    connect(editor, &QTextEdit::textChanged, inspector, &QWidget::hide);
-    connect(editor->verticalScrollBar(), &QScrollBar::valueChanged, inspector, &QWidget::hide);
-    connect(editor->horizontalScrollBar(), &QScrollBar::valueChanged, inspector, &QWidget::hide);
+    const int editorIndex = programLayout->indexOf(editor);
+    programLayout->removeWidget(editor);
+    auto* valueArea = new ProgramValueArea(programTab);
+    auto* inspector = new GScriptVariableInspector(ProjectName, editor, valueArea,
+        [this] { return canEditSelectedProgram(); });
+    // The live operand under a selection, as a column in its line, or -1.
+    const auto liveColumn = [](const QTextCursor& number) {
+        const auto block = number.block();
+        for (const auto& operand : GScriptSyntax::liveOperands(block.text())) {
+            if (number.selectionStart() == block.position() + operand.start &&
+                number.selectionEnd() == block.position() + operand.start + operand.length)
+                return operand.start;
+        }
+        return -1;
+    };
+    inspector->setLiveSpeedAccess(
+        [this, liveColumn](const QTextCursor& number) -> std::optional<GScriptSyntax::LiveSpeed> {
+            auto* worker = GcodeScripts.value(ui->cbProgramThreadID->currentIndex());
+            const int column = liveColumn(number);
+            if (!worker || column < 0)
+                return std::nullopt;
+            return worker->liveValue(number.blockNumber(), number.block().text(), column);
+        },
+        [this, liveColumn](const QTextCursor& number, quint64 run, double value) {
+            auto* worker = GcodeScripts.value(ui->cbProgramThreadID->currentIndex());
+            const int column = liveColumn(number);
+            return worker && column >= 0 &&
+                worker->queueLiveValue(number.blockNumber(), number.block().text(), column, run, value);
+        });
+    valueArea->setWidgets(editor, inspector);
+    programLayout->insertWidget(editorIndex, valueArea, 1);
+    connect(editor, &CodeEditor::variableClicked, inspector, &GScriptVariableInspector::inspect);
+    connect(editor, &CodeEditor::numberClicked, inspector, &GScriptVariableInspector::inspectNumber);
     connect(ui->twModule, &QTabWidget::currentChanged, inspector, &QWidget::hide);
     connect(ui->twGcodeEditor, &QTabWidget::currentChanged, inspector, &QWidget::hide);
     connect(ui->cbProgramThreadID, QOverload<int>::of(&QComboBox::currentIndexChanged), inspector, &QWidget::hide);
@@ -1910,11 +2182,11 @@ void RobotWindow::InitGScriptWorkspace()
     statusLayout->setContentsMargins(6, 3, 6, 3);
     statusLayout->setSpacing(4);
 
-    gscriptStatusLabel = new QLabel(tr("Ready"), statusBar);
+    gscriptStatusLabel = new OneLineLabel(tr("Ready"), statusBar);
     gscriptStatusLabel->setObjectName("gscriptStatusLabel");
     gscriptValidationLabel = new QLabel(programTab);
     gscriptValidationLabel->setObjectName("gscriptValidationLabel");
-    cellStateLabel = new QLabel(statusBar);
+    cellStateLabel = new OneLineLabel(QString(), statusBar);
     cellStateLabel->setObjectName("cellStateLabel");
     cellResetButton = new QPushButton(tr("Reset fault"), statusBar);
     cellResetButton->setObjectName("cellResetButton");
@@ -1940,15 +2212,18 @@ void RobotWindow::InitGScriptWorkspace()
     gscriptDetailsButton->setText(tr("Inspect"));
     gscriptDetailsButton->setCheckable(true);
     gscriptDetailsButton->setToolTip(tr("Show problems, watched variables, threads and the device console"));
-    gscriptStatusLabel->setWordWrap(true);
-    cellStateLabel->setWordWrap(true);
+    // One status row: the cell state keeps its short text, the program status
+    // takes the rest of the width and elides a long message.
+    // Both labels always keep some width: the cell label asks for its short
+    // state, and any spare width is shared 1:2 so a long reason never hides
+    // the program status.
     auto* healthRow = new QHBoxLayout;
     healthRow->addWidget(cellStateLabel, 1);
+    healthRow->addWidget(gscriptStatusLabel, 2);
     healthRow->addWidget(cellResetButton);
     healthRow->addWidget(programReconnectButton);
     statusLayout->addLayout(healthRow);
-    healthRow->insertWidget(1, gscriptStatusLabel, 3);
-    cellStateLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    cellStateLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     gscriptTemplateButton->hide();
     gscriptValidateButton->hide();
 
@@ -2032,7 +2307,6 @@ void RobotWindow::InitGScriptWorkspace()
     ui->verticalLayout_3->removeWidget(ui->fTermite);
     ui->fTermite->hide();
     ui->verticalLayout_3->setStretch(1, 1);
-    programLayout->setStretch(programLayout->indexOf(ui->pteGcodeArea), 1);
     programLayout->addWidget(gscriptInspectionTabs);
     auto* footer = new QHBoxLayout;
     footer->setContentsMargins(4, 0, 4, 0);
@@ -2055,24 +2329,12 @@ void RobotWindow::InitGScriptWorkspace()
     connect(gscriptValidateButton, &QPushButton::clicked,
             this, &RobotWindow::ValidateGScriptNow);
     connect(cellResetButton, &QPushButton::clicked, this, [this]() {
-        if (!m_cellSupervisor || m_cellSupervisor->state() != CellSupervisor::State::Faulted)
-            return;
-        const QMessageBox::StandardButton answer = QMessageBox::warning(
-            this, tr("Reset software fault"),
-            tr("Confirm that E-stop, guards, robot controllers, conveyor and end effector are safe before resetting the software cell state."),
-            QMessageBox::Reset | QMessageBox::Cancel, QMessageBox::Cancel);
-        if (answer == QMessageBox::Reset)
-            m_cellSupervisor->ResetFault();
+        confirmRobotRecovery(cellResetButton->property("robot").toString());
     });
-    connect(m_deviceCommandBroker, &DeviceCommandBroker::QueryReconnectChanged,
-            this, &RobotWindow::updateProgramReconnect);
+    connect(m_deviceCommandBroker, &DeviceCommandBroker::ReconnectRequiredChanged,
+            this, &RobotWindow::updateRobotRecoveryControls);
     connect(programReconnectButton, &QPushButton::clicked, this, [this] {
-        const QString device = programReconnectButton->property("robot").toString();
-        if (!m_deviceCommandBroker->needsQueryReconnect(device) || !reconnectingQueryDevice.isEmpty())
-            return;
-        reconnectingQueryDevice = device;
-        updateProgramReconnect();
-        emit ChangeDeviceState(device, true, m_inventoryPorts.value(device), savedSerialBaudrate(device));
+        confirmRobotRecovery(programReconnectButton->property("robot").toString());
     });
     connect(gscriptTemplateButton, &QPushButton::clicked,
             this, &RobotWindow::ShowGScriptTemplateWizard);
@@ -2169,23 +2431,129 @@ void RobotWindow::InitGScriptWorkspace()
     ValidateGScriptNow();
 }
 
-void RobotWindow::updateProgramReconnect()
+QString RobotWindow::robotRecoveryAddress(const QString& device) const
 {
-    if (!programReconnectButton)
+    if (!device.startsWith(QStringLiteral("robot")) || m_removedSerialDevices.contains(device))
+        return {};
+    const auto usable = [](const QString& address) {
+        return !address.isEmpty() && address.compare("NONE", Qt::CaseInsensitive) != 0 &&
+               address.compare("auto", Qt::CaseInsensitive) != 0;
+    };
+    const auto port = m_inventoryPorts.value(device).trimmed();
+    if (usable(port))
+        return port;
+    const auto saved = VariableManager::instance().getVarScoped(
+        ProjectName, device + ".COM.LastSerialPort").toString().trimmed();
+    return usable(saved) ? saved : QString();
+}
+
+void RobotWindow::updateRobotRecoveryControls()
+{
+    if (!m_cellSupervisor || !m_deviceCommandBroker)
         return;
-    const auto devices = m_deviceCommandBroker->queryReconnectDevices();
-    const auto eligible = std::find_if(devices.cbegin(), devices.cend(), [this](const QString& id) {
-        return !m_removedSerialDevices.contains(id);
+    const bool faulted = m_cellSupervisor->state() == CellSupervisor::State::Faulted;
+    const bool pending = !m_reconnectingRobot.isEmpty();
+    const bool idle = m_cellSupervisor->activeOwners().isEmpty() &&
+        m_cellSupervisor->state() != CellSupervisor::State::Recovering;
+    const QString selected = selectedDeviceName(DeviceManager::ROBOT);
+    const auto eligible = [this](const QString& robot) {
+        return m_deviceCommandBroker->needsReconnect(robot) && !robotRecoveryAddress(robot).isEmpty();
+    };
+
+    QString device;
+    if (pending) {
+        device = m_reconnectingRobot;
+    } else {
+        auto online = m_onlineDevices.values();
+        online.sort();
+        if (m_onlineDevices.contains(selected) && eligible(selected))
+            device = selected;
+        else {
+            const auto next = std::find_if(online.cbegin(), online.cend(), eligible);
+            if (next != online.cend())
+                device = *next;
+            else if (eligible(selected))
+                device = selected;
+        }
+    }
+
+    const auto update = [&](QPushButton* button, const QString& target, bool visible) {
+        if (!button)
+            return;
+        button->setProperty("robot", target);
+        button->setVisible(visible);
+        button->setEnabled(idle && !pending);
+        button->setText(pending ? tr("Recovering…") : target.isEmpty() ? tr("Reset fault") :
+                                  faulted ? tr("Recover robot") : tr("Reconnect robot"));
+        button->setToolTip(pending ? tr("Connecting and checking robot position.") :
+            target.isEmpty() ? tr("Acknowledge the software fault when the cell is safe.") :
+            tr("Reconnect %1 on %2 and check its position.").arg(target, robotRecoveryAddress(target)));
+    };
+
+    update(cellResetButton, device, faulted);
+    update(programReconnectButton, device, !faulted && !device.isEmpty());
+    const bool selectedEligible = eligible(selected) || (pending && m_reconnectingRobot == selected);
+    update(m_deviceRobotRecovery, selectedEligible ? selected : device, faulted || selectedEligible);
+    updateHomeAvailability();
+}
+
+void RobotWindow::confirmRobotRecovery(const QString& device)
+{
+    if (!m_reconnectingRobot.isEmpty() || !m_cellSupervisor->activeOwners().isEmpty())
+        return;
+    const bool cellFault = m_cellSupervisor->state() == CellSupervisor::State::Faulted;
+    if (!cellFault && !m_deviceCommandBroker->needsReconnect(device))
+        return;
+    const QString port = robotRecoveryAddress(device);
+    if (cellFault || !m_deviceCommandBroker->needsQueryReconnect(device)) {
+        QMessageBox dialog(QMessageBox::Warning, tr("Robot recovery"),
+            tr("Confirm the fault is resolved, the E-stop is released and the cell is clear."),
+            QMessageBox::Ok | QMessageBox::Cancel, this);
+        dialog.button(QMessageBox::Ok)->setText(device.isEmpty() ? tr("Reset fault") : tr("Recover"));
+        dialog.setDefaultButton(QMessageBox::Cancel);
+        if (dialog.exec() != QMessageBox::Ok)
+            return;
+    }
+    if (device.isEmpty()) {
+        QString error;
+        if (!resetCellFault(true, &error))
+            statusBar()->showMessage(error, 7000);
+        return;
+    }
+    if (port.isEmpty() || m_removedSerialDevices.contains(device) ||
+        !m_cellSupervisor->activeOwners().isEmpty())
+        return;
+
+    m_reconnectingRobot = device;
+    m_recoveryResetsCell = cellFault;
+    const auto attempt = ++m_robotRecoveryAttempt;
+    updateRobotRecoveryControls();
+    emit ChangeDeviceState(device, true, port, savedSerialBaudrate(device));
+    QTimer::singleShot(8000, this, [this, attempt] {
+        if (attempt == m_robotRecoveryAttempt && !m_reconnectingRobot.isEmpty() && !m_recoveryPositionRequest)
+            finishRobotRecovery(tr("Connection timed out. Check the robot port and retry."));
     });
-    const QString device = eligible != devices.cend() ? *eligible : QString();
-    const QString port = m_inventoryPorts.value(device);
-    programReconnectButton->setProperty("robot", device);
-    programReconnectButton->setVisible(!device.isEmpty() && !port.isEmpty() && port != "NONE" &&
-                                       m_cellSupervisor->automationAllowed());
-    programReconnectButton->setEnabled(reconnectingQueryDevice.isEmpty() &&
-                                       m_cellSupervisor->activeOwners().isEmpty());
-    programReconnectButton->setText(reconnectingQueryDevice.isEmpty() ? tr("Reconnect robot") : tr("Reconnecting…"));
-    programReconnectButton->setToolTip(tr("Reconnect %1 on %2. Run the program again after connecting.").arg(device, port));
+}
+
+void RobotWindow::finishRobotRecovery(const QString& error)
+{
+    const QString device = std::exchange(m_reconnectingRobot, QString());
+    const bool resetCell = std::exchange(m_recoveryResetsCell, false);
+    m_recoveryPositionRequest = 0;
+    QString failure = error;
+    if (failure.isEmpty() && resetCell)
+        resetCellFault(true, &failure);
+    if (!failure.isEmpty() && m_onlineDevices.contains(device) &&
+        !m_deviceCommandBroker->needsReconnect(device)) {
+        m_deviceCommandBroker->HandleDeviceUnavailable(device, failure);
+    }
+    const QString message = failure.isEmpty()
+        ? tr("%1 is responding. Home if its position was lost.").arg(device)
+        : tr("%1 recovery failed: %2").arg(device, failure);
+    if (gscriptStatusLabel)
+        setProgramStatusText(message);
+    statusBar()->showMessage(message, 8000);
+    updateRobotRecoveryControls();
 }
 
 void RobotWindow::RefreshGScriptAssistant()
@@ -3578,6 +3946,12 @@ void RobotWindow::ChangeSelectedEditorThread(int id)
 
 void RobotWindow::SetRobotState(bool isHold)
 {
+    if (isHold && ui->cbRobotModel->currentText() == "Delta X 2") {
+        const QSignalBlocker blocker(ui->tbDisableRobot);
+        ui->tbDisableRobot->setChecked(false);
+        statusBar()->showMessage(tr("Use Home to enable the motors on this Delta X 2 firmware."), 8000);
+        return;
+    }
     if (isHold == false)
     {
         emit Send(DeviceManager::ROBOT, "M84");
@@ -3789,6 +4163,11 @@ bool RobotWindow::resetCellFault(bool operatorConfirmedSafe, QString* error)
             *error = QStringLiteral("cannot reset while automation owners are active");
         return false;
     }
+    if (!m_reconnectingRobot.isEmpty()) {
+        if (error)
+            *error = QStringLiteral("wait for the robot recovery position check");
+        return false;
+    }
     m_cellSupervisor->ResetFault();
     return m_cellSupervisor->state() == CellSupervisor::State::Recovering ||
            m_cellSupervisor->state() == CellSupervisor::State::Ready;
@@ -3925,6 +4304,10 @@ bool RobotWindow::startGScript(int workerIndex, const QString& source,
                 ui->pbExecuteGcodes->setChecked(true);
         }
     }
+    if (interactive)
+        m_nonInteractiveRuns.remove(index);
+    else
+        m_nonInteractiveRuns.insert(index);
     queued = QMetaObject::invokeMethod(
         worker, "ExecuteGcode", Qt::QueuedConnection,
         Q_ARG(QString, source), Q_ARG(int, int(GcodeScript::BEGIN)));
@@ -4453,6 +4836,82 @@ void RobotWindow::AddScriptThread()
     connect(GcodeScriptThread->thread(), SIGNAL(finished()), GcodeScriptThread, SLOT(deleteLater()));
 
     connect(GcodeScriptThread, SIGNAL(Moved(int)), this, SLOT(HighLineCurrentLine(int)));
+    connect(GcodeScriptThread, &GcodeScript::LiveValuesKept, this,
+            [this, GcodeScriptThread](const QVariantList& edits) {
+        // Values tuned with the knob during the run stay in that worker's
+        // program: the editor when it shows this worker, otherwise its draft.
+        // A line is only changed when it still reads as it did when the run
+        // started; the result is left unsaved.
+        const int worker = GcodeScripts.indexOf(GcodeScriptThread);
+        if (worker < 0)
+            return;
+        if (m_nonInteractiveRuns.contains(worker)) {
+            // A CLI/MCP run must not leave unsaved edits that block its next start.
+            SoftwareLog(tr("Worker %1: values tuned during the CLI run were not written back.").arg(worker + 1));
+            return;
+        }
+        QMap<int, QList<QVariantMap>> byLine;
+        for (const QVariant& edit : edits) {
+            const QVariantMap value = edit.toMap();
+            byLine[value.value("line").toInt()].append(value);
+        }
+        // Applies one line's edits right to left; returns how many changed.
+        const auto editLine = [](QString& line, QList<QVariantMap> lineEdits) {
+            std::sort(lineEdits.begin(), lineEdits.end(), [](const QVariantMap& a, const QVariantMap& b) {
+                return a.value("start").toInt() > b.value("start").toInt();
+            });
+            int changed = 0;
+            for (const QVariantMap& value : std::as_const(lineEdits)) {
+                const int start = value.value("start").toInt();
+                const int length = value.value("length").toInt();
+                const QString text = value.value("text").toString();
+                if (start < 0 || start + length > line.size() || line.mid(start, length) == text)
+                    continue;
+                line.replace(start, length, text);
+                ++changed;
+            }
+            return changed;
+        };
+
+        int kept = 0;
+        if (worker == m_editorProgramWorker) {
+            QTextDocument* document = ui->pteGcodeArea->document();
+            QTextCursor cursor(document);
+            cursor.beginEditBlock();
+            for (auto it = byLine.cbegin(); it != byLine.cend(); ++it) {
+                const QTextBlock block = document->findBlockByNumber(it.key());
+                if (!block.isValid() || block.text() != it->first().value("source").toString())
+                    continue;
+                QString line = block.text();
+                const int changed = editLine(line, *it);
+                if (changed == 0)
+                    continue;
+                cursor.setPosition(block.position());
+                cursor.setPosition(block.position() + block.length() - 1, QTextCursor::KeepAnchor);
+                cursor.insertText(line);
+                kept += changed;
+            }
+            cursor.endEditBlock();
+        } else {
+            const QString title = GcodeScriptThread->GetProgramName();
+            const QString source = GcodeScriptThread->GetGcodeScript();
+            ProgramDraft draft = m_programDrafts.value(worker,
+                {source, source, title.isEmpty() ? tr("Untitled") : title, 0, 0});
+            QStringList lines = draft.text.split('\n');
+            for (auto it = byLine.cbegin(); it != byLine.cend(); ++it) {
+                if (it.key() >= lines.size() || lines.at(it.key()) != it->first().value("source").toString())
+                    continue;
+                kept += editLine(lines[it.key()], *it);
+            }
+            if (kept > 0) {
+                draft.text = lines.join('\n');
+                m_programDrafts[worker] = draft;
+            }
+        }
+        if (kept > 0)
+            SoftwareLog(tr("Worker %1: kept %n tuned value(s) in the program. Save the file to keep them.",
+                           nullptr, kept).arg(worker + 1));
+    });
     connect(GcodeScriptThread, &GcodeScript::SendGcodeToDevice,
             m_deviceCommandBroker,
             [this, commandOwner](const QString& device, const QString& command) {
@@ -4568,6 +5027,12 @@ void RobotWindow::AddScriptThread()
             TrackingManagerInstance, &TrackingManager::ReleaseObjectCorrelated);
     connect(GcodeScriptThread, &GcodeScript::CompleteObjectCorrelatedRequest,
             TrackingManagerInstance, &TrackingManager::CompleteObjectCorrelated);
+    connect(GcodeScriptThread, &GcodeScript::ObjectsInRectangleRequest,
+            TrackingManagerInstance, &TrackingManager::GetObjectsInRectangleCorrelated);
+    connect(GcodeScriptThread, &GcodeScript::SetObjectOffsetRequest,
+            TrackingManagerInstance, &TrackingManager::SetObjectOffsetCorrelated);
+    connect(GcodeScriptThread, &GcodeScript::RemoveObjectRequest,
+            TrackingManagerInstance, &TrackingManager::RemoveObjectCorrelated);
     connect(GcodeScriptThread, &GcodeScript::UpdateTrackingCorrelatedRequest,
             TrackingManagerInstance, &TrackingManager::UpdateTrackingCorrelated);
     connect(GcodeScriptThread, &GcodeScript::ChangeExternalVariable, TrackingManagerInstance, &TrackingManager::UpdateVariable);
@@ -4725,6 +5190,9 @@ void RobotWindow::AddTrackingThread()
         .getVarScoped(ProjectName, realtimePrefix + "MaxPendingFrames", 8).toInt(), 1024);
     tracking->maxPendingEncoderReads = qBound(2, VariableManager::instance()
         .getVarScoped(ProjectName, realtimePrefix + "MaxPendingEncoderReads", 24).toInt(), 4096);
+    tracking->ConfigureAdmission(
+        VariableManager::instance().getVarScoped(ProjectName, realtimePrefix + "ConfirmationFrames", 2).toInt(),
+        VariableManager::instance().getVarScoped(ProjectName, realtimePrefix + "DuplicateRadiusMm", 5.0).toDouble());
 
     QThread* trackingThread = new QThread(this);
     tracking->MoveToThread(trackingThread);
@@ -4856,6 +5324,10 @@ void RobotWindow::LoadTrackingThread()
         variables.getVarScoped(ProjectName, prefix + "MaxPendingFrames", 8).toInt());
     ui->sbTrackingMaxEncoderReads->setValue(
         variables.getVarScoped(ProjectName, prefix + "MaxPendingEncoderReads", 24).toInt());
+    ui->sbTrackingConfirmationFrames->setValue(
+        variables.getVarScoped(ProjectName, prefix + "ConfirmationFrames", 2).toInt());
+    ui->sbTrackingDuplicateRadius->setValue(
+        variables.getVarScoped(ProjectName, prefix + "DuplicateRadiusMm", 5.0).toDouble());
 
 }
 
@@ -4894,6 +5366,8 @@ void RobotWindow::LoadGeneralSettings()
 
             if (VariableManager::instance().containsSubKey(prefix))
             {
+                if (device == "conveyor")
+                    m_deviceCommandBroker->setConveyorProfile(name, conveyorProfile(name));
                 if (device == "encoder")
                     applyEncoderRoute(name);
                 const QString comName = VariableManager::instance()
@@ -4978,13 +5452,16 @@ void RobotWindow::loadConveyorSettings()
     //---- Conveyor -----
     QString prefix = ProjectName + "." + ui->cbSelectedConveyor->currentText() + ".";
 
-    ui->cbConveyorType->setCurrentIndex(VariableManager::instance().getVar(prefix + "ConveyorType").toInt());
+    const QSignalBlocker blockType(ui->cbConveyorType);
+    ui->cbConveyorType->setCurrentIndex(conveyorProfile(ui->cbSelectedConveyor->currentText()));
+    const QSignalBlocker blockAuto(ui->cbAutoScanConveyor);
+    ui->cbAutoScanConveyor->setChecked(VariableManager::instance().getVar(prefix + "AutoScan", false).toBool());
     // Loading a device's saved mode must never send M310 to the conveyor.
     const QSignalBlocker blockMode(ui->cbConveyorMode);
     ui->cbConveyorMode->setCurrentIndex(VariableManager::instance().getVar(prefix + "ConveyorMode").toInt());
-    ui->leConveyorXSpeed->setText(VariableManager::instance().getVar(prefix + "ConveyorSpeed").toString());
-    ui->leConveyorXPosition->setText(VariableManager::instance().getVar(prefix + "ConveyorPosition").toString());
-    ui->leConveyorXAbsolutePosition->setText(VariableManager::instance().getVar(prefix + "ConveyorAbsolutePosition").toString());
+    ui->leConveyorXSpeed->setText(VariableManager::instance().getVar(prefix + "ConveyorSpeed", 50).toString());
+    ui->leConveyorXPosition->setText(VariableManager::instance().getVar(prefix + "ConveyorPosition", 0).toString());
+    ui->leConveyorXAbsolutePosition->setText(VariableManager::instance().getVar(prefix + "ConveyorAbsolutePosition", 0).toString());
     for (auto* field : {ui->pbStartCustomConveyor1Command, ui->pbStopCustomConveyor1Command,
                         ui->pbStartCustomConveyor2Command, ui->pbStopCustomConveyor2Command,
                         ui->pbStartCustomConveyor3Command, ui->pbStopCustomConveyor3Command}) {
@@ -4992,6 +5469,7 @@ void RobotWindow::loadConveyorSettings()
             field->setText(VariableManager::instance().getVar(prefix + "Commands." + field->objectName(),
                                                               field->property("defaultCommand")).toString());
     }
+    ChangeConveyorType(ui->cbConveyorType->currentIndex());
 }
 
 void RobotWindow::loadEncoderSettings()
@@ -5041,8 +5519,9 @@ void RobotWindow::applyEncoderRoute(const QString& encoder)
     if (!source.isEmpty() && !m_removedSerialDevices.contains(source) &&
         ui->cbConveyorLinkToEncoder->findText(source) < 0)
         source = QStringLiteral("conveyor0");
-    const int channel = qBound(1, variables.getVarScoped(ProjectName, encoder + ".ConveyorChannel",
-                                                        getIDfromName(encoder) + 1).toInt(), 3);
+    const int channel = ConveyorProtocol::hasModeQuery(conveyorProfile(source)) ? 0 :
+        qBound(1, variables.getVarScoped(ProjectName, encoder + ".ConveyorChannel",
+                                        getIDfromName(encoder) + 1).toInt(), 3);
     m_deviceCommandBroker->SetDeviceRoute(encoder, source, channel);
     QMetaObject::invokeMethod(DeviceManagerInstance, "SetEncoderLinkedConveyor", Qt::QueuedConnection,
                               Q_ARG(int, getIDfromName(encoder)),
@@ -5370,8 +5849,19 @@ void RobotWindow::InitDefaultValue()
     ui->twModule->setCurrentIndex(0);
     ui->twDevices->setCurrentIndex(0);
 
-    baseFontSize = ui->cbGScriptEditorZoom->font().pointSize();
-    ui->cbGScriptEditorZoom->setCurrentIndex(2); // select "100%" and emit currentIndexChanged
+#ifdef Q_OS_MACOS
+    baseFontSize = 14;
+#else
+    baseFontSize = 12;
+#endif
+    const QString zoomKey = QStringLiteral("ProgramEditor/Zoom/") + ProjectName;
+    const int stored = QSettings().value(zoomKey, 100).toInt();
+    const int zoom = ui->cbGScriptEditorZoom->findText(QStringLiteral("%1%").arg(stored));
+    {
+        const QSignalBlocker blocker(ui->cbGScriptEditorZoom);
+        ui->cbGScriptEditorZoom->setCurrentIndex(zoom >= 0 ? zoom : 2);
+    }
+    changeFontSize(ui->cbGScriptEditorZoom->currentIndex());
     markGcodeEditorClean();
 
     ChangeRobotModel(ui->cbRobotModel->currentIndex());
@@ -5553,7 +6043,7 @@ void RobotWindow::applyWorkspaceSplit()
 
     const int available = qMax(0, ui->splitter_2->width() - ui->splitter_2->handleWidth());
     const double share = m_preferredDeviceShare > 0.0 ? m_preferredDeviceShare
-        : (width() < compactWindowWidth ? 0.5 : 0.35);
+        : defaultDeviceShare;
     const int deviceWidth = ui->DeviceTabManagerWidget->isHidden() ? 0 : qRound(available * share);
     ui->splitter_2->setSizes({deviceWidth, available - deviceWidth});
     updateModuleTabLabels();
@@ -6526,7 +7016,8 @@ void RobotWindow::GetDeviceInfo(QString json)
     QString gcode = jsonObject.value("gcode").toString();
 
     const QString transportDevice = device.toLower() + QString::number(id);
-    if (gcode == QStringLiteral("connect"))
+    const bool recoveryConnect = gcode == QStringLiteral("connect") && m_reconnectingRobot == transportDevice;
+    if (gcode == QStringLiteral("connect") && !m_scanningConveyors.contains(transportDevice))
         m_openingInventoryDevices.remove(transportDevice);
     if (m_removedSerialDevices.contains(transportDevice)) {
         if (state == QStringLiteral("open"))
@@ -6552,8 +7043,11 @@ void RobotWindow::GetDeviceInfo(QString json)
         // a new transport session can restore response correlation after Stop.
         if (!m_connectedBrokerTransports.contains(transportDevice)) {
             if (m_deviceCommandBroker &&
-                m_deviceCommandBroker->ResetDeviceCommunication(transportDevice))
+                m_deviceCommandBroker->ResetDeviceCommunication(transportDevice)) {
                 m_connectedBrokerTransports.insert(transportDevice);
+                if (device == "conveyor")
+                    readConveyorMode(transportDevice);
+            }
         }
     } else if (state == QStringLiteral("close")) {
         m_connectedBrokerTransports.remove(transportDevice);
@@ -6564,16 +7058,23 @@ void RobotWindow::GetDeviceInfo(QString json)
     }
 
     if (gcode == QStringLiteral("connect")) {
-        if (reconnectingQueryDevice == transportDevice) {
-            reconnectingQueryDevice.clear();
-            updateProgramReconnect();
-            gscriptStatusLabel->setText(state == QStringLiteral("open")
-                ? tr("Robot reconnected. Press Run to retry.") : tr("Robot reconnect failed."));
+        if (recoveryConnect) {
+            if (state == QStringLiteral("open")) {
+                m_recoveryPositionRequest = m_deviceCommandBroker->Submit(
+                    "recovery/robot", transportDevice, "Position", DeviceCommandBroker::Origin::Recovery,
+                    true, manualCommandTimeoutMs(transportDevice, "Position"));
+                if (!m_recoveryPositionRequest)
+                    finishRobotRecovery(tr("The robot position check could not start. Retry recovery."));
+            } else {
+                const QString error = jsonObject.value("connection_error").toString();
+                finishRobotRecovery(error.isEmpty() ? tr("Could not open the robot connection.") : error);
+            }
         }
         const int baudrate = jsonObject.value("baudrate").toInt();
         if (state == QStringLiteral("open") && baudrate > 0) {
             VariableManager::instance().updateVarScoped(ProjectName, transportDevice + ".COM.Baudrate", baudrate);
             VariableManager::instance().scheduleSave();
+            rememberSerialPort(transportDevice, com_name, jsonObject.value("serial_identity").toString());
         } else if (state == QStringLiteral("close")) {
             SoftwareLog(tr("%1 connection failed: %2").arg(transportDevice, jsonObject.value("connection_error").toString()));
         }
@@ -6646,7 +7147,8 @@ void RobotWindow::GetDeviceInfo(QString json)
 
         ui->lbComName->setText(jsonObject.value("com_name").toString());
 
-        if (!wasOnline && state == QStringLiteral("open") && gcode == QStringLiteral("connect"))
+        if (!wasOnline && state == QStringLiteral("open") && gcode == QStringLiteral("connect") &&
+            !recoveryConnect)
         {
             emit Send(DeviceManager::ROBOT, "Position");
         }
@@ -6674,16 +7176,9 @@ void RobotWindow::GetDeviceInfo(QString json)
 
     else if (device == "conveyor" && id == getIDfromName(ui->cbSelectedConveyor->currentText()))
     {
-        if (state == "open")
-        {
-            ui->pbConveyorConnect->setText("Disconnect");
-        }
-        else
-        {
-            ui->pbConveyorConnect->setText("Connect");
-        }
-
+        updateConveyorConnectionButton();
         ui->lbConveyorCOMName->setText(jsonObject.value("com_name").toString());
+        updateConveyorControls();
     }
 
     else if (device == "encoder" && id == getIDfromName(ui->cbSelectedEncoder->currentText()))
@@ -6719,12 +7214,21 @@ void RobotWindow::GetDeviceResponse(QString idName, QString response)
 {
     UpdateTermite(idName, response, 0);
 
+    const auto reply = response.trimmed();
+    const bool controllerStopped = idName.startsWith("robot") &&
+        (reply.startsWith("Delta:EStop", Qt::CaseInsensitive) ||
+         reply.compare("Delta:Stop", Qt::CaseInsensitive) == 0 ||
+         reply.compare("Delta:Pause", Qt::CaseInsensitive) == 0);
+    if (controllerStopped && m_cellSupervisor &&
+        m_cellSupervisor->state() != CellSupervisor::State::Faulted)
+        m_cellSupervisor->ReportFault(tr("%1 · %2").arg(idName, reply));
+
     QHash<QString, QVariant> responseState;
     responseState.insert(idName + QStringLiteral(".LastResponse"), response);
     responseState.insert(idName + QStringLiteral(".LastResponseAt"),
                          QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
     responseState.insert(idName + QStringLiteral(".HasError"),
-                         response.contains(QStringLiteral("error"), Qt::CaseInsensitive));
+                         controllerStopped || response.contains(QStringLiteral("error"), Qt::CaseInsensitive));
     VariableManager::instance().updateBatchScoped(
         ProjectName, responseState, VariableManager::Persistence::Runtime);
 
@@ -7013,56 +7517,6 @@ void RobotWindow::invalidateSceneVision()
     refreshSceneVision();
 }
 
-QString RobotWindow::promptSerialPortPath(const QString& dialogTitle, const QString& defaultPath)
-{
-    QStringList items;
-    for (const QSerialPortInfo& portInfo : QSerialPortInfo::availablePorts())
-    {
-        QSerialPort serial(portInfo);
-        if (serial.open(QIODevice::ReadWrite))
-        {
-            items << portInfo.portName() + " - " + portInfo.description();
-            serial.close();
-        }
-    }
-
-    const QString customOption = tr("Enter custom device path...");
-    items << customOption;
-
-    bool ok = false;
-    QString item = QInputDialog::getItem(
-        nullptr,
-        dialogTitle,
-        tr("Serial Ports:"),
-        items,
-        0,
-        false,
-        &ok,
-        Qt::Dialog | Qt::MSWindowsFixedSizeDialogHint
-    );
-
-    if (!ok || item.isEmpty())
-        return QString();
-
-    if (item == customOption)
-    {
-        bool ok2 = false;
-        const QString path = QInputDialog::getText(
-            nullptr,
-            tr("Custom Serial Device"),
-            tr("Device path:"),
-            QLineEdit::Normal,
-            defaultPath,
-            &ok2,
-            Qt::Dialog | Qt::MSWindowsFixedSizeDialogHint
-        ).trimmed();
-        return ok2 ? path : QString();
-    }
-
-    const int separatorIndex = item.indexOf(" - ");
-    return separatorIndex > -1 ? item.left(separatorIndex) : item.trimmed();
-}
-
 int RobotWindow::savedSerialBaudrate(const QString& device) const
 {
     const int baudrate = VariableManager::instance()
@@ -7088,6 +7542,8 @@ int RobotWindow::promptSerialBaudrate(const QString& device)
 
 void RobotWindow::ConnectRobot()
 {
+    if (m_reconnectingRobot == selectedDeviceName(DeviceManager::ROBOT))
+        return;
     try {
     if (ui->tbAutoScanRobot->isChecked() == true)
     {
@@ -7121,13 +7577,13 @@ void RobotWindow::ConnectRobot()
         }
     }
 
-        const QString comName = promptSerialPortPath(tr("Serial Connection"));
+        const QString robot = ui->cbSelectedRobot->currentText();
+        const QString comName = promptSerialPortPath(tr("Serial Connection"), robot);
         if (comName.isEmpty())
         {
             return;
         }
 
-        const QString robot = ui->cbSelectedRobot->currentText();
         const int baudrateValue = promptSerialBaudrate(robot);
         if (baudrateValue == 0)
             return;
@@ -7255,7 +7711,6 @@ void RobotWindow::StandardFormatEditor()
     
     const QFont preservedFont = captureCurrentFont();
     QTextCharFormat preservedFormat;
-    preservedFormat.setFont(preservedFont);
     
     // ---- Clean Rich Text First -----
     // Get plain text to ensure no rich formatting remains
@@ -7484,7 +7939,6 @@ void RobotWindow::StandardFormatEditor()
     QTextCursor docCursor(doc);
     docCursor.select(QTextCursor::Document);
     QTextCharFormat defaultFormat;
-    defaultFormat.setFont(preservedFont);
     docCursor.setCharFormat(defaultFormat);
     docCursor.clearSelection();
 
@@ -7547,7 +8001,7 @@ void RobotWindow::ChangeSelectedRobot(int id)
     if (isRobotParametersValid())
         RobotJogControls::displayStep(*ui, RobotParameters[RbID].Step);
     m_selectedRobotConnected = false;
-    updateHomeAvailability();
+    updateRobotRecoveryControls();
 
     QMetaObject::invokeMethod(DeviceManagerInstance, "RequestDeviceInfo", Qt::QueuedConnection, Q_ARG(int, DeviceManager::ROBOT));
     
@@ -7570,6 +8024,7 @@ void RobotWindow::ChangeRobotDOF(int id)
 
 void RobotWindow::ChangeRobotModel(int id)
 {
+    updateHomeAvailability();
     QMetaObject::invokeMethod(DeviceManagerInstance, "SetRobotModel",
                               Qt::QueuedConnection,
                               Q_ARG(int, ui->cbSelectedRobot->currentIndex()),
@@ -7779,7 +8234,7 @@ void RobotWindow::ExecuteProgram()
         ui->pbExecuteGcodes->setChecked(false);
         if (gscriptStatusLabel) {
             UiTheme::setStatusRole(gscriptStatusLabel, QStringLiteral("danger"));
-            gscriptStatusLabel->setText(tr("No GScript thread is available"));
+            setProgramStatusText(tr("No GScript thread is available"));
         }
         return;
     }
@@ -7796,7 +8251,7 @@ void RobotWindow::ExecuteProgram()
         ui->pbExecuteGcodes->setChecked(false);
         if (gscriptStatusLabel) {
             UiTheme::setStatusRole(gscriptStatusLabel, QStringLiteral("danger"));
-            gscriptStatusLabel->setText(
+            setProgramStatusText(
                 tr("Cannot run while cell is %1").arg(m_cellSupervisor->stateName()));
         }
         return;
@@ -7810,7 +8265,7 @@ void RobotWindow::ExecuteProgram()
         ui->pbExecuteGcodes->setChecked(false);
         if (gscriptStatusLabel) {
             UiTheme::setStatusRole(gscriptStatusLabel, QStringLiteral("warning"));
-            gscriptStatusLabel->setText(analysis.hasErrors() ?
+            setProgramStatusText(analysis.hasErrors() ?
                 tr("Cannot run: %1 error(s)").arg(analysis.errorCount()) : tr("Nothing to run"));
         }
         if (!analysis.diagnostics.isEmpty())
@@ -7821,7 +8276,7 @@ void RobotWindow::ExecuteProgram()
     QString error;
     if (!startGScript(threadId, ui->pteGcodeArea->toPlainText(), &error)) {
         ui->pbExecuteGcodes->setChecked(false);
-        if (gscriptStatusLabel) gscriptStatusLabel->setText(error);
+        if (gscriptStatusLabel) setProgramStatusText(error);
     }
 
 }
@@ -7886,7 +8341,7 @@ void RobotWindow::ExecuteCurrentLine(int linNumber, QString lineText)
     QString error;
     const QString source = QString(linNumber, QLatin1Char('\n')) + lineText;
     if (!startGScript(worker, source, &error, true, false, true))
-        gscriptStatusLabel->setText(error);
+        setProgramStatusText(error);
 }
 
 void RobotWindow::HighLineCurrentLine(int pos)
@@ -8008,17 +8463,33 @@ void RobotWindow::ShowGScriptDiagnostics(QList<GScriptDiagnostic> diagnostics)
         if (problemTab >= 0) {
             gscriptInspectionTabs->setTabText(
                 problemTab, tr("Problems (%1)").arg(diagnostics.size()));
-            const bool hasErrors = std::any_of(diagnostics.cbegin(), diagnostics.cend(),
+            const auto errors = std::count_if(diagnostics.cbegin(), diagnostics.cend(),
                 [](const GScriptDiagnostic& diagnostic) {
                     return diagnostic.severity == GScriptDiagnostic::Error;
                 });
-            if (hasErrors) {
+            // Flag errors on the Inspect button instead of opening the panel:
+            // the status row and the marked lines already show where they are,
+            // and the editor keeps its height.
+            if (errors > 0)
                 gscriptInspectionTabs->setCurrentIndex(problemTab);
-                if (gscriptDetailsButton)
-                    gscriptDetailsButton->setChecked(true);
+            if (gscriptDetailsButton) {
+                gscriptDetailsButton->setText(errors > 0 ? tr("Inspect (%1)").arg(errors) : tr("Inspect"));
+                gscriptDetailsButton->setToolTip(errors > 0
+                    ? tr("%n error(s). Show problems, watched variables, threads and the device console", nullptr,
+                         int(errors))
+                    : tr("Show problems, watched variables, threads and the device console"));
+                UiTheme::setStatusRole(gscriptDetailsButton, errors > 0 ? QStringLiteral("danger") : QString());
             }
         }
     }
+}
+
+void RobotWindow::setProgramStatusText(const QString& text)
+{
+    if (!gscriptStatusLabel)
+        return;
+    gscriptStatusLabel->setText(text);
+    formatCellState(cellStateLabel, gscriptStatusLabel);
 }
 
 void RobotWindow::UpdateGScriptExecutionState(GcodeScript::ExecutionState state,
@@ -8041,8 +8512,7 @@ void RobotWindow::UpdateGScriptExecutionState(GcodeScript::ExecutionState state,
     default: stateName = tr("Ready"); break;
     }
     UiTheme::setStatusRole(gscriptStatusLabel, statusRole);
-    gscriptStatusLabel->setText(message.isEmpty() ? stateName
-                                                  : stateName + " · " + message);
+    setProgramStatusText(message.isEmpty() ? stateName : stateName + " · " + message);
     const bool active = state == GcodeScript::ExecutionState::Validating ||
                         state == GcodeScript::ExecutionState::Running ||
                         state == GcodeScript::ExecutionState::WaitingForDevice ||
@@ -8062,24 +8532,24 @@ void RobotWindow::UpdateGScriptExecutionState(GcodeScript::ExecutionState state,
     refreshProgramRunSummary();
 }
 
-void RobotWindow::changeFontSize(int index)
+void RobotWindow::changeFontSize(int)
 {
-    // L?y n?i dung text t? QComboBox
     QString text = ui->cbGScriptEditorZoom->currentText();
-
-    // Lo?i b? d?u % v� chuy?n th�nh s? nguy�n
-    text.chop(1);  // X�a k� t? '%' cu?i c�ng
-    bool ok;
-    int percentage = text.toInt(&ok);
-
-    // N?u chuy?n d?i th�nh c�ng, t�nh to�n t? l? ph?n tram
-    if (ok) {
-        qreal scaleFactor = percentage / 100.0;
-        QTextCursor cursor = ui->pteGcodeArea->textCursor();
-        ui->pteGcodeArea->selectAll(); // Ch?n to�n b? van b?n
-        ui->pteGcodeArea->setFontPointSize(baseFontSize * scaleFactor); // Thay d?i k�ch thu?c ch?
-        ui->pteGcodeArea->setTextCursor(cursor); // �?t l?i con tr? van b?n
-    }
+    text.chop(1);
+    bool ok = false;
+    const int percentage = text.toInt(&ok);
+    if (!ok || percentage <= 0)
+        return;
+    auto* editor = ui->pteGcodeArea;
+    QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    font.setPointSizeF(baseFontSize * percentage / 100.0);
+    editor->setFont(font);
+    editor->document()->setDefaultFont(font);
+    if (highlighter)
+        highlighter->setEditorFont(font);
+    editor->setTabWidth(4);
+    editor->updateLineNumberAreaWidth(0);
+    QSettings().setValue(QStringLiteral("ProgramEditor/Zoom/") + ProjectName, percentage);
 }
 
 void RobotWindow::UpdatePositionControl(RobotPara robotPara)
@@ -8559,57 +9029,138 @@ void RobotWindow::UpdateGcodeValueToDeviceUI(QString deviceName, QString gcode)
     }
 }
 
+int RobotWindow::conveyorProfile(const QString& conveyor) const
+{
+    const auto& variables = VariableManager::instance();
+    const QVariant legacy = variables.getVarScoped(
+        ProjectName, "Conveyor_" + conveyor + ".ConveyorType", ConveyorProtocol::Desktop);
+    return qBound(int(ConveyorProtocol::Desktop),
+                  variables.getVarScoped(ProjectName, conveyor + ".ConveyorType", legacy).toInt(),
+                  int(ConveyorProtocol::Custom));
+}
+
+void RobotWindow::readConveyorMode(const QString& conveyor)
+{
+    const int profile = conveyorProfile(conveyor);
+    m_deviceCommandBroker->setConveyorProfile(conveyor, profile);
+    if (ConveyorProtocol::hasModeQuery(profile))
+        m_deviceCommandBroker->Submit(QStringLiteral("manual/conveyor-mode"), conveyor, QStringLiteral("M315"),
+                                      DeviceCommandBroker::Origin::Manual, true, 2500);
+}
+
 void RobotWindow::ChangeConveyorType(int index)
 {
-    QString prefix = getSelectedDevicePrefix("Conveyor");
-    if (sender() == ui->cbConveyorType)
-        VariableManager::instance().updateVar(prefix + "ConveyorType", index);
-
-    ui->fConveyorX->setHidden(true);
-    ui->fConveyorXHub->setHidden(true);
-    ui->fConveyorCustom->setHidden(true);
-
-    ui->leConveyorXAbsolutePosition->setEnabled(false);
-//    ui->lbConveyorAbsolutePosition->setEnabled(false);
-    ui->lbUnitOfConveyorMoving2->setEnabled(false);
-    ui->pbMoveConveyorPosition->setEnabled(false);
-
-    ui->leConveyorXPosition->setEnabled(false);
-//    ui->lbConveyorPosition->setEnabled(false);
-    ui->lbUnitOfConveyorMoving->setEnabled(false);
-    ui->pbMoveConveyorByDistance->setEnabled(false);
-
-    if (index == 0)
-    {
-        ui->fConveyorX->setHidden(false);
-
-        ui->leConveyorXPosition->setEnabled(true);
-//        ui->lbConveyorPosition->setEnabled(true);
-        ui->lbUnitOfConveyorMoving->setEnabled(true);
-        ui->pbMoveConveyorByDistance->setEnabled(true);
+    using namespace ConveyorProtocol;
+    const QString conveyor = ui->cbSelectedConveyor->currentText();
+    if (conveyor.isEmpty() || index < Desktop)
+        return;
+    if (sender() == ui->cbConveyorType) {
+        auto& variables = VariableManager::instance();
+        variables.updateVarScoped(ProjectName, conveyor + ".ConveyorType", index);
+        variables.scheduleSave();
+        for (int id = 0; id < 20; ++id) {
+            const QString encoder = QStringLiteral("encoder%1").arg(id);
+            if (variables.containsSubKey(ProjectName + "." + encoder) &&
+                variables.getVarScoped(ProjectName, encoder + ".ConveyorSource", "conveyor0").toString() == conveyor)
+                applyEncoderRoute(encoder);
+        }
+        updateEncoderChannelControl();
+        if (m_onlineDevices.contains(conveyor))
+            readConveyorMode(conveyor);
     }
-    else if (index == 1)
-    {
-        ui->fConveyorX->setHidden(false);
+    m_deviceCommandBroker->setConveyorProfile(conveyor, index);
+    ui->fConveyorX->setVisible(index == Desktop || index == XConveyor);
+    ui->fConveyorXHub->setVisible(index == Hub);
+    ui->fConveyorCustom->setVisible(index == Custom);
+    ui->cbConveyorMode->setItemText(Local, tr("Potentiometer"));
+    ui->cbConveyorMode->setItemData(Local, tr("Use the onboard speed knob."), Qt::ToolTipRole);
+    if (auto* model = qobject_cast<QStandardItemModel*>(ui->cbConveyorMode->model()))
+        model->item(Outputs)->setEnabled(index != Desktop);
+    const int mode = m_deviceCommandBroker->conveyorMode(conveyor);
+    const QSignalBlocker blocker(ui->cbConveyorMode);
+    if (mode >= 0 && hasModeQuery(index))
+        ui->cbConveyorMode->setCurrentIndex(Outputs - mode);
+    else if (index == Desktop && ui->cbConveyorMode->currentIndex() == Outputs)
+        ui->cbConveyorMode->setCurrentIndex(Local);
+    updateConveyorControls();
+}
 
-        ui->leConveyorXAbsolutePosition->setEnabled(true);
-//        ui->lbConveyorAbsolutePosition->setEnabled(true);
-        ui->lbUnitOfConveyorMoving2->setEnabled(true);
-        ui->pbMoveConveyorPosition->setEnabled(true);
+void RobotWindow::updateConveyorControls()
+{
+    using namespace ConveyorProtocol;
+    const int profile = ui->cbConveyorType->currentIndex();
+    const int selected = ui->cbConveyorMode->currentIndex();
+    const QString conveyor = ui->cbSelectedConveyor->currentText();
+    const bool connected = m_onlineDevices.contains(conveyor);
+    const int actual = m_deviceCommandBroker->conveyorMode(conveyor);
+    const bool applied = connected && (profile == Desktop ||
+        (actual >= 0 && actual == firmwareMode(profile, selected)));
+    const bool available = applied && !m_deviceCommandBroker->hasActiveCommand(conveyor);
+    const bool position = selected == Position;
+    const bool velocity = selected == Velocity;
+    const bool canStopVelocity = connected && (hasModeQuery(profile)
+        ? actual == firmwareMode(profile, Velocity) : velocity);
+    const bool positionActive = m_deviceCommandBroker->conveyorPositionMoveActive(conveyor);
+    const bool changeMode = m_deviceCommandBroker->conveyorPositionNeedsModeChange(conveyor);
+    const bool resetting = m_deviceCommandBroker->conveyorPositionResetActive(conveyor);
+
+    const bool opening = m_openingInventoryDevices.contains(conveyor);
+    ui->cbAutoScanConveyor->setVisible(profile == XConveyor);
+    ui->cbAutoScanConveyor->setEnabled(!opening);
+    ui->cbConveyorType->setEnabled(!opening &&
+                                   !m_deviceCommandBroker->hasActiveCommand(conveyor));
+    ui->cbConveyorMode->setEnabled(!positionActive && !resetting);
+    ui->pbSetConveyorMode->setEnabled(connected && !m_deviceCommandBroker->hasActiveCommand(conveyor));
+    ui->pbSetConveyorMode->setToolTip(hasModeQuery(profile)
+        ? tr("Apply the selected mode. A mode change stops motion and resets the motor position to zero.")
+        : tr("Apply the selected control mode."));
+    ui->leConveyorXSpeed->setVisible(velocity || position);
+    ui->lbSpeedOfPositionMode->setVisible(velocity || position);
+    ui->pbSetConveyorSpeed->setVisible(velocity || position);
+    ui->pbSetConveyorSpeed->setText(position ? tr("Set Move Speed") : tr("Run at Speed"));
+    ui->leConveyorXSpeed->setEnabled(available);
+    ui->pbSetConveyorSpeed->setEnabled(available);
+    for (auto* jog : {ui->pbForwardConveyor, ui->pbBackwardConveyor}) {
+        jog->setVisible(velocity);
+        jog->setEnabled(applied);
+        jog->setToolTip(tr("Hold to jog. Release to stop."));
     }
-    else if (index == 2)
-    {
-        ui->fConveyorXHub->setHidden(false);
+    ui->pbStopConveyor->setVisible(canStopVelocity || velocity || (position && hasModeQuery(profile)));
+    ui->pbStopConveyor->setEnabled(!resetting && (canStopVelocity || (positionActive && hasModeQuery(profile))));
+    ui->pbStopConveyor->setToolTip(positionActive && hasModeQuery(profile)
+        ? tr("Stop this move. Use Reset Position Origin before starting another move.")
+        : tr("Stop the conveyor."));
+    ui->pbResetConveyorOrigin->setVisible(connected && hasModeQuery(profile) && changeMode);
+    ui->pbResetConveyorOrigin->setEnabled(connected && changeMode &&
+        !m_deviceCommandBroker->hasActiveCommand(conveyor) && m_deviceCommandBroker->cellState() == "Ready");
+    ui->pbResetConveyorOrigin->setText(resetting ? tr("Resetting Origin…") : tr("Reset Position Origin"));
+    for (QWidget* w : QList<QWidget*>{ui->leConveyorXPosition, ui->lbUnitOfConveyorMoving, ui->pbMoveConveyorByDistance}) {
+        w->setVisible(position && profile == Desktop);
+        w->setEnabled(available);
     }
-    else
-    {
-        ui->fConveyorCustom->setHidden(false);
+    for (QWidget* w : QList<QWidget*>{ui->leConveyorXAbsolutePosition, ui->lbUnitOfConveyorMoving2, ui->pbMoveConveyorPosition}) {
+        w->setVisible(position && hasModeQuery(profile));
+        w->setEnabled(available && !changeMode);
+        w->setToolTip(changeMode
+            ? tr("Use Reset Position Origin to re-enable position moves.")
+            : tr("Absolute motor position from startup or the last mode change."));
     }
+    ui->fConveyorMotorPins->setVisible(selected == Outputs && hasModeQuery(profile));
+    ui->fConveyorMotorPins->setEnabled(available);
+}
+
+void RobotWindow::updateEncoderChannelControl()
+{
+    const QString type = ui->cbEncoderType->currentText();
+    const bool linked = type == "Sub Encoder" || (type == "X Encoder" && ui->cbLinkToConveyorX->isChecked());
+    ui->sbConveyorEncoderChannel->setVisible(linked &&
+        !ConveyorProtocol::hasModeQuery(conveyorProfile(ui->cbConveyorLinkToEncoder->currentText())));
 }
 
 void RobotWindow::ChangeSelectedConveyor(int id)
 {
     loadConveyorSettings();
+    updateConveyorConnectionButton();
 
     QMetaObject::invokeMethod(DeviceManagerInstance, "SetSelectedDevice",
                               Qt::QueuedConnection,
@@ -8644,10 +9195,10 @@ void RobotWindow::ConnectEncoder()
         }
     }
 
-    const QString comName = promptSerialPortPath(tr("Serial Connection"));
+    const QString device = ui->cbSelectedEncoder->currentText();
+    const QString comName = promptSerialPortPath(tr("Serial Connection"), device);
     if (!comName.isEmpty())
     {
-        const QString device = ui->cbSelectedEncoder->currentText();
         if (const int baudrate = promptSerialBaudrate(device))
             emit ChangeDeviceState(device, true, comName, baudrate);
     }
@@ -8655,16 +9206,8 @@ void RobotWindow::ConnectEncoder()
 
 void RobotWindow::ReadEncoder()
 {
-    if (ui->cbEncoderType->currentText() == "Sub Encoder" ||
-        (ui->cbEncoderType->currentText() == "X Encoder" && ui->cbLinkToConveyorX->isChecked()))
-    {
-        QString cmd = QString("M422 C%1").arg(ui->sbConveyorEncoderChannel->value());
-        emit Send(DeviceManager::ENCODER, cmd);
-    }
-    else if (ui->cbEncoderType->currentText() == "X Encoder")
-    {
-        emit Send(DeviceManager::ENCODER, "M317");
-    }
+    if (ui->cbEncoderType->currentText() != "Virtual Encoder")
+        emit Send(DeviceManager::ENCODER, QStringLiteral("M317"));
     if (ui->cbEncoderType->currentText() == "Virtual Encoder")
     {
         const QString source = ui->cbSelectedEncoder->currentText();
@@ -8679,24 +9222,13 @@ void RobotWindow::ReadEncoder()
 
 void RobotWindow::SetEncoderAutoRead()
 {
-    QString prefix = getSelectedDevicePrefix("Encoder");
-    updateVariableOptimized(prefix + "Interval", ui->leEncoderInterval->text());
-
+    const QString encoder = ui->cbSelectedEncoder->currentText();
     int interval = ui->leEncoderInterval->text().toInt();
-    const int id = getIDfromName(ui->cbSelectedEncoder->currentText());
+    const int id = getIDfromName(encoder);
+    UpdateVariable(ProjectName + "." + encoder + ".Interval", interval);
 
-    if (ui->cbEncoderType->currentText() == "Sub Encoder" ||
-        (ui->cbEncoderType->currentText() == "X Encoder" && ui->cbLinkToConveyorX->isChecked()))
-    {
-        QString cmd = QString("M421 C%1:%2").arg(ui->sbConveyorEncoderChannel->value()).arg(interval);
-        emit Send(DeviceManager::ENCODER, cmd);
-    }
-    else if (ui->cbEncoderType->currentText() == "X Encoder")
-    {
-        if (interval < 0)
-            interval = 0;
-        emit Send(DeviceManager::ENCODER, QString("M317 T%1").arg(interval));
-    }
+    if (ui->cbEncoderType->currentText() != "Virtual Encoder")
+        emit Send(DeviceManager::ENCODER, QStringLiteral("M317 T%1").arg(qBound(0, interval, 65535)));
     if (ui->cbEncoderType->currentText() == "Virtual Encoder")
     {
         if (interval < 100 && interval > 0)
@@ -8731,17 +9263,8 @@ void RobotWindow::ResetEncoderPosition()
             QMetaObject::invokeMethod(tracking, [tracking] { tracking->ResetEncoderReference(); },
                                       Qt::QueuedConnection);
     }
-    if (ui->cbEncoderType->currentText() == "Sub Encoder" ||
-        (ui->cbEncoderType->currentText() == "X Encoder" && ui->cbLinkToConveyorX->isChecked()))
-    {
-        const int channel = ui->sbConveyorEncoderChannel->value();
-        emit Send(DeviceManager::ENCODER, QString("M423 C%1").arg(channel));
-    }
-    else if (ui->cbEncoderType->currentText() == "X Encoder")
-    {
-        emit Send(DeviceManager::ENCODER, "M316 0");
-//        ui->pbSetEncoderInterval->clicked(true);
-    }
+    if (ui->cbEncoderType->currentText() != "Virtual Encoder")
+        emit Send(DeviceManager::ENCODER, QStringLiteral("M317 R"));
     if (ui->cbEncoderType->currentText() == "Virtual Encoder")
     {
         for (auto* tracking : std::as_const(TrackingManagerInstance->Trackings)) {
@@ -9604,48 +10127,99 @@ void RobotWindow::SendImageToExternalScript(cv::Mat input)
 
 void RobotWindow::ConnectConveyor()
 {
-    if (ui->pbConveyorConnect->text() != "Connect")
-    {
-        emit ChangeDeviceState(ui->cbSelectedConveyor->currentText(), false, "");
+    const QString conveyor = ui->cbSelectedConveyor->currentText();
+    if (m_scanningConveyors.contains(conveyor)) {
+        QMetaObject::invokeMethod(DeviceManagerInstance, "CancelConveyorSerialScan",
+                                  Qt::QueuedConnection, Q_ARG(QString, conveyor));
+        return;
+    }
+    if (m_onlineDevices.contains(conveyor)) {
+        emit ChangeDeviceState(conveyor, false, {});
         return;
     }
 
-    // Choose connection type for Conveyor
-    {
-        QStringList connectionItems; connectionItems << "Serial" << "Socket";
-        bool ok=false; QString connectionType = QInputDialog::getItem(nullptr, tr("Connection"), tr("Type:"), connectionItems, 0, false, &ok);
-        if (!ok || connectionType.isEmpty()) return;
-        if (connectionType == "Socket") {
-            bool ok2=false; QString address = QInputDialog::getText(nullptr, tr("Socket Address"), tr("IP:PORT"), QLineEdit::Normal, "127.0.0.1:8856", &ok2);
-            if (ok2 && !address.isEmpty()) {
-                emit ChangeDeviceState(ui->cbSelectedConveyor->currentText(), true, address);
-            }
-            return;
-        }
+    const bool xConveyor = conveyorProfile(conveyor) == ConveyorProtocol::XConveyor;
+    if (xConveyor && ui->cbAutoScanConveyor->isChecked()) {
+        startConveyorSerialScan(conveyor);
+        return;
+    }
+    const QString socket = tr("Socket");
+    bool accepted = false;
+    const QString connectionType = QInputDialog::getItem(this, tr("Connection"), tr("Type"),
+        {tr("Serial"), socket}, 0, false, &accepted);
+    if (!accepted)
+        return;
+    if (connectionType == socket) {
+        const QString saved = VariableManager::instance().getVarScoped(ProjectName, conveyor + ".COM.Name").toString();
+        const QString initial = Device::IsTcpAddress(saved) ? saved :
+            (xConveyor ? QString() : QStringLiteral("127.0.0.1:8856"));
+        const QString address = QInputDialog::getText(this, tr("Socket Address"), tr("Controller IP:port"),
+            QLineEdit::Normal, initial, &accepted).trimmed();
+        if (accepted && !address.isEmpty())
+            emit ChangeDeviceState(conveyor, true, address);
+        return;
     }
 
-    const QString comName = promptSerialPortPath(tr("Serial Connection"));
-    if (!comName.isEmpty())
-    {
-        const QString device = ui->cbSelectedConveyor->currentText();
-        if (const int baudrate = promptSerialBaudrate(device))
-            emit ChangeDeviceState(device, true, comName, baudrate);
+    const QString port = promptSerialPortPath(tr("Serial Connection"), conveyor);
+    if (!port.isEmpty()) {
+        if (const int baudrate = promptSerialBaudrate(conveyor))
+            emit ChangeDeviceState(conveyor, true, port, baudrate);
     }
+}
+
+void RobotWindow::updateConveyorConnectionButton()
+{
+    const QString conveyor = ui->cbSelectedConveyor->currentText();
+    const bool scanning = m_scanningConveyors.contains(conveyor);
+    const bool opening = m_openingInventoryDevices.contains(conveyor);
+    ui->pbConveyorConnect->setText(scanning ? tr("Cancel Scan") :
+        (opening ? tr("Connecting…") : (m_onlineDevices.contains(conveyor) ? tr("Disconnect") : tr("Connect"))));
+    ui->pbConveyorConnect->setEnabled(scanning || !opening);
+    updateConveyorControls();
+}
+
+void RobotWindow::startConveyorSerialScan(const QString& conveyor)
+{
+    if (conveyorProfile(conveyor) != ConveyorProtocol::XConveyor || m_removedSerialDevices.contains(conveyor)) {
+        statusBar()->showMessage(tr("Select X Conveyor to scan by serial."), 5000);
+        return;
+    }
+    if (m_onlineDevices.contains(conveyor) || m_openingInventoryDevices.contains(conveyor))
+        return;
+    if (!m_scanningConveyors.isEmpty()) {
+        statusBar()->showMessage(tr("A conveyor scan is already running."), 5000);
+        return;
+    }
+
+    const auto& variables = VariableManager::instance();
+    const QString saved = variables.getVarScoped(ProjectName, conveyor + ".COM.LastSerialPort",
+        variables.getVarScoped(ProjectName, conveyor + ".COM.Name")).toString();
+    const QString identity = variables.getVarScoped(ProjectName, conveyor + ".COM.SerialIdentity").toString();
+    QStringList portsInUse;
+    for (const auto& device : m_onlineDevices) {
+        const QString port = m_inventoryPorts.value(device);
+        if (!port.isEmpty() && !Device::IsTcpAddress(port))
+            portsInUse.append(port);
+    }
+    m_openingInventoryDevices.insert(conveyor);
+    m_scanningConveyors.insert(conveyor);
+    updateConveyorConnectionButton();
+    statusBar()->showMessage(tr("Scanning for X Conveyor…"), 3000);
+    QMetaObject::invokeMethod(DeviceManagerInstance, "ScanConveyorSerial", Qt::QueuedConnection,
+                              Q_ARG(QString, conveyor), Q_ARG(QString, saved),
+                              Q_ARG(QString, identity), Q_ARG(QStringList, portsInUse));
 }
 
 void RobotWindow::SetConveyorMode(int mode)
 {
-    QString prefix = ProjectName + "." + ui->cbSelectedConveyor->currentText() + ".";
-    UpdateVariable(prefix + "ConveyorMode", mode);
-
-    if (ui->cbConveyorType->currentText().contains("Desktop Conveyor"))
-    {
-        if (mode > 0)
-            mode = 1;
-        emit Send(DeviceManager::CONVEYOR, QString("M310 ") + QString::number(mode));
-    }
-    else
-        emit Send(DeviceManager::CONVEYOR, QString("M310 ") + QString::number(3 - mode));
+    const QString conveyor = ui->cbSelectedConveyor->currentText();
+    if (!m_onlineDevices.contains(conveyor) || mode < 0)
+        return;
+    const QString command = QStringLiteral("M310 %1").arg(
+        ConveyorProtocol::firmwareMode(ui->cbConveyorType->currentIndex(), mode));
+    if (m_deviceCommandBroker->Submit(QStringLiteral("manual/ui"), conveyor, command,
+                                      DeviceCommandBroker::Origin::Manual, true, 5000))
+        UpdateVariable(ProjectName + "." + conveyor + ".ConveyorMode", mode);
 }
 
 void RobotWindow::SetConveyorMovingMode(int mode)
@@ -9683,35 +10257,33 @@ void RobotWindow::SetConveyorMovingMode(int mode)
 
 void RobotWindow::SetConveyorSpeed()
 {
-    QString prefix = ProjectName + "." + ui->cbSelectedConveyor->currentText() + ".";
-    UpdateVariable(prefix + "ConveyorSpeed", ui->leConveyorXSpeed->text());
-
-    if (ui->cbLinkToConveyorX->isChecked() == true && ui->cbEncoderType->currentText() == "Virtual Encoder")
+    using namespace ConveyorProtocol;
+    const int profile = ui->cbConveyorType->currentIndex();
+    if (hasModeQuery(profile) || profile == Desktop)
     {
-        ui->leEncoderVelocity->setText(ui->leConveyorXSpeed->text());
-        ui->pbSetEncoderVelocity->click();
-    }
-
-    if (ui->cbConveyorType->currentText() == "Desktop Conveyor")
-    {
-        if (ui->cbConveyorMode->currentIndex() == 1)
-        {
-            emit Send(DeviceManager::CONVEYOR, QString("M311 ") + ui->leConveyorXSpeed->text());
+        const int mode = ui->cbConveyorMode->currentIndex();
+        if (mode != Velocity && mode != Position)
+            return;
+        bool ok = false;
+        double speed = ui->leConveyorXSpeed->text().toDouble(&ok);
+        if (!ok || !qIsFinite(speed) || (mode == Position && qFuzzyIsNull(speed))) {
+            statusBar()->showMessage(tr("Enter a valid conveyor speed."), 5000);
+            return;
         }
-        else if (ui->cbConveyorMode->currentIndex() == 2)
-        {
-            emit Send(DeviceManager::CONVEYOR, QString("M313 ") + ui->leConveyorXSpeed->text());
-        }
-    }
-    else if (ui->cbConveyorType->currentText() == "X Conveyor")
-    {
-        if (ui->cbConveyorMode->currentIndex() == 1)
-        {
-            emit Send(DeviceManager::CONVEYOR, QString("M311 ") + ui->leConveyorXSpeed->text());
-        }
-        else if (ui->cbConveyorMode->currentIndex() == 2)
-        {
-            emit Send(DeviceManager::CONVEYOR, QString("M313 ") + ui->leConveyorXSpeed->text());
+        if (mode == Position)
+            speed = qAbs(speed);
+        const QString value = QString::number(speed, 'f', 6);
+        const QString conveyor = ui->cbSelectedConveyor->currentText();
+        const QString command = (mode == Velocity ? QStringLiteral("M311 ") : QStringLiteral("M313 ")) + value;
+        if (m_deviceCommandBroker->Submit(QStringLiteral("manual/ui"), conveyor, command,
+                                          DeviceCommandBroker::Origin::Manual, true, 5000)) {
+            UpdateVariable(ProjectName + "." + conveyor + ".ConveyorSpeed", QString::number(speed));
+            if (mode == Velocity && ui->cbLinkToConveyorX->isChecked() &&
+                ui->cbEncoderType->currentText() == "Virtual Encoder" &&
+                ui->cbConveyorLinkToEncoder->currentText() == conveyor) {
+                ui->leEncoderVelocity->setText(QString::number(speed));
+                ui->pbSetEncoderVelocity->click();
+            }
         }
     }
     else if (ui->cbConveyorType->currentText() == "Conveyor Hub X")
@@ -9769,36 +10341,58 @@ void RobotWindow::SetConveyorSpeed()
 
 void RobotWindow::StopConveyor()
 {
-    ui->leConveyorXSpeed->setText("0");
-    SetConveyorSpeed();
+    using namespace ConveyorProtocol;
+    const QString conveyor = ui->cbSelectedConveyor->currentText();
+    const int profile = ui->cbConveyorType->currentIndex();
+    if (m_deviceCommandBroker->conveyorPositionMoveActive(conveyor) && hasModeQuery(profile)) {
+        emit Send(DeviceManager::CONVEYOR, QStringLiteral("M315 P"));
+        return;
+    }
+    if (hasModeQuery(profile)
+        ? m_deviceCommandBroker->conveyorMode(conveyor) != firmwareMode(profile, Velocity)
+        : ui->cbConveyorMode->currentIndex() != Velocity)
+        return;
+    if (m_deviceCommandBroker->Submit(QStringLiteral("manual/ui"), conveyor, QStringLiteral("M311 0"),
+                                      DeviceCommandBroker::Origin::Manual, true, 5000) &&
+        ui->cbLinkToConveyorX->isChecked() && ui->cbEncoderType->currentText() == "Virtual Encoder" &&
+        ui->cbConveyorLinkToEncoder->currentText() == conveyor) {
+        ui->leEncoderVelocity->setText("0");
+        ui->pbSetEncoderVelocity->click();
+    }
 }
 
 void RobotWindow::ForwardConveyor()
 {
-    float speed = ui->leConveyorXSpeed->text().toFloat();
+    bool valid = false;
+    double speed = ui->leConveyorXSpeed->text().toDouble(&valid);
+    if (!valid || !qIsFinite(speed)) {
+        statusBar()->showMessage(tr("Enter a valid conveyor speed."), 5000);
+        return;
+    }
     if (speed == 0)
     {
         speed = 50;
     }
 
-    speed = abs(speed);
-    ui->leConveyorXSpeed->setText(QString::number(speed));
+    ui->leConveyorXSpeed->setText(QString::number(qAbs(speed)));
 
     SetConveyorSpeed();
 }
 
 void RobotWindow::BackwardConveyor()
 {
-    float speed = ui->leConveyorXSpeed->text().toFloat();
+    bool valid = false;
+    double speed = ui->leConveyorXSpeed->text().toDouble(&valid);
+    if (!valid || !qIsFinite(speed)) {
+        statusBar()->showMessage(tr("Enter a valid conveyor speed."), 5000);
+        return;
+    }
     if (speed == 0)
     {
-        ui->leConveyorXSpeed->setText("50");
         speed = 50;
     }
 
-    speed = abs(speed) * -1;
-
-    ui->leConveyorXSpeed->setText(QString::number(speed));
+    ui->leConveyorXSpeed->setText(QString::number(-qAbs(speed)));
     SetConveyorSpeed();
 }
 
@@ -9821,7 +10415,7 @@ void RobotWindow::SetConveyorPosition()
         }
     }
 
-    if (ui->cbConveyorType->currentText() == "Desktop Conveyor")
+    if (ui->cbConveyorType->currentIndex() == ConveyorProtocol::Desktop)
     {
         emit Send(DeviceManager::CONVEYOR, QString("M312 ") + ui->leConveyorXPosition->text());
     }
@@ -9849,13 +10443,15 @@ void RobotWindow::SetConveyorPosition()
 
 void RobotWindow::SetConveyorAbsolutePosition()
 {
-    QString prefix = ProjectName + "." + ui->cbSelectedConveyor->currentText() + ".";
-    UpdateVariable(prefix + "ConveyorAbsolutePosition", ui->leConveyorXAbsolutePosition->text());
-
-    if (ui->cbConveyorType->currentText() == "X Conveyor")
-    {
-        emit Send(DeviceManager::CONVEYOR, QString("M312 ") + ui->leConveyorXAbsolutePosition->text());
+    bool ok = false;
+    const double target = ui->leConveyorXAbsolutePosition->text().toDouble(&ok);
+    if (!ok || !qIsFinite(target)) {
+        statusBar()->showMessage(tr("Enter a valid target position."), 5000);
+        return;
     }
+    UpdateVariable(ProjectName + "." + ui->cbSelectedConveyor->currentText() + ".ConveyorAbsolutePosition",
+                   QString::number(target));
+    emit Send(DeviceManager::CONVEYOR, QStringLiteral("M312 ") + QString::number(target, 'f', 6));
 }
 
 void RobotWindow::TriggedCustomConveyor()
@@ -9914,7 +10510,7 @@ void RobotWindow::ChangeEncoderType(int index)
     ui->pbSetEncoderVelocity->setVisible(virtualEncoder);
     ui->cbLinkToConveyorX->setVisible(standalone || virtualEncoder);
     ui->cbConveyorLinkToEncoder->setVisible(!type.isEmpty());
-    ui->sbConveyorEncoderChannel->setVisible(type == "Sub Encoder" || (standalone && ui->cbLinkToConveyorX->isChecked()));
+    updateEncoderChannelControl();
 
     if (TrackingManagerInstance) {
         for (auto* tracking : TrackingManagerInstance->Trackings) {
@@ -9934,8 +10530,8 @@ void RobotWindow::ChangeConveyorLinkToEncoder(int state)
     applyEncoderRoute(encoder);
     if (ui->cbEncoderType->currentText() == "X Encoder") {
         ui->pbConnectEncoder->setVisible(state != Qt::Checked);
-        ui->sbConveyorEncoderChannel->setVisible(state == Qt::Checked);
     }
+    updateEncoderChannelControl();
 }
 
 /*!
@@ -10055,17 +10651,20 @@ void RobotWindow::SaveTrackingManager()
     const int frameTimeoutMs = ui->sbTrackingFrameTimeout->value();
     const int maxFrames = ui->sbTrackingMaxFrames->value();
     const int maxEncoderReads = ui->sbTrackingMaxEncoderReads->value();
+    const int confirmationFrames = ui->sbTrackingConfirmationFrames->value();
+    const double duplicateRadiusMm = ui->sbTrackingDuplicateRadius->value();
 
     QMetaObject::invokeMethod(tracking,
         [tracking, velocityVector, vectorName, listName,
          publishMs, visionStaleMs, encoderStaleMs, frameTimeoutMs,
-         maxFrames, maxEncoderReads]() {
+         maxFrames, maxEncoderReads, confirmationFrames, duplicateRadiusMm]() {
             tracking->SetLegacyDirection(velocityVector);
             tracking->SetVectorName(vectorName);
             if (!listName.isEmpty())
                 tracking->SetListName(listName);
             tracking->ConfigureRealtime(publishMs, visionStaleMs, encoderStaleMs,
                                         frameTimeoutMs, maxFrames, maxEncoderReads);
+            tracking->ConfigureAdmission(confirmationFrames, duplicateRadiusMm);
         }, Qt::QueuedConnection);
 
     const QString prefix = QString("tracking%1.Realtime.").arg(selectedEncoderID);
@@ -10075,7 +10674,9 @@ void RobotWindow::SaveTrackingManager()
         {prefix + "EncoderStaleMs", encoderStaleMs},
         {prefix + "FrameTimeoutMs", frameTimeoutMs},
         {prefix + "MaxPendingFrames", maxFrames},
-        {prefix + "MaxPendingEncoderReads", maxEncoderReads}
+        {prefix + "MaxPendingEncoderReads", maxEncoderReads},
+        {prefix + "ConfirmationFrames", confirmationFrames},
+        {prefix + "DuplicateRadiusMm", duplicateRadiusMm}
     }, VariableManager::Persistence::Persistent);
     VariableManager::instance().scheduleSave();
 }
@@ -10371,10 +10972,10 @@ void RobotWindow::ConnectSliding()
         }
     }
 
-    const QString comName = promptSerialPortPath(tr("Serial Connection"));
+    const QString device = ui->cbSelectedSlider->currentText();
+    const QString comName = promptSerialPortPath(tr("Serial Connection"), device);
     if (!comName.isEmpty())
     {
-        const QString device = ui->cbSelectedSlider->currentText();
         if (const int baudrate = promptSerialBaudrate(device))
             emit ChangeDeviceState(device, true, comName, baudrate);
     }
@@ -10426,10 +11027,10 @@ void RobotWindow::ConnectExternalMCU()
         return;
     }
 
-    const QString comName = promptSerialPortPath(tr("Serial Connection"));
+    const QString device = ui->cbSelectedDevice->currentText();
+    const QString comName = promptSerialPortPath(tr("Serial Connection"), device);
     if (!comName.isEmpty())
     {
-        const QString device = ui->cbSelectedDevice->currentText();
         if (const int baudrate = promptSerialBaudrate(device))
             emit ChangeDeviceState(device, true, comName, baudrate);
     }

@@ -29,7 +29,7 @@ The camera pipeline must ultimately produce poses in `C`. Each worker maps the c
 
 | Component | Responsibility |
 |---|---|
-| Delta robot | Motion interpolation, end-effector control, and `SYNC` vector execution |
+| Delta robot | Motion interpolation and end-effector control; `SYNC` is a host-side endpoint prediction ([Delta X 2 move timing](delta-x2-motion-timing.md)) |
 | Conveyor | Stable movement through direct G-code or robot output |
 | Encoder | Authoritative belt displacement; computer time is not a substitute |
 | Camera | Upstream image capture with rigid mounting and stable illumination |

@@ -13,6 +13,7 @@ M98 Passert(#Examples.Reply == "Ok", "send response")
 ; sendGcode is a compatibility alias with the same arguments as send.
 M98 PsendGcode(device0, "M42 P1", #Examples.Reply, 1000)
 SYNC robot0 (10, 0, 0)
+M98 PsyncDelay(robot0, 200)
 ; Legacy flags are accepted but do not implement tracking compensation.
 ; Use SYNC and commissioned tracking settings for actual synchronization.
 M98 PsyncConveyor

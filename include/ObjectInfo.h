@@ -19,6 +19,9 @@ public:
     QString externalId;      // Optional detector-side identifier for diagnostics
     bool isPicked;  // Indicates if the object has been picked
     QVector3D offset;
+    QVector3D pickOffset;    // Script correction, separate from the observed pose
+    double pickAngleOffset = 0.0;
+    bool hidden = false;
     QString claimOwner;      // Worker/robot that currently owns this object
     qint64 claimExpiresAtMs; // UTC epoch milliseconds; 0 means not claimed
     qint64 claimExpiresAtMonotonicMs; // Internal monotonic deadline

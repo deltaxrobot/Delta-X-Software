@@ -17,8 +17,10 @@ DeviceManager::~DeviceManager()
     {
         Robot* obj = Robots.at(i);
         QMetaObject::invokeMethod(obj, "Disconnect", Qt::BlockingQueuedConnection);
-        QMetaObject::invokeMethod(obj, "deleteLater", Qt::QueuedConnection);
+        // Read the thread first: once deleteLater is queued, the worker
+        // thread may destroy obj before this thread touches it again.
         QThread* th = obj->thread();
+        QMetaObject::invokeMethod(obj, "deleteLater", Qt::QueuedConnection);
         th->quit();
         th->wait();
         // Thread object was created with parent=this; it will be deleted with DeviceManager
@@ -28,8 +30,10 @@ DeviceManager::~DeviceManager()
     {
         Slider* obj = Sliders.at(i);
         QMetaObject::invokeMethod(obj, "Disconnect", Qt::BlockingQueuedConnection);
-        QMetaObject::invokeMethod(obj, "deleteLater", Qt::QueuedConnection);
+        // Read the thread first: once deleteLater is queued, the worker
+        // thread may destroy obj before this thread touches it again.
         QThread* th = obj->thread();
+        QMetaObject::invokeMethod(obj, "deleteLater", Qt::QueuedConnection);
         th->quit();
         th->wait();
     }
@@ -37,9 +41,14 @@ DeviceManager::~DeviceManager()
     for (int i = 0; i < Conveyors.count(); i++)
     {
         Conveyor* obj = Conveyors.at(i);
-        QMetaObject::invokeMethod(obj, "Disconnect", Qt::BlockingQueuedConnection);
-        QMetaObject::invokeMethod(obj, "deleteLater", Qt::QueuedConnection);
+        QMetaObject::invokeMethod(obj, [obj] {
+            obj->CancelSerialScan();
+            obj->Disconnect();
+        }, Qt::BlockingQueuedConnection);
+        // Read the thread first: once deleteLater is queued, the worker
+        // thread may destroy obj before this thread touches it again.
         QThread* th = obj->thread();
+        QMetaObject::invokeMethod(obj, "deleteLater", Qt::QueuedConnection);
         th->quit();
         th->wait();
     }
@@ -48,8 +57,10 @@ DeviceManager::~DeviceManager()
     {
         Encoder* obj = Encoders.at(i);
         QMetaObject::invokeMethod(obj, "Disconnect", Qt::BlockingQueuedConnection);
-        QMetaObject::invokeMethod(obj, "deleteLater", Qt::QueuedConnection);
+        // Read the thread first: once deleteLater is queued, the worker
+        // thread may destroy obj before this thread touches it again.
         QThread* th = obj->thread();
+        QMetaObject::invokeMethod(obj, "deleteLater", Qt::QueuedConnection);
         th->quit();
         th->wait();
     }
@@ -57,8 +68,10 @@ DeviceManager::~DeviceManager()
     {
         Device* obj = Devices.at(i);
         QMetaObject::invokeMethod(obj, "Disconnect", Qt::BlockingQueuedConnection);
-        QMetaObject::invokeMethod(obj, "deleteLater", Qt::QueuedConnection);
+        // Read the thread first: once deleteLater is queued, the worker
+        // thread may destroy obj before this thread touches it again.
         QThread* th = obj->thread();
+        QMetaObject::invokeMethod(obj, "deleteLater", Qt::QueuedConnection);
         th->quit();
         th->wait();
     }
@@ -116,7 +129,7 @@ void DeviceManager::SetEncoderLinkedConveyor(int encoderId, int conveyorId, int 
     if (encoderId < 0 || encoderId >= Encoders.size())
         return;
     auto* encoder = Encoders.at(encoderId);
-    const int channelIndex = channel > 0 ? channel - 1 : encoderId;
+    const int channelIndex = channel >= 0 ? channel - 1 : encoderId;
     if (encoder->LinkedConveyorId() != conveyorId ||
         (conveyorId >= 0 && m_encoderChannels.value(encoderId, encoderId) != channelIndex)) {
         encoder->SetLinkedConveyor(conveyorId);
@@ -177,6 +190,7 @@ void DeviceManager::AddConveyor(QString address="auto")
 
     connect(conveyorThread, SIGNAL(started()), conveyor, SLOT(Run()));
     wireTransport(conveyor);
+    connect(conveyor, &Conveyor::SerialScanFinished, this, &DeviceManager::ConveyorScanFinished);
     connect(conveyor, &Conveyor::GotEncoderPosition, this,
             [this](int conveyorId, int channel, float value) {
         if (m_excludedDevices.contains(QStringLiteral("conveyor%1").arg(conveyorId)))
@@ -261,6 +275,13 @@ void DeviceManager::SetDeviceState(QString deviceName, bool isOpen, QString addr
         reportUnavailable(canonical, tr("Device was removed from the project"));
         return;
     }
+    if (type == "conveyor") {
+        if (isOpen && address.trimmed().compare("auto", Qt::CaseInsensitive) == 0) {
+            ScanConveyorSerial(canonical, {}, {}, {});
+            return;
+        }
+        CancelConveyorSerialScan(canonical);
+    }
     const auto change = [&](auto& devices, auto add) {
         if (isOpen && id == devices.size())
             (this->*add)(address);
@@ -287,6 +308,33 @@ void DeviceManager::SetDeviceState(QString deviceName, bool isOpen, QString addr
         change(Devices, &DeviceManager::AddDevice);
     else if (type == "encoder")
         change(Encoders, &DeviceManager::AddEncoder);
+}
+
+void DeviceManager::ScanConveyorSerial(const QString& device, const QString& preferredPath,
+                                       const QString& preferredIdentity, const QStringList& portsInUse)
+{
+    bool valid = false;
+    const int id = device.mid(8).toInt(&valid);
+    if (!device.startsWith("conveyor") || !valid || id < 0 || id >= 20 ||
+        m_excludedDevices.contains(device)) {
+        emit ConveyorScanFinished(device, tr("Conveyor is not available in this project."));
+        return;
+    }
+    EnsureRegistered(CONVEYOR, id);
+    auto* conveyor = Conveyors.at(id);
+    QMetaObject::invokeMethod(conveyor, [conveyor, preferredPath, preferredIdentity, portsInUse] {
+        conveyor->ScanSerial(preferredPath, preferredIdentity, portsInUse);
+    }, Qt::QueuedConnection);
+}
+
+void DeviceManager::CancelConveyorSerialScan(const QString& device)
+{
+    bool valid = false;
+    const int id = device.mid(8).toInt(&valid);
+    if (device.startsWith("conveyor") && valid && id >= 0 && id < Conveyors.size()) {
+        auto* conveyor = Conveyors.at(id);
+        QMetaObject::invokeMethod(conveyor, &Conveyor::CancelSerialScan, Qt::QueuedConnection);
+    }
 }
 
 void DeviceManager::RequestDeviceInfo(int deviceType)

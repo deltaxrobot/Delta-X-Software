@@ -78,6 +78,8 @@ protected:
     QTcpSocket* tcpSocket = nullptr;
     QJsonObject jsonObject;
     QString idName;
+    void adoptSerialPort(QSerialPort* verifiedPort);
+    virtual void deliverLine(const QString& line);
 
 private:
     QString serialPortName;
@@ -94,6 +96,7 @@ private:
     mutable QReadWriteLock stateLock;
 
     QIODevice* activeIODevice() const;
+    void watchSerialErrors();
     void closeTransport(const QString& reason, bool publishIfClosed = false);
     void publishConnection(const QString& operation, const QString& error = {});
 };

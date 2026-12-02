@@ -4,8 +4,11 @@
 #include <QUuid>
 #include <QScopeGuard>
 #include <QProcess>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <memory>
 #include <QDialogButtonBox>
+#include <QMessageBox>
 #include <QTabBar>
 #include <stdexcept>
 #include "RobotWindow.h"
@@ -18,7 +21,9 @@
 #include "DeltaXGScriptProvider.h"
 #include "VariableManager.h"
 #include "DeviceCommandBroker.h"
+#include "CellSupervisor.h"
 #include "CellScene.h"
+#include "SerialPortIdentity.h"
 
 class FailingCliPrimitive final : public QObject, public DeltaXGScriptProvider
 {
@@ -54,6 +59,317 @@ class CliIntegrationTest : public QObject
 {
     Q_OBJECT
 private slots:
+    void robotRecoveryReopensTransportAndVerifiesPosition()
+    {
+        QTemporaryDir settings;
+        QVERIFY(settings.isValid());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        const auto originalDirectory = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(settings.path()));
+        QTextEdit log;
+        teSoftwareLog = &log;
+        const auto restore = qScopeGuard([&] {
+            teSoftwareLog = nullptr;
+            QDir::setCurrent(originalDirectory);
+        });
+        RobotWindow window(nullptr, "robot_recovery_test");
+        closeTestNetworkListeners(window);
+        QTcpServer simulator;
+        QVERIFY(simulator.listen(QHostAddress::LocalHost));
+        auto* broker = window.findChild<DeviceCommandBroker*>();
+        auto* supervisor = window.findChild<CellSupervisor*>();
+        auto* deviceRecover = window.findChild<QPushButton*>("deviceRobotRecovery");
+        auto* programRecover = window.findChild<QPushButton*>("cellResetButton");
+        QVERIFY(broker && supervisor && deviceRecover && programRecover);
+        QSignalSpy dispatched(broker, &DeviceCommandBroker::CommandDispatched);
+
+        emit window.ChangeDeviceState("robot0", true, QString("127.0.0.1:%1").arg(simulator.serverPort()), 115200);
+        QTRY_VERIFY(simulator.hasPendingConnections());
+        auto* first = simulator.nextPendingConnection();
+        QTRY_VERIFY(first->canReadLine());
+        QCOMPARE(first->readLine().trimmed(), QByteArray("Position"));
+        first->write("0,0,-300\n");
+        QTRY_VERIFY(!broker->hasActiveCommand("robot0"));
+
+        first->write("Delta:Stop\n");
+        QTRY_COMPARE(window.cellStateName(), QString("Faulted"));
+        QVERIFY(broker->needsReconnect("robot0"));
+        QVERIFY(!deviceRecover->isHidden());
+        QCOMPARE(programRecover->text(), QString("Recover robot"));
+        QVERIFY(!window.ui->pbHome->isEnabled());
+
+        const auto confirm = [&](QPushButton* button) {
+            QTimer::singleShot(0, &window, [] {
+                if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+                    dialog->button(QMessageBox::Ok)->click();
+            });
+            button->click();
+        };
+
+        dispatched.clear();
+        confirm(deviceRecover);
+        QTRY_VERIFY(simulator.hasPendingConnections());
+        auto* failed = simulator.nextPendingConnection();
+        QTRY_VERIFY(failed->canReadLine());
+        QCOMPARE(failed->readLine().trimmed(), QByteArray("Position"));
+        failed->write("error: simulated controller fault\n");
+        QTRY_VERIFY(deviceRecover->isEnabled());
+        QCOMPARE(window.cellStateName(), QString("Faulted"));
+        QVERIFY(broker->needsReconnect("robot0"));
+
+        confirm(programRecover);
+        QTRY_VERIFY(simulator.hasPendingConnections());
+        auto* recovered = simulator.nextPendingConnection();
+        QTRY_VERIFY(recovered->canReadLine());
+        QCOMPARE(recovered->readLine().trimmed(), QByteArray("Position"));
+        recovered->write("Ok\n");
+        QTest::qWait(50);
+        QVERIFY(!window.ui->pbHome->isEnabled());
+        QCOMPARE(window.cellStateName(), QString("Faulted"));
+        recovered->write("10,20,-300\n");
+        QTRY_COMPARE(window.cellStateName(), QString("Ready"));
+        QTRY_VERIFY(window.ui->pbHome->isEnabled());
+        QVERIFY(!broker->needsReconnect("robot0"));
+        QVERIFY(deviceRecover->isHidden());
+        QCOMPARE(dispatched.size(), 2);
+        for (const auto& event : dispatched)
+            QCOMPARE(event[3].toString(), QString("Position"));
+    }
+
+    void gscriptZoomSetsTheEditorFontAndPreservesSource()
+    {
+        QTemporaryDir settings;
+        QVERIFY(settings.isValid());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        const auto originalDirectory = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(settings.path()));
+        QTextEdit log;
+        teSoftwareLog = &log;
+        const auto restore = qScopeGuard([&] {
+            teSoftwareLog = nullptr;
+            QDir::setCurrent(originalDirectory);
+        });
+        RobotWindow window(nullptr, "editor_zoom_test");
+        closeTestNetworkListeners(window);
+        auto* editor = window.ui->pteGcodeArea;
+        auto* zoom = window.ui->cbGScriptEditorZoom;
+        auto* workspace = window.findChild<QWidget*>("programEditorWorkspace");
+        QVERIFY(workspace);
+        auto* pages = qobject_cast<QStackedWidget*>(workspace->parentWidget());
+        QVERIFY(pages);
+        pages->setCurrentWidget(workspace);
+        for (int index = 0; index < window.ui->twModule->count(); ++index)
+            if (window.ui->twModule->tabText(index) == "Program")
+                window.ui->twModule->setCurrentIndex(index);
+        window.resize(1400, 780);
+        window.show();
+        QTRY_VERIFY(editor->isVisible());
+        QCOMPARE(zoom->currentText(), QString("100%"));
+#ifdef Q_OS_MACOS
+        QCOMPARE(editor->document()->defaultFont().pointSizeF(), qreal(14));
+#else
+        QCOMPARE(editor->document()->defaultFont().pointSizeF(), qreal(12));
+#endif
+        const qreal base = editor->font().pointSizeF();
+        const QString source = "G01 X10 F40";
+        const auto checkRenderedFont = [editor] {
+            QApplication::processEvents();
+            const auto block = editor->document()->firstBlock();
+            const auto ranges = block.layout()->formats();
+            QVERIFY(!ranges.isEmpty());
+            const qreal expected = editor->font().pointSizeF();
+            int covered = 0;
+            for (const auto& range : ranges) {
+                QCOMPARE(range.start, covered);
+                QCOMPARE(range.format.fontPointSize(), expected);
+                covered += range.length;
+            }
+            QCOMPARE(covered, block.text().size());
+        };
+        editor->setPlainText(source);
+        checkRenderedFont();
+        editor->setHtml("<span style='font-size:8pt'>G01 X10 F40</span>");
+        checkRenderedFont();
+        zoom->setCurrentIndex(zoom->findText("125%"));
+        QCOMPARE(editor->font().pointSizeF(), base * 1.25);
+        QCOMPARE(editor->document()->defaultFont().pointSizeF(), base * 1.25);
+        QCOMPARE(editor->toPlainText(), source);
+        checkRenderedFont();
+        QVERIFY(!editor->document()->isUndoAvailable());
+    }
+
+    void manualSerialPickerShowsTheLastSuccessfulDevice()
+    {
+        const auto ports = SerialPorts::available();
+        if (ports.isEmpty())
+            QSKIP("No enumerated serial ports are available.");
+        const auto port = ports.first();
+        QTemporaryDir settings;
+        QVERIFY(settings.isValid());
+        QCoreApplication::setOrganizationName("DeltaXSerialTest");
+        QCoreApplication::setApplicationName("SerialHistory");
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        const auto originalDirectory = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(settings.path()));
+        QTextEdit log;
+        teSoftwareLog = &log;
+        const auto restoreGlobals = qScopeGuard([&] {
+            teSoftwareLog = nullptr;
+            QDir::setCurrent(originalDirectory);
+        });
+        RobotWindow window(nullptr, "serial_history_test");
+        closeTestNetworkListeners(window);
+        const auto report = [&window, &port](int id, const QString& state) {
+            const QJsonObject info{{"id", id}, {"device", "device"}, {"state", state},
+                {"com_name", port.portName()}, {"baudrate", 115200}, {"gcode", "connect"},
+                {"serial_identity", SerialPorts::identity(port)}};
+            window.GetDeviceInfo(QString::fromUtf8(QJsonDocument(info).toJson(QJsonDocument::Compact)));
+        };
+        report(0, "open");
+        report(1, "close");
+        const auto history = QSettings().value("Devices/SerialPortHistory").toMap();
+        QCOMPARE(history.value(SerialPorts::pathKey(port.portName())).toMap().value("device").toString(),
+                 QString("device0"));
+
+        window.ui->cbConveyorType->setCurrentIndex(window.ui->cbConveyorType->findText("X Conveyor"));
+        QVERIFY(!window.ui->cbAutoScanConveyor->isHidden());
+        QVERIFY(!window.ui->cbAutoScanConveyor->isChecked());
+        QStringList choices;
+        QStringList serialPorts;
+        QTimer::singleShot(0, &window, [&] {
+            if (auto* choice = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+                choices = choice->comboBoxItems();
+                choice->setTextValue("Serial");
+                choice->accept();
+                QTimer::singleShot(0, &window, [&] {
+                    if (auto* picker = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+                        serialPorts = picker->comboBoxItems();
+                        picker->reject();
+                    }
+                });
+            }
+        });
+        window.ui->pbConveyorConnect->click();
+        QCOMPARE(choices, (QStringList{"Serial", "Socket"}));
+        QVERIFY(serialPorts.contains(port.portName() + QStringLiteral("  —  Last used: External device 1")));
+
+        // Deliberately use a missing USB identity so this never probes a real port.
+        VariableManager::instance().updateVarScoped("serial_history_test", "conveyor0.COM.SerialIdentity",
+            QStringLiteral("test-absent-") + QUuid::createUuid().toString());
+        window.ui->cbAutoScanConveyor->setChecked(true);
+        QTimer::singleShot(0, &window, [] {
+            if (auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget()))
+                dialog->reject();
+        });
+        window.ui->pbConveyorConnect->click();
+        QCOMPARE(window.ui->pbConveyorConnect->text(), QString("Cancel Scan"));
+        QTRY_COMPARE(window.ui->pbConveyorConnect->text(), QString("Connect"));
+    }
+
+    void xConveyorPanelUsesConfirmedControllerMode()
+    {
+        QTemporaryDir settings;
+        QVERIFY(settings.isValid());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        const auto originalDirectory = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(settings.path()));
+        QTextEdit log;
+        teSoftwareLog = &log;
+        const auto restoreGlobals = qScopeGuard([&] {
+            teSoftwareLog = nullptr;
+            QDir::setCurrent(originalDirectory);
+        });
+
+        QTcpServer controller;
+        QVERIFY(controller.listen(QHostAddress::LocalHost));
+        RobotWindow window(nullptr, "x_conveyor_test");
+        closeTestNetworkListeners(window);
+        auto* ui = window.ui;
+        ui->cbConveyorType->setCurrentIndex(ui->cbConveyorType->findText("X Conveyor"));
+        emit window.ChangeDeviceState("conveyor0", true,
+                                      QStringLiteral("127.0.0.1:%1").arg(controller.serverPort()));
+        QTRY_VERIFY(controller.hasPendingConnections());
+        auto* peer = controller.nextPendingConnection();
+        QTRY_VERIFY(peer->canReadLine());
+        QCOMPARE(peer->readLine().trimmed(), QByteArray("M315"));
+        peer->write("M:3 S:31.83 R:0\n");
+        QTRY_COMPARE(ui->cbConveyorMode->currentText(), QString("Potentiometer"));
+        QTRY_VERIFY(ui->pbSetConveyorMode->isEnabled());
+        QVERIFY(ui->pbForwardConveyor->isHidden());
+
+        ui->cbConveyorMode->setCurrentIndex(ui->cbConveyorMode->findText("Velocity Control"));
+        QVERIFY(!ui->pbSetConveyorSpeed->isEnabled());
+        QTest::qWait(30);
+        QVERIFY(!peer->canReadLine());
+        ui->pbSetConveyorMode->click();
+        QTRY_VERIFY(peer->canReadLine());
+        QCOMPARE(peer->readLine().trimmed(), QByteArray("M310 2"));
+        peer->write("Ok\n");
+        QTRY_VERIFY(ui->pbSetConveyorSpeed->isEnabled());
+        ui->leConveyorXSpeed->setText("60");
+        ui->pbSetConveyorSpeed->click();
+        QTRY_VERIFY(peer->canReadLine());
+        QCOMPARE(peer->readLine().trimmed().simplified(), QByteArray("M311 60.000000"));
+        ui->pbStopConveyor->click();
+        peer->write("P0:10.00\nOk\n");
+        QTRY_VERIFY(peer->canReadLine());
+        QCOMPARE(peer->readLine().trimmed(), QByteArray("M311 0"));
+        peer->write("Ok\n");
+        QTRY_VERIFY(ui->pbSetConveyorSpeed->isEnabled());
+        QCOMPARE(ui->leConveyorXSpeed->text(), QString("60"));
+
+        ui->cbConveyorMode->setCurrentIndex(ui->cbConveyorMode->findText("Position Control"));
+        ui->pbSetConveyorMode->click();
+        QTRY_VERIFY(peer->canReadLine());
+        QCOMPARE(peer->readLine().trimmed(), QByteArray("M310 1"));
+        peer->write("Ok\n");
+        QTRY_VERIFY(ui->pbMoveConveyorPosition->isEnabled());
+        QVERIFY(ui->pbMoveConveyorByDistance->isHidden());
+        ui->leConveyorXAbsolutePosition->setText("45");
+        ui->pbMoveConveyorPosition->click();
+        QTRY_VERIFY(peer->canReadLine());
+        QCOMPARE(peer->readLine().trimmed(), QByteArray("M312 45.000000"));
+        QVERIFY(ui->pbStopConveyor->isEnabled());
+        ui->pbStopConveyor->click();
+        QTRY_VERIFY(peer->canReadLine());
+        QCOMPARE(peer->readLine().trimmed(), QByteArray("M315 P"));
+        peer->write("Ok\n");
+        QTRY_VERIFY(peer->canReadLine());
+        QCOMPARE(peer->readLine().trimmed(), QByteArray("M315"));
+        QVERIFY(!ui->pbResetConveyorOrigin->isEnabled());
+        peer->write("M:1 S:31.83 R:0\n");
+        QTRY_VERIFY(ui->pbResetConveyorOrigin->isEnabled());
+        QVERIFY(!ui->pbMoveConveyorPosition->isEnabled());
+        QVERIFY(!ui->pbResetConveyorOrigin->isHidden());
+        ui->pbResetConveyorOrigin->click();
+        QTRY_VERIFY(peer->canReadLine());
+        QCOMPARE(peer->readLine().trimmed(), QByteArray("M310 2"));
+        QVERIFY(!ui->pbResetConveyorOrigin->isEnabled());
+        QVERIFY(!ui->pbMoveConveyorPosition->isEnabled());
+        QTest::qWait(30);
+        QVERIFY(!peer->canReadLine());
+        peer->write("Ok\n");
+        QTRY_VERIFY(peer->canReadLine());
+        QCOMPARE(peer->readLine().trimmed(), QByteArray("M310 1"));
+        QVERIFY(!ui->pbMoveConveyorPosition->isEnabled());
+        peer->write("Ok\n");
+        QTRY_VERIFY(ui->pbMoveConveyorPosition->isEnabled());
+        QVERIFY(ui->pbResetConveyorOrigin->isHidden());
+        QVERIFY(ui->leConveyorXAbsolutePosition->text().isEmpty());
+        QCOMPARE(ui->leConveyorXSpeed->text(), QString("60"));
+        QVERIFY(!peer->canReadLine());
+        ui->leConveyorXAbsolutePosition->setText("20");
+        ui->pbMoveConveyorPosition->click();
+        QTRY_VERIFY(peer->canReadLine());
+        QCOMPARE(peer->readLine().trimmed(), QByteArray("M312 20.000000"));
+        peer->write("Ok\n");
+        QTRY_VERIFY(ui->pbMoveConveyorPosition->isEnabled());
+    }
+
     void mcpDiscoversAndExecutesTools()
     {
         QTemporaryDir settings;
@@ -634,6 +950,25 @@ private slots:
         QMetaObject::invokeMethod(manager, "SetEncoderPosition", Qt::QueuedConnection, Q_ARG(int, 0), Q_ARG(float, 1000));
         QTRY_COMPARE(variables.getVarScoped("cli_test", "#Objects.0.Y").toFloat(), 110.f);
         QCOMPARE(target->getTrackedObjectsCopy().first().center, QVector3D(80, 110, 0));
+        QLocalSocket processPart;
+        request(processPart, runRequest(
+            "objectsInArea(0, #Zone, 75, 90, 100, 120, 9)\n"
+            "assert(#Zone.Status == \"READY\")\n"
+            "assert(#Zone.Count == 1)\n"
+            "claimObject(0, #Target, \"test-owner\", 75, 90, 100, 120, 9)\n"
+            "assert(#Target.Found)\n"
+            "assert(#Target.Found == 1 AND #Target.Found == \"true\")\n"
+            "setObjectOffset(0, #Target.UID, \"test-owner\", 3, 0, -2, 5)\n"
+            "claimObject(0, #Target, \"test-owner\", 75, 90, 100, 120, 9)\n"
+            "assert(#Target.X == 83)\n"
+            "assert(#Target.Z == -2)\n"
+            "removeObject(0, #Target.UID, \"test-owner\")\n"
+            "objectsInArea(0, #Zone, 75, 90, 100, 120, 9)\n"
+            "assert(#Zone.Count == 0)\n"));
+        QCOMPARE(readEvent(processPart).value("event").toString(), "accepted");
+        do { result = readEvent(processPart); } while (!result.isEmpty() && result.value("event") != "finished");
+        QVERIFY2(result.value("success").toBool(), qPrintable(QString::fromUtf8(QJsonDocument(result).toJson())));
+        QTRY_COMPARE(window.ui->tvObjectTable->model()->rowCount(), 0);
         QVERIFY(QMetaObject::invokeMethod(target, &Tracking::ClearTrackedObjects, Qt::QueuedConnection));
         QTRY_COMPARE(window.ui->tvObjectTable->model()->rowCount(), 0);
         // Restore the legacy direction and encoder scale for the existing CLI fixtures below.

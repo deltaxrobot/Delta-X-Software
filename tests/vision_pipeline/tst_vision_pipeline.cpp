@@ -230,16 +230,33 @@ void VisionPipelineTest::cameraPreviewAndTrackingUseSeparateRoutes()
     QCOMPARE(trackedView.detections.coordinateSpace, QStringLiteral("image"));
     QVERIFY(qAbs(trackedView.detections.objects.first().center.x() - 70) < 0.01);
 
+    const double x = expected.x() + 8.0;
+    const double y = expected.y();
+    QCOMPARE(selected.ObjectsInRectangleSnapshot(x - 5, x + 5, y - 5, y + 5, 7)
+                 .value("Count").toInt(), 0); // One frame is still tentative.
+    selected.SetVirtualEncoderPosition(20);
+    camera.queuePeriodicCapture(1, 9);
+    QTRY_COMPARE(commit.size(), 2);
+    QCOMPARE(selected.ObjectsInRectangleSnapshot(x - 5, x + 5, y - 5, y + 5, 7)
+                 .value("Count").toInt(), 1);
+    const auto claim = selected.ClaimObject("vision-test", x - 5, x + 5, y - 5, y + 5, 7);
+    QVERIFY(claim.value("Found").toBool());
+    QVERIFY(selected.RemoveObject(claim.value("UID").toInt(), "vision-test"));
+    selected.SetVirtualEncoderPosition(20);
+    camera.queuePeriodicCapture(1, 9);
+    QTRY_COMPARE(commit.size(), 3);
+    QVERIFY(selected.getTrackedObjectsCopy().isEmpty());
+
     camera.SetImages({imageWithObject(40)});
     camera.SetDetectorInput("Images", 10);
     pipeline.setInputEpoch(10);
     camera.CaptureAndDetect(21, 1);
     QCOMPARE(failure.size(), 1);
-    QCOMPARE(encoderRequest.size(), 1);
+    QCOMPARE(encoderRequest.size(), 3);
     camera.GeneralCapture();
-    QTRY_COMPARE(frames.size(), 3);
-    QCOMPARE(encoderRequest.size(), 1);
-    QCOMPARE(commit.size(), 1);
+    QTRY_COMPARE(frames.size(), 5);
+    QCOMPARE(encoderRequest.size(), 3);
+    QCOMPARE(commit.size(), 3);
 }
 
 void VisionPipelineTest::cameraMotionUsesCalibratedDisplacementAndCaptureTime()

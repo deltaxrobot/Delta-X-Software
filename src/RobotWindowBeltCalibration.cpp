@@ -1,4 +1,5 @@
 #include "RobotWindow.h"
+#include "ConveyorProtocol.h"
 
 #include "CellCalibration.h"
 #include "DeviceReplies.h"
@@ -56,8 +57,9 @@ QString RobotWindow::beltEncoderRoute(const QString& encoder) const
     if (!linked)
         return encoder + '/' + type;
     const QString conveyor = variables.getVarScoped(ProjectName, encoder + ".ConveyorSource", "conveyor0").toString();
-    const int channel = variables.getVarScoped(ProjectName, encoder + ".ConveyorChannel",
-                                               encoder.mid(7).toInt() + 1).toInt();
+    const int channel = conveyorProfile(conveyor) == ConveyorProtocol::XConveyor ? 0 :
+        variables.getVarScoped(ProjectName, encoder + ".ConveyorChannel",
+                               encoder.mid(7).toInt() + 1).toInt();
     return QStringLiteral("%1/%2/%3/%4").arg(encoder, type, conveyor).arg(channel);
 }
 

@@ -6,6 +6,7 @@
 
 #include "GScriptAnalyzer.h"
 #include "GScriptEditorSupport.h"
+#include "GScriptCompletionGuides.h"
 #include "GScriptSyntax.h"
 #include "PluginExtensionRegistry.h"
 #include "DeltaXGScriptProvider.h"
@@ -277,6 +278,13 @@ void GScriptAnalyzerTest::editorSupportProvidesCompletionAndSignatureHelp()
     QVERIFY(help.contains(QStringLiteral("PwaitUntil")));
     QVERIFY(help.contains(QStringLiteral("parameter 3")));
     QVERIFY(GScriptEditorSupport::signatureHelp(line, line.size()).isEmpty());
+    QVERIFY(GScriptEditorSupport::signatureHelp("WHILE ", 6).startsWith("Enter a condition"));
+    QVERIFY(GScriptEditorSupport::signatureHelp("IF ", 3).startsWith("Enter a condition"));
+    QVERIFY(GScriptEditorSupport::signatureHelp("FOR ", 4).startsWith("Enter a range"));
+    for (const auto& guide : GScriptCompletionGuides::guides) {
+        const auto example = GScriptAnalyzer::analyze(guide.example);
+        QVERIFY2(!example.hasErrors(), qPrintable(guide.example));
+    }
 }
 
 void GScriptAnalyzerTest::editorSupportExtractsOnlyCodeVariables()

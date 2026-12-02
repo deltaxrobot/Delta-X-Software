@@ -3,6 +3,29 @@
 #include <limits>
 #include <cmath>
 
+namespace {
+template <typename Operation>
+auto onTrackingThread(Tracking* tracking, Operation operation)
+{
+    if (tracking->thread() == QThread::currentThread())
+        return operation();
+    decltype(operation()) result{};
+    QMetaObject::invokeMethod(tracking, [&] { result = operation(); }, Qt::BlockingQueuedConnection);
+    return result;
+}
+
+ObjectInfo withPickOffset(ObjectInfo object)
+{
+    object.center += object.pickOffset;
+    if (object.pickAngleOffset != 0.0) {
+        object.angle = std::fmod(object.angle + object.pickAngleOffset, 180.0);
+        if (object.angle < 0)
+            object.angle += 180.0;
+    }
+    return object;
+}
+}
+
 Tracking::Tracking(QObject *parent)
     : QObject{parent}
 {
@@ -217,7 +240,7 @@ void Tracking::ChangeObjectInfo(QString cmd)
                 QString val = paras1.at(1).trimmed().toLower();
                 bool picked = (val == "true" || val == "1");
                 for (auto &obj : TrackedObjects) {
-                    if (obj.uid == uidValue) {
+                    if (obj.uid == uidValue && obj.claimOwner.isEmpty() && !obj.hidden) {
                         obj.isPicked = picked;
                         break;
                     }
@@ -798,7 +821,7 @@ void Tracking::publishTrackedObjectsSnapshot(bool force)
     QVariantMap realtime;
     {
         QMutexLocker locker(&dataMutex);
-        objects = TrackedObjects;
+        objects = visibleObjectsLocked();
         publicationCount++;
         realtime = realtimeSnapshotLocked(monotonicClock.elapsed());
     }
@@ -860,7 +883,8 @@ QVariantMap Tracking::realtimeSnapshotLocked(qint64 nowMonotonicMs) const
     const QString state = healthStatusLocked(nowMonotonicMs);
     result.insert(QStringLiteral("State"), state);
     result.insert(QStringLiteral("LastFault"), lastRealtimeFault);
-    result.insert(QStringLiteral("ObjectCount"), TrackedObjects.size());
+    result.insert(QStringLiteral("ObjectCount"), std::count_if(TrackedObjects.cbegin(),
+        TrackedObjects.cend(), [](const ObjectInfo& object) { return !object.hidden; }));
     const auto direction = directionLocked();
     result.insert(QStringLiteral("Belt.DirectionX"), direction.x());
     result.insert(QStringLiteral("Belt.DirectionY"), direction.y());
@@ -1207,8 +1231,12 @@ void Tracking::associateDetectionsLocked(QVector<ObjectInfo> detectedObjects,
     }
 
     for (int trackIndex = 0; trackIndex < TrackedObjects.size(); ++trackIndex) {
-        if (!matchedTrackIndices.contains(trackIndex) && !TrackedObjects[trackIndex].isPicked)
-            TrackedObjects[trackIndex].missedFrames++;
+        ObjectInfo& track = TrackedObjects[trackIndex];
+        if (!matchedTrackIndices.contains(trackIndex) && !track.isPicked) {
+            track.missedFrames++;
+            if (!track.confirmed)
+                track.hitCount = 0;
+        }
     }
 
     for (int detectionIndex = 0; detectionIndex < detectedObjects.size(); ++detectionIndex) {
@@ -1216,6 +1244,12 @@ void Tracking::associateDetectionsLocked(QVector<ObjectInfo> detectedObjects,
             continue;
 
         ObjectInfo newTrack = detectedObjects.at(detectionIndex);
+        if (admissionRadiusMm > 0.0 && std::any_of(TrackedObjects.cbegin(), TrackedObjects.cend(),
+            [&](const ObjectInfo& track) {
+                return track.isPicked &&
+                    QLineF(track.center.toPointF(), newTrack.center.toPointF()).length() <= admissionRadiusMm;
+            }))
+            continue;
         newTrack.uid = nextID++;
         newTrack.claimOwner.clear();
         newTrack.claimExpiresAtMs = 0;
@@ -1291,58 +1325,45 @@ void Tracking::GetObjectsInArea(QString inAreaListName, float min, float max, bo
     variables.updateBatchScoped(ProjectName, values, VariableManager::Persistence::Runtime);
 }
 
-QVariantMap Tracking::ObjectsInAreaSnapshot(float min, float max, bool isXdirection)
+QVariantMap Tracking::ObjectsInAreaSnapshot(float min, float max, bool isXDirection)
 {
-    // Create working copy to avoid race conditions
-    QVector<ObjectInfo> workingTrackedObjects;
-    
-    {
-        QMutexLocker locker(&dataMutex);
-        const auto now = monotonicClock.elapsed();
-        expireClaimsLocked(QDateTime::currentMSecsSinceEpoch(), now);
-        if (EncoderType != cameraMotionSource() || healthStatusLocked(now) == "READY")
-            workingTrackedObjects = TrackedObjects;
-    }
-    publishTrackedObjectsSnapshot(true);
+    const double extent = std::numeric_limits<double>::infinity();
+    return isXDirection ? ObjectsInRectangleSnapshot(min, max, -extent, extent, -1, false)
+                        : ObjectsInRectangleSnapshot(-extent, extent, min, max, -1, false);
+}
 
+QVariantMap Tracking::ObjectsInRectangleSnapshot(double minX, double maxX, double minY, double maxY,
+                                                  int typeFilter, bool requireReady)
+{
     QVector<ObjectInfo> selectedObjects;
     QVariantMap values;
-    int index = 0;
-    for (auto& tracked : workingTrackedObjects)
-    {
-        if (isXdirection == true)
-        {
-            if (tracked.center.x() < min || tracked.center.x() > max)
+    QMutexLocker locker(&dataMutex);
+    const auto now = monotonicClock.elapsed();
+    expireClaimsLocked(QDateTime::currentMSecsSinceEpoch(), now);
+    const auto health = healthStatusLocked(now);
+    values.insert("Status", health);
+    if (health == "READY" || (!requireReady && EncoderType != cameraMotionSource())) {
+        for (const auto& tracked : TrackedObjects) {
+            if (tracked.isPicked || !tracked.confirmed || !tracked.claimOwner.isEmpty() ||
+                (typeFilter >= 0 && tracked.type != typeFilter))
                 continue;
-        }
-        else
-        {
-            if (tracked.center.y() < min || tracked.center.y() > max)
+            auto pose = withPickOffset(tracked);
+            if (pose.center.x() < minX || pose.center.x() > maxX ||
+                pose.center.y() < minY || pose.center.y() > maxY)
                 continue;
+            const QString name = QString::number(selectedObjects.size()) + '.';
+            const auto fields = objectToResult(tracked);
+            for (auto field = fields.cbegin(); field != fields.cend(); ++field)
+                values.insert(name + field.key(), field.value());
+            values.insert(name + "IsPicked", false);
+            values.insert(name + "IsClaimed", false);
+            selectedObjects.append(std::move(pose));
         }
-
-        if (tracked.isPicked == true)
-            continue;
-        if (!tracked.confirmed)
-            continue;
-        if (!tracked.claimOwner.isEmpty())
-            continue;
-
-        const QString name = QString::number(index) + '.';
-        values.insert(name + "X", tracked.center.x());
-        values.insert(name + "Y", tracked.center.y());
-        values.insert(name + "Z", tracked.center.z());
-        values.insert(name + "W", tracked.width);
-        values.insert(name + "L", tracked.height);
-        values.insert(name + "A", tracked.angle);
-        values.insert(name + "IsPicked", tracked.isPicked);
-        values.insert(name + "IsClaimed", false);
-        values.insert(name + "Type", tracked.type);
-        values.insert(name + "UID", tracked.uid);
-        selectedObjects.append(tracked);
-        index++;
     }
-
+    locker.unlock();
+    publishTrackedObjectsSnapshot(true);
+    const auto index = selectedObjects.size();
+    values.insert("Found", index > 0);
     values.insert("Count", index);
     values.insert("__Objects", QVariant::fromValue(selectedObjects));
     return values;
@@ -1448,16 +1469,11 @@ void Tracking::ClearTrackedObjects()
     publishTrackedObjectsSnapshot();
 }
 
-void Tracking::RemoveTrackedObjects(int id)
-{
-
-}
-
 void Tracking::SetObjectPickedByUID(int uid)
 {
     QMutexLocker locker(&dataMutex);
     for (auto &obj : TrackedObjects) {
-        if (obj.uid == uid) {
+        if (obj.uid == uid && obj.claimOwner.isEmpty()) {
             obj.isPicked = true;  // Mark as picked without deleting the track.
             obj.claimOwner.clear();
             obj.claimExpiresAtMs = 0;
@@ -1503,7 +1519,26 @@ void Tracking::AddObjectDirectly(const ObjectInfo& obj)
 QVector<ObjectInfo> Tracking::getTrackedObjectsCopy() const
 {
     QMutexLocker locker(&dataMutex);
-    return TrackedObjects;  // Thread-safe copy
+    return visibleObjectsLocked();
+}
+
+QVector<ObjectInfo> Tracking::visibleObjectsLocked() const
+{
+    QVector<ObjectInfo> visible;
+    visible.reserve(TrackedObjects.size());
+    for (const auto& object : TrackedObjects) {
+        if (!object.hidden)
+            visible.append(withPickOffset(object));
+    }
+    return visible;
+}
+
+void Tracking::ConfigureAdmission(int confirmationFrames, double duplicateRadiusMm)
+{
+    QMutexLocker locker(&dataMutex);
+    minConfirmationHits = qBound(1, confirmationFrames, 60);
+    if (std::isfinite(duplicateRadiusMm))
+        admissionRadiusMm = qBound(0.0, duplicateRadiusMm, 1000.0);
 }
 
 void Tracking::expireClaimsLocked(qint64 nowEpochMs, qint64 nowMonotonicMs)
@@ -1558,8 +1593,9 @@ quint64 Tracking::LastCommittedFrameId() const
     return lastCommittedFrameId;
 }
 
-QVariantMap Tracking::objectToResult(const ObjectInfo& object) const
+QVariantMap Tracking::objectToResult(const ObjectInfo& observed) const
 {
+    const auto object = withPickOffset(observed);
     QVariantMap result;
     result.insert("Found", true);
     result.insert("UID", object.uid);
@@ -1627,9 +1663,10 @@ QVariantMap Tracking::ClaimObject(const QString& owner, float minX, float maxX,
     }
 
     auto isEligible = [&](const ObjectInfo& object) {
+        const QVector3D pick = object.center + object.pickOffset;
         return object.confirmed && !object.isPicked &&
-               object.center.x() >= minX && object.center.x() <= maxX &&
-               object.center.y() >= minY && object.center.y() <= maxY &&
+               pick.x() >= minX && pick.x() <= maxX &&
+               pick.y() >= minY && pick.y() <= maxY &&
                (typeFilter < 0 || object.type == typeFilter);
     };
 
@@ -1690,6 +1727,8 @@ QVariantMap Tracking::ClaimObject(const QString& owner, float minX, float maxX,
 
 bool Tracking::ReleaseObject(int uid, const QString& owner)
 {
+    if (owner.trimmed().isEmpty())
+        return false;
     QMutexLocker locker(&dataMutex);
     expireClaimsLocked(QDateTime::currentMSecsSinceEpoch(), monotonicClock.elapsed());
     for (ObjectInfo& object : TrackedObjects) {
@@ -1709,11 +1748,24 @@ bool Tracking::ReleaseObject(int uid, const QString& owner)
 
 bool Tracking::CompleteObject(int uid, const QString& owner)
 {
+    return completeObject(uid, owner, false);
+}
+
+bool Tracking::RemoveObject(int uid, const QString& owner)
+{
+    return completeObject(uid, owner, true);
+}
+
+bool Tracking::completeObject(int uid, const QString& owner, bool hide)
+{
+    if (owner.trimmed().isEmpty())
+        return false;
     QMutexLocker locker(&dataMutex);
     expireClaimsLocked(QDateTime::currentMSecsSinceEpoch(), monotonicClock.elapsed());
     for (ObjectInfo& object : TrackedObjects) {
         if (object.uid == uid && !object.isPicked && object.claimOwner == owner.trimmed()) {
             object.isPicked = true;
+            object.hidden = hide;
             object.claimOwner.clear();
             object.claimExpiresAtMs = 0;
             object.claimExpiresAtMonotonicMs = 0;
@@ -1724,6 +1776,25 @@ bool Tracking::CompleteObject(int uid, const QString& owner)
     }
     locker.unlock();
     publishTrackedObjectsSnapshot();
+    return false;
+}
+
+bool Tracking::SetObjectOffset(int uid, const QString& owner, QVector3D offset, double angle)
+{
+    if (owner.trimmed().isEmpty() || !std::isfinite(offset.x()) || !std::isfinite(offset.y()) ||
+        !std::isfinite(offset.z()) || !std::isfinite(angle))
+        return false;
+    QMutexLocker locker(&dataMutex);
+    expireClaimsLocked(QDateTime::currentMSecsSinceEpoch(), monotonicClock.elapsed());
+    for (ObjectInfo& object : TrackedObjects) {
+        if (object.uid == uid && object.claimOwner == owner.trimmed() && !object.isPicked) {
+            object.pickOffset = offset;
+            object.pickAngleOffset = std::fmod(angle, 180.0);
+            locker.unlock();
+            publishTrackedObjectsSnapshot();
+            return true;
+        }
+    }
     return false;
 }
 
@@ -2237,6 +2308,43 @@ void TrackingManager::CompleteObjectCorrelated(quint64 requestId, int trackingID
     const bool completed = finishObjectOwnership(trackingID, uid, owner, true);
     emit TrackingResponse(requestId, QString("tracking%1:%2").arg(trackingID).arg(owner.trimmed()),
                            completed ? "Completed" : "CompleteRejected", {});
+}
+
+void TrackingManager::GetObjectsInRectangleCorrelated(quint64 requestId, int trackingID,
+    double minX, double maxX, double minY, double maxY, int typeFilter)
+{
+    auto* tracking = Trackings.value(trackingID);
+    if (!tracking) {
+        emit TrackingResponse(requestId, QString("tracking%1").arg(trackingID),
+                              "TrackingFault:TRACKING_NOT_FOUND", {});
+        return;
+    }
+    const auto result = onTrackingThread(tracking, [&] {
+        return tracking->ObjectsInRectangleSnapshot(minX, maxX, minY, maxY, typeFilter);
+    });
+    emit TrackingResponse(requestId, QString("tracking%1").arg(trackingID),
+                          result.isEmpty() ? "TrackingFault:SNAPSHOT_UNAVAILABLE" : "Done", result);
+}
+
+void TrackingManager::SetObjectOffsetCorrelated(quint64 requestId, int trackingID, int uid,
+                                                QString owner, QVector3D offset, double angle)
+{
+    auto* tracking = Trackings.value(trackingID);
+    const bool changed = tracking && onTrackingThread(tracking, [&] {
+        return tracking->SetObjectOffset(uid, owner, offset, angle);
+    });
+    emit TrackingResponse(requestId, QString("tracking%1").arg(trackingID),
+                          changed ? "Updated" : "UpdateRejected", {});
+}
+
+void TrackingManager::RemoveObjectCorrelated(quint64 requestId, int trackingID, int uid, QString owner)
+{
+    auto* tracking = Trackings.value(trackingID);
+    const bool removed = tracking && onTrackingThread(tracking, [&] {
+        return tracking->RemoveObject(uid, owner);
+    });
+    emit TrackingResponse(requestId, QString("tracking%1").arg(trackingID),
+                          removed ? "Removed" : "RemoveRejected", {});
 }
 
 void TrackingManager::UpdateTrackingCorrelated(quint64 requestId, int trackingID)
