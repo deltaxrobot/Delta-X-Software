@@ -4,6 +4,9 @@
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/opencv_modules.hpp>
+#if CV_VERSION_MAJOR >= 5
+#include <opencv2/objdetect.hpp>
+#endif
 #if defined(HAVE_OPENCV_OBJDETECT) && __has_include(<opencv2/objdetect/aruco_detector.hpp>)
 #include <opencv2/objdetect/aruco_detector.hpp>
 #define DELTAX_HAS_MODERN_ARUCO 1
