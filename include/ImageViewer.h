@@ -816,6 +816,7 @@ protected:
 
     bool isInRange(QPolygonF poly);
     void updateScale(float scale);
+    void setFitMode(bool fit);
     bool m_fitImage = true;
 
     QPixmap lastCursorIcon;

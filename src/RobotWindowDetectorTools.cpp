@@ -12,13 +12,18 @@
 #include <QSpinBox>
 #include <QTextBrowser>
 #include <QtConcurrentRun>
+#include <algorithm>
 #include <limits>
 
 void RobotWindow::refreshDetectorToolProfile()
 {
+    const auto tools = DetectorTools::load(VariableManager::instance()
+        .getVarScoped(ProjectName, ui->cbSelectedDetecting->currentText() + ".VisionTools"));
+    m_visionPartCount = int(std::count_if(tools.cbegin(), tools.cend(),
+                                          [](const DetectorTools::Tool& tool) { return tool.enabled; }));
     if (m_imagePipelineController)
-        m_imagePipelineController->configureTools(DetectorTools::load(VariableManager::instance()
-            .getVarScoped(ProjectName, ui->cbSelectedDetecting->currentText() + ".VisionTools")));
+        m_imagePipelineController->configureTools(tools);
+    updateVisionState();
 }
 
 void RobotWindow::openDetectorTools()

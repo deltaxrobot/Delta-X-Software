@@ -18,6 +18,7 @@ SUBDIRS += \
     variable_manager \
     tracking_claim \
     vision_pipeline \
+    vision_workflow \
     filter_worker \
     calibration_core \
     socket_vision_protocol \
@@ -42,6 +43,7 @@ block_programming.file = $$PWD/block_programming/block_programming.pro
 variable_manager.file = $$PWD/variable_manager/variable_manager.pro
 tracking_claim.file = $$PWD/tracking_claim/tracking_claim.pro
 vision_pipeline.file = $$PWD/vision_pipeline/vision_pipeline.pro
+vision_workflow.file = $$PWD/vision_workflow/vision_workflow.pro
 filter_worker.file = $$PWD/filter_worker/filter_worker.pro
 calibration_core.file = $$PWD/calibration_core/calibration_core.pro
 socket_vision_protocol.file = $$PWD/socket_vision_protocol/socket_vision_protocol.pro

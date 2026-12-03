@@ -6,7 +6,7 @@ integration are preserved. The steps below apply when the workspace is enabled.
 Open **Workspace → Cell 3D** to lay out the devices in the current project.
 There is no second device list to configure. Add robots, conveyors, encoders,
 sliders, cameras and external devices from **Devices**. Select a registered
-camera in **Object Detector → Detector input**. Camera rows and their Cell 3D
+camera in the **Vision** toolbar. Camera rows and their Cell 3D
 models keep the same ID when offline. The updated optional industrial camera
 plugin reports discoveries and connections; legacy plugins without identity
 signals cannot add reliable camera rows automatically.
@@ -62,7 +62,7 @@ Models are schematic, not collision meshes, reach envelopes or measured fields o
 
 ## Tracking and camera coverage
 
-- In **Object Detector → Track → Tracking runtime… → Conveyor direction**,
+- In **Vision → Output → Tracking runtime… → Conveyor direction**,
   **Automatic** follows the tracking encoder's configured conveyor. With one
   conveyor and no encoder route, it uses that conveyor. With several conveyors,
   select the belt explicitly if the encoder is not linked. Select
@@ -72,7 +72,7 @@ Models are schematic, not collision meshes, reach envelopes or measured fields o
   existing encoder reversal). Existing objects keep their position, UID and
   angle. The next encoder delta moves them in the new direction. The amber
   markers show the current tracking list; orange-red markers are reserved.
-- With a processed image visible in **Object Detector**, solve the detector
+- With a processed image visible in **Vision**, solve the detector
   mapping in **Calibrate XY…**. **Cell 3D** shows a
   cyan outline of the mapped image bounds. Use **Fit view → Frame vision
   coverage** if the area is outside the current viewport. **Apply mapping**

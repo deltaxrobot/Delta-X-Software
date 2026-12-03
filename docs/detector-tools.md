@@ -1,14 +1,34 @@
 # Detector Tools: set up, calibrate, and use from G-Script
 
-Multi-Tool profiles analyze the same image with several tools. They are not
+Multi-Tool jobs analyze the same image with several tools. They are not
 pick-and-place recipes: destinations, robot motion, and vacuum are configured
 in the program. The legacy single-tool algorithms and conveyor scripts are
 unchanged.
 
+## The Vision workspace
+
+**Vision** works on one **Job** at a time, chosen at the left of the toolbar. A
+job keeps its parts, calibration and output together, and programs name it in
+`detect()` (for example `detect0`). Setup follows five steps shown above the
+image. Each step shows its state: a check mark when it is ready, an exclamation
+mark when it needs you.
+
+| Step | What you do there | Tools above the image |
+| --- | --- | --- |
+| 1 Image | Choose the camera and the area to process | **Crop**, **Perspective…** |
+| 2 Parts | Choose how parts are found and teach their look | **Filter** or **Tools…** |
+| 3 Calibration | Link image points to robot X and Y | **Calibrate XY…**, **Read XY** |
+| 4 Output | Choose where parts go: the program only, or a tracking list for a moving belt | **Read XY** |
+| 5 Run | Start tracking and watch the detected and tracked parts | **Read XY** |
+
+If **Start tracking** cannot start yet, clicking it opens the step that is
+missing and shows the reason. The same reason appears on the **Run** step with
+a button that takes you to the step to fix.
+
 ## 1. Connect and prepare the image
 
-1. In **Devices**, connect the USB or industrial camera. In **Object Detector**,
-   select it as the source and note the **Profile** (e.g. `detect0`).
+1. In **Devices**, connect the USB or industrial camera. In **Vision**,
+   select it as the source and note the **Job** (e.g. `detect0`).
 2. Start **Preview**. Secure the camera and focus it. Use even lighting; lock
    exposure and white balance where possible. A matte, contrasting background
    helps especially with white parts. Do not let parts touch or overlap.
@@ -19,13 +39,13 @@ unchanged.
 
 ## 2. Teach several types
 
-1. In **Object Detector → Detect → Algorithm**, select **Multi-Tool**. Click
+1. In **Vision → Parts → Algorithm**, select **Multi-Tool**. Click
    **Tools…**. The editor captures one processed image; use **Capture image**
    to take another.
 2. Click **Add tool**. Set a name (e.g. `Green`), leave **Color Blob** selected,
    click **Sample color and size**, then draw a box around one whole part with
    a little visible background. Set **Size tolerance (%)** as needed.
-3. Repeat for Red, Yellow, and White in the same profile. Note the numeric type
+3. Repeat for Red, Yellow, and White in the same job. Note the numeric type
    IDs shown to the left of each name. Names can change without changing IDs.
    **Intensity Blob** provides a light/dark threshold; **Circle** uses a pixel
    radius range and edge/center thresholds. These are separate tools, not steps
@@ -37,8 +57,8 @@ unchanged.
 
 ## 3. Calibrate real XY
 
-Use **Object Detector → Calibrate XY… → 4-Point Planar** when the camera is tilted.
-Select the same camera and detector profile before calibrating.
+Use **Vision → Calibration → Calibrate XY… → 4-Point Planar** when the camera is tilted.
+Select the same camera and job before calibrating.
 
 1. Put four widely spaced reference marks around the working region, **on the
    plane of the feature you detect**. For a raised part viewed at a slant,
@@ -48,7 +68,7 @@ Select the same camera and detector profile before calibrating.
    work offsets throughout setup and operation.
 3. Use **Verify point** on a reference not used to solve the mapping. Enter its
    measured XY, then click **Apply mapping** when verification passes. Use
-   **Object Detector → Read XY** to check several
+   **Vision → Calibration → Read XY** to check several
    more positions. A two-point similarity can be used for an already rectified
    plane, but cannot correct arbitrary perspective by itself.
 4. Recheck calibration if the camera moves, the working plane height changes,
@@ -58,8 +78,8 @@ Select the same camera and detector profile before calibrating.
 ## 4. Run the workshop program
 
 Open `04-table-color-sort.gcode` or use **Program → New from template… →
-Tabletop color sorting**. Save your own copy. If your profile is not `detect0`,
-change the profile argument in the program.
+Tabletop color sorting**. Save your own copy. If your job is not `detect0`,
+change the job argument in the program.
 
 - **Mode 0 (default):** Run. The program stops preview, takes one frame, and
   sends **no robot commands**. Inspect `VisionLists.Parts` in **Variables**:
@@ -92,7 +112,7 @@ ENDIF
 ```
 
 - `detect(profile, list[, allowTestMedia])` waits for one correlated frame. V1
-  requires the named profile to be selected in the workspace; it does not
+  requires the named job to be selected in the workspace; it does not
   switch inputs. By default it requires a live camera. Pause preview when
   necessary for cameras that process only one capture at a time.
 - `VisionLists.<list>` contains `Status`, `Count`, `FrameId`, `Frame`,

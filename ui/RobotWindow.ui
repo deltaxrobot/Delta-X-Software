@@ -1757,7 +1757,7 @@ li.checked::marker { content: &quot;\2612&quot;; }
                <string notr="true"/>
               </property>
               <attribute name="title">
-               <string>Object Detector</string>
+               <string>Vision</string>
               </attribute>
               <layout class="QVBoxLayout" name="verticalLayout_25">
                <property name="spacing">

@@ -2,8 +2,10 @@
 #include "UiTheme.h"
 #include "ui_RobotWindow.h"
 
+#include <QButtonGroup>
 #include <QFontDatabase>
 #include <QHeaderView>
+#include <QPainter>
 #include <QScrollArea>
 #include <QSplitter>
 #include <QSpinBox>
@@ -25,6 +27,37 @@ public:
         return QStyledItemDelegate::displayText(value, locale);
     }
 };
+
+// One line of text that shortens with an ellipsis instead of forcing its
+// parent wider.
+class ElidedLabel final : public QLabel
+{
+public:
+    using QLabel::QLabel;
+
+    QSize minimumSizeHint() const override
+    {
+        return {0, QLabel::minimumSizeHint().height()};
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override
+    {
+        QPainter painter(this);
+        const QRect area = contentsRect();
+        style()->drawItemText(&painter, area, int(alignment()), palette(), isEnabled(),
+                              fontMetrics().elidedText(text(), Qt::ElideRight, area.width()),
+                              foregroundRole());
+    }
+};
+
+QLabel* stepHint(const QString& text, QWidget* parent)
+{
+    auto* hint = new QLabel(text, parent);
+    hint->setProperty("robotHint", true);
+    hint->setWordWrap(true);
+    return hint;
+}
 
 void clearGrid(QGridLayout* grid)
 {
@@ -53,7 +86,20 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     workspace->setSpacing(8);
     workspace->removeWidget(ui->saObjectDetecting);
     workspace->addWidget(toolbar);
+    workspace->addWidget(createVisionStepBar());
     workspace->addWidget(ui->splitter, 1);
+
+    // The job is the saved unit of work, so it leads the toolbar.
+    auto* toolbarRow = qobject_cast<QBoxLayout*>(toolbar->layout());
+    ui->label_191->setText(tr("Job"));
+    ui->label_191->setBuddy(ui->cbSelectedDetecting);
+    ui->cbSelectedDetecting->setAccessibleName(tr("Vision job"));
+    ui->cbSelectedDetecting->setToolTip(
+        tr("A job keeps its parts, calibration and output together. Programs name it in detect()."));
+    for (auto* widget : QList<QWidget*>{ui->label_191, ui->cbSelectedDetecting})
+        ui->horizontalLayout_17->removeWidget(widget);
+    toolbarRow->insertWidget(0, ui->label_191);
+    toolbarRow->insertWidget(1, ui->cbSelectedDetecting);
 
     ui->splitter->setOrientation(Qt::Horizontal);
     ui->splitter->setChildrenCollapsible(false);
@@ -80,13 +126,12 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     tools->addWidget(ui->pbCropTool);
     tools->addWidget(ui->pbWarpTool);
     tools->addWidget(ui->pbCalibrateImageMapping);
-    ui->pbCalibrateImageMapping->setToolTip(tr("Calibrate XY for the selected detector and camera."));
+    ui->pbCalibrateImageMapping->setToolTip(tr("Calibrate XY for the selected job and camera."));
     ui->pbMappingPointTool->setStyleSheet({});
     ui->pbMappingPointTool->setAccessibleName(tr("Read XY"));
     tools->addWidget(ui->pbMappingPointTool);
     tools->addStretch();
     ui->verticalLayout_7->insertLayout(0, tools);
-    ui->pbMappingPointTool->show();
     ui->fImageViewer->installEventFilter(this);
     updateDetectorImageTools();
 
@@ -158,15 +203,34 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     ui->cbTrackingEncoderSource->addItem(tr("Camera motion"), Tracking::cameraMotionSource());
     auto* settings = new QTabWidget(ui->fObjectDetectingTool);
     settings->setObjectName(QStringLiteral("detectorSettingsTabs"));
-    settings->setUsesScrollButtons(true);
+    settings->tabBar()->hide();
+    m_visionPages = settings;
     ui->fObjectDetectingTool->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
     ui->fObjectDetectingTool->setMinimumSize(275, 114);
     ui->verticalLayout_32->setContentsMargins(0, 0, 0, 0);
     ui->verticalSpacer_11->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Fixed);
     ui->verticalLayout_32->insertWidget(0, settings, 1);
 
+    m_visionNotice = new QWidget(ui->fObjectDetectingTool);
+    m_visionNotice->setObjectName(QStringLiteral("visionNotice"));
+    auto* noticeRow = new QHBoxLayout(m_visionNotice);
+    noticeRow->setContentsMargins(8, 5, 8, 5);
+    m_visionNoticeText = new QLabel(m_visionNotice);
+    m_visionNoticeText->setWordWrap(true);
+    m_visionNoticeJump = new QPushButton(m_visionNotice);
+    m_visionNoticeJump->setObjectName(QStringLiteral("visionNoticeJump"));
+    noticeRow->addWidget(m_visionNoticeText, 1);
+    noticeRow->addWidget(m_visionNoticeJump);
+    m_visionNotice->hide();
+    ui->verticalLayout_32->insertWidget(0, m_visionNotice);
+    connect(m_visionNoticeJump, &QPushButton::clicked, this, [this] {
+        if (m_visionState.blockedStep >= 0)
+            selectVisionStep(m_visionState.blockedStep);
+    });
+
+    // Pages follow the step order; index -1 appends.
     auto addSection = [settings](const QString& name, const QList<QWidget*>& widgets,
-                                  QScrollArea* scroll = nullptr) {
+                                  QScrollArea* scroll = nullptr, int index = -1) {
         if (!scroll)
             scroll = new QScrollArea(settings);
         scroll->setWidgetResizable(true);
@@ -185,7 +249,7 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
             widget->show();
         }
         layout->addStretch();
-        settings->addTab(scroll, name);
+        settings->insertTab(index < 0 ? settings->count() : index, scroll, name);
     };
 
     for (auto* box : {ui->gbCameraObject, ui->gbTracking, ui->gbCameraVariable, ui->gbImageProvider}) {
@@ -238,7 +302,10 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     extraRow->setContentsMargins(0, 0, 0, 0);
     extraRow->addWidget(ui->pbGetSizeTool);
     extraRow->addStretch();
-    addSection(tr("Detect"), {ui->fObjectDetectingTitle, extraTools, ui->gbCameraObject});
+    addSection(VisionWorkflow::title(VisionWorkflow::Parts),
+               {stepHint(tr("Choose how parts are found. Teach their look with the button above the image."),
+                         settings),
+                ui->fObjectDetectingTitle, extraTools, ui->gbCameraObject});
     ui->verticalLayout_39->setContentsMargins(5, 5, 5, 5);
     ui->verticalLayout_51->setContentsMargins(0, 0, 0, 0);
     ui->horizontalSpacer_65->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Fixed);
@@ -252,7 +319,19 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     imageActions->addWidget(ui->pbRefreshImageFolder);
     imageActions->addStretch();
     ui->verticalLayout_51->insertLayout(4, imageActions);
-    addSection(tr("Camera"), {ui->gbImageProvider}, ui->saObjectDetecting);
+    addSection(VisionWorkflow::title(VisionWorkflow::Image),
+               {stepHint(tr("Pick the camera in the toolbar. Crop and Perspective above the image "
+                            "choose the area to process."), settings),
+                ui->gbImageProvider}, ui->saObjectDetecting, 0);
+
+    m_visionCalibrationStatus = new QLabel(settings);
+    m_visionCalibrationStatus->setObjectName(QStringLiteral("visionCalibrationStatus"));
+    m_visionCalibrationStatus->setWordWrap(true);
+    addSection(VisionWorkflow::title(VisionWorkflow::Calibration),
+               {m_visionCalibrationStatus,
+                stepHint(tr("Calibrate XY links points in the image to robot X and Y. "
+                            "Read XY then shows the robot position under the pointer, so you can "
+                            "check a few known points."), settings)});
     auto* trackingTarget = new QWidget;
     auto* targetRow = new QHBoxLayout(trackingTarget);
     targetRow->setContentsMargins(0, 0, 0, 0);
@@ -327,7 +406,11 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     runtimeLayout->addWidget(closeRuntime, 0, Qt::AlignRight);
     connect(runtime, &QPushButton::clicked, runtimeDialog, &QDialog::open);
     connect(closeRuntime, &QPushButton::clicked, runtimeDialog, &QDialog::close);
-    addSection(tr("Track"), {trackingTarget, belt, runtime, ui->gbTracking});
+    addSection(VisionWorkflow::title(VisionWorkflow::Output),
+               {stepHint(tr("None: the program reads parts with detect(). "
+                            "A tracking list: parts on a moving belt are followed until the robot picks them."),
+                         settings),
+                trackingTarget, belt, runtime, ui->gbTracking});
     auto* table = ui->tvObjectTable;
     ui->verticalLayout_34->setContentsMargins(0, 0, 0, 0);
     ui->verticalLayout_34->setStretchFactor(table, 1);
@@ -424,7 +507,7 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     m_detectorObjectModes->addTab(tr("Detected"));
     m_detectorObjectModes->addTab(tr("Tracked"));
     m_detectorObjectModes->setTabToolTip(0, tr("Observations from the displayed image."));
-    m_detectorObjectModes->setTabToolTip(1, tr("Objects in the tracking list selected under Track."));
+    m_detectorObjectModes->setTabToolTip(1, tr("Objects in the tracking list selected under Output."));
 
     m_detectedObjectsPane = new QWidget;
     auto* detectedLayout = new QVBoxLayout(m_detectedObjectsPane);
@@ -458,8 +541,8 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     detectionHeader->setSectionResizeMode(0, QHeaderView::Fixed);
     m_detectedObjectsTable->setColumnWidth(0, 28);
     detectedLayout->addWidget(m_detectedObjectsTable);
-    addSection(tr("Objects"), {m_detectorObjectModes, m_detectedObjectsPane, ui->gbCameraVariable},
-               objectsScroll);
+    addSection(VisionWorkflow::title(VisionWorkflow::Run),
+               {m_detectorObjectModes, m_detectedObjectsPane, ui->gbCameraVariable}, objectsScroll);
     auto* objectsLayout = qobject_cast<QVBoxLayout*>(objectsScroll->widget()->layout());
     objectsLayout->setStretchFactor(ui->gbCameraVariable, 1);
     connect(m_detectorObjectModes, &QTabBar::currentChanged, this,
@@ -483,15 +566,17 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     connect(settings, &QTabWidget::currentChanged, this, [this, settings, objectsScroll] {
         if (settings->currentWidget() != objectsScroll)
             resumeDetectorView();
+        refreshVisionSteps();
     });
+    settings->setCurrentIndex(VisionWorkflow::Image);
 
     auto* settingsButton = new QToolButton(toolbar);
     settingsButton->setObjectName(QStringLiteral("detectorSettingsToggle"));
     settingsButton->setText(tr("Settings"));
-    settingsButton->setAccessibleName(tr("Detector settings"));
+    settingsButton->setAccessibleName(tr("Vision settings"));
     settingsButton->setCheckable(true);
     settingsButton->setChecked(true);
-    settingsButton->setToolTip(tr("Show or hide the detector settings."));
+    settingsButton->setToolTip(tr("Show or hide the settings of the selected step."));
     toolbar->layout()->addWidget(settingsButton);
     connect(settingsButton, &QToolButton::toggled, ui->fObjectDetectingTool, &QWidget::setVisible);
     connect(settingsButton, &QToolButton::toggled, this, [this](bool shown) {
@@ -502,6 +587,166 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     ui->splitter->setSizes({600, 290});
     ui->tObjectDetecting->installEventFilter(this);
     updateDetectorWorkspaceLayout();
+    refreshVisionSteps();
+}
+
+QWidget* RobotWindow::createVisionStepBar()
+{
+    auto* bar = new QWidget(ui->tObjectDetecting);
+    bar->setObjectName(QStringLiteral("visionSteps"));
+    bar->setAccessibleName(tr("Vision setup steps"));
+    auto* row = new QHBoxLayout(bar);
+    row->setContentsMargins(0, 0, 0, 0);
+    row->setSpacing(6);
+    auto* group = new QButtonGroup(bar);
+    for (int step = 0; step < VisionWorkflow::StepCount; ++step) {
+        auto* button = new QPushButton(bar);
+        button->setObjectName(QStringLiteral("visionStep"));
+        button->setCheckable(true);
+        button->setMinimumWidth(56);
+        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        auto* box = new QVBoxLayout(button);
+        box->setSizeConstraint(QLayout::SetNoConstraint);
+        box->setContentsMargins(9, 4, 9, 5);
+        box->setSpacing(0);
+        auto* head = new QHBoxLayout;
+        head->setSpacing(4);
+        auto* title = new ElidedLabel(
+            QStringLiteral("%1  %2").arg(step + 1).arg(VisionWorkflow::title(step)), button);
+        title->setObjectName(QStringLiteral("visionStepTitle"));
+        auto* mark = new QLabel(button);
+        mark->setObjectName(QStringLiteral("visionStepMark"));
+        auto* summary = new ElidedLabel(button);
+        summary->setObjectName(QStringLiteral("visionStepSummary"));
+        for (auto* label : QList<QLabel*>{title, mark, summary})
+            label->setAttribute(Qt::WA_TransparentForMouseEvents);
+        head->addWidget(title, 1);
+        head->addWidget(mark);
+        box->addLayout(head);
+        box->addWidget(summary);
+        group->addButton(button, step);
+        row->addWidget(button, 1);
+        m_visionStepButtons << button;
+        m_visionStepMarks << mark;
+        m_visionStepSummaries << summary;
+        connect(button, &QPushButton::clicked, this, [this, step] { selectVisionStep(step); });
+    }
+    m_visionStepButtons.first()->setChecked(true);
+    return bar;
+}
+
+int RobotWindow::visionStep() const
+{
+    return m_visionPages ? m_visionPages->currentIndex() : 0;
+}
+
+void RobotWindow::selectVisionStep(int step)
+{
+    if (!m_visionPages || step < 0 || step >= m_visionPages->count())
+        return;
+    // A step that was asked for must be visible, even if the settings were hidden.
+    if (auto* toggle = findChild<QToolButton*>(QStringLiteral("detectorSettingsToggle"));
+        toggle && !toggle->isChecked())
+        toggle->setChecked(true);
+    m_visionPages->setCurrentIndex(step);
+    refreshVisionSteps();
+}
+
+VisionWorkflow::Inputs RobotWindow::visionInputs() const
+{
+    VisionWorkflow::Inputs in;
+    in.sourceReady = m_detectorBackend != "Offline" && !m_detectorBackend.isEmpty();
+    in.liveCamera = detectorHasLiveInput();
+    in.sourceName = m_detectorCamera ? m_detectorCamera->currentText() : QString();
+    in.fault = m_detectorFault;
+    in.method = ui->cbDetectingAlgorithm->currentText();
+    in.partCount = in.method == QLatin1String(DetectorTools::Mode) ? m_visionPartCount : -1;
+    in.hasFrame = m_readXYHasFrame;
+    in.foundCount = m_detectedObjectsTable ? m_detectedObjectsTable->rowCount() : 0;
+    in.calibrated = m_imagePipelineController && m_imagePipelineController->hasValidMapping();
+    in.trackingTarget = detectorTrackingTarget();
+    in.trackingName = ui->cbTrackingThreadForCamera->currentText();
+    in.needsBeltCalibration = in.trackingTarget >= 0 && needsBeltCalibration(in.trackingTarget);
+    in.editsAllowed = cameraEditsAllowed();
+    in.tracking = m_detectorTracking;
+    in.trackingReady = m_detectorTracking && m_detectorTrackingHealth == "READY";
+    in.cameraMotion = in.trackingTarget >= 0 && usesCameraMotion(in.trackingTarget);
+    in.preview = !m_detectorTracking && CameraTimer.isActive();
+    return in;
+}
+
+void RobotWindow::updateVisionState()
+{
+    m_visionState = VisionWorkflow::evaluate(visionInputs());
+    refreshVisionSteps();
+}
+
+void RobotWindow::refreshVisionSteps()
+{
+    if (!m_visionPages || m_visionStepButtons.isEmpty())
+        return;
+    // Re-polishing restyles the widget, so only do it when the role changes.
+    const auto setRole = [](QWidget* widget, const QString& role) {
+        if (widget->property("statusRole").toString() != role)
+            UiTheme::setStatusRole(widget, role);
+    };
+    const int current = visionStep();
+    for (int step = 0; step < VisionWorkflow::StepCount; ++step) {
+        const auto& info = m_visionState.steps[step];
+        const bool ok = info.level == VisionWorkflow::Level::Ok;
+        const bool attention = info.level == VisionWorkflow::Level::Attention;
+        auto* button = m_visionStepButtons.at(step);
+        button->setChecked(step == current);
+        auto* mark = m_visionStepMarks.at(step);
+        mark->setText(ok ? QStringLiteral("✓") : attention ? QStringLiteral("!") : QString());
+        setRole(mark, ok ? QStringLiteral("success") : QStringLiteral("warning"));
+        auto* summary = m_visionStepSummaries.at(step);
+        setRole(summary, attention ? QStringLiteral("warning") : QStringLiteral("muted"));
+        // This runs for every frame, so leave the texts alone unless they changed.
+        if (summary->text() == info.summary && !button->accessibleName().isEmpty())
+            continue;
+        summary->setText(info.summary);
+        button->setToolTip(info.summary);
+        button->setAccessibleName(tr("Step %1, %2: %3")
+            .arg(step + 1).arg(VisionWorkflow::title(step), info.summary));
+    }
+
+    // The tools above the image belong to the step being worked on.
+    ui->pbCropTool->setVisible(current == VisionWorkflow::Image);
+    ui->pbWarpTool->setVisible(current == VisionWorkflow::Image);
+    ui->pbFilterTool->setVisible(current == VisionWorkflow::Parts);
+    ui->pbCalibrateImageMapping->setVisible(current == VisionWorkflow::Calibration);
+    const bool readXY = current >= VisionWorkflow::Calibration;
+    if (!readXY && ui->pbMappingPointTool->isChecked())
+        ui->pbMappingPointTool->click();
+    ui->pbMappingPointTool->setVisible(readXY);
+
+    if (m_visionCalibrationStatus) {
+        const bool calibrated = m_visionState.steps[VisionWorkflow::Calibration].level
+                             == VisionWorkflow::Level::Ok;
+        m_visionCalibrationStatus->setText(calibrated
+            ? tr("Calibrated for this job and camera.")
+            : tr("Not calibrated. Positions stay in pixels until you calibrate XY."));
+        setRole(m_visionCalibrationStatus, calibrated ? QStringLiteral("success")
+                                                      : QStringLiteral("warning"));
+    }
+
+    // Say why tracking cannot start, on the Run step and on the step that fixes it.
+    const int fix = m_visionState.blockedStep;
+    const bool notice = !m_detectorTracking && !m_visionState.blocked.isEmpty() &&
+                        (current == VisionWorkflow::Run || current == fix);
+    if (!m_visionNotice)
+        return;
+    m_visionNotice->setVisible(notice);
+    if (notice) {
+        m_visionNoticeText->setText(m_visionState.blocked);
+        setRole(m_visionNoticeText, m_visionState.advisory ? QStringLiteral("muted")
+                                                           : QStringLiteral("warning"));
+        const bool jump = fix >= 0 && fix != current;
+        m_visionNoticeJump->setVisible(jump);
+        if (jump)
+            m_visionNoticeJump->setText(tr("Go to %1").arg(VisionWorkflow::title(fix)));
+    }
 }
 
 void RobotWindow::showTrackedObjectList(bool tracked)
@@ -606,6 +851,7 @@ void RobotWindow::updateDetectedObjectsStatus()
     else if (detectorHasLiveInput() && !m_imagePipelineController->hasValidMapping())
         status += tr(" · Calibration required for tracking");
     m_detectedObjectsStatus->setText(status);
+    updateVisionState();
 }
 
 void RobotWindow::setupReadXY(QWidget* overlay)
@@ -731,6 +977,17 @@ void RobotWindow::updateDetectorImageTools()
 
 void RobotWindow::updateDetectorWorkspaceLayout()
 {
+    const bool compactSteps = ui->tObjectDetecting->width() < 560;
+    for (auto* summary : m_visionStepSummaries)
+        summary->setVisible(!compactSteps);
+    // The height comes from the stylesheet so that it survives a theme change.
+    for (auto* button : m_visionStepButtons) {
+        if (button->property("compact").toBool() == compactSteps)
+            continue;
+        button->setProperty("compact", compactSteps);
+        button->style()->unpolish(button);
+        button->style()->polish(button);
+    }
     const auto direction = ui->tObjectDetecting->width() >= 670 ? Qt::Horizontal : Qt::Vertical;
     if (ui->splitter->orientation() == direction)
         return;

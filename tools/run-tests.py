@@ -41,6 +41,7 @@ TEST_PROJECTS = (
     TestProject("variable_manager", "tst_variable_manager", "tests/variable_manager/variable_manager.pro"),
     TestProject("tracking_claim", "tst_tracking_claim", "tests/tracking_claim/tracking_claim.pro"),
     TestProject("vision_pipeline", "tst_vision_pipeline", "tests/vision_pipeline/vision_pipeline.pro"),
+    TestProject("vision_workflow", "tst_vision_workflow", "tests/vision_workflow/vision_workflow.pro"),
     TestProject("filter_worker", "tst_filter_worker", "tests/filter_worker/filter_worker.pro"),
     TestProject("calibration_core", "tst_calibration_core", "tests/calibration_core/calibration_core.pro"),
     TestProject(

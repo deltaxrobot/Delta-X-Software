@@ -240,6 +240,14 @@ QLabel[robotHint="true"] { color: @muted; }
 QLabel[robotSectionTitle="true"] { font-weight: 600; font-size: 13px; }
 QLabel#deviceOverviewHeading { font-weight: 600; font-size: 18px; }
 QWidget#detectorToolbar { background-color: @surface; border: 1px solid @border; border-radius: 6px; }
+QPushButton#visionStep { background-color: @surface; border: 1px solid @border; border-radius: 6px; padding: 0; min-height: 44px; }
+QPushButton#visionStep[compact="true"] { min-height: 28px; }
+QPushButton#visionStep:hover { background-color: @hover; border-color: @borderStrong; }
+QPushButton#visionStep:checked { background-color: @raised; border: 1px solid @accent; border-bottom: 3px solid @accent; }
+QPushButton#visionStep:focus { border-color: @accentHover; }
+QLabel#visionStepTitle { font-weight: 600; }
+QLabel#visionStepMark { font-weight: 700; }
+QWidget#visionNotice { background-color: @raised; border: 1px solid @border; border-radius: 6px; }
 QGroupBox#gbImageViewer { margin-top: 0; }
 QLabel#detectorEmptyPreview { color: #b1bac8; }
 QLabel#detectorReadXYReadout { background-color: @input; border: 1px solid @borderStrong; border-radius: 4px; padding: 4px 8px; }

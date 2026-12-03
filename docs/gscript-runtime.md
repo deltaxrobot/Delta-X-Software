@@ -273,7 +273,7 @@ For stationary parts or a one-frame result without encoder input, see
 [Detector Tools](detector-tools.md). `detect(profile, list)` publishes an
 editable `VisionLists.<list>` and does not update tracking.
 
-In **Object Detector**, use **Calibrate XY** and verify several points that
+In **Vision**, use **Calibrate XY** and verify several points that
 were not used for calibration. This maps image pixels to millimeters on the
 calibrated plane, including the object's orientation and dimensions. Use the
 surface of the part at the pick height as the calibration plane. Set the

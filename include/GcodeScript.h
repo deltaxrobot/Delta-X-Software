@@ -90,6 +90,7 @@ public slots:
     void TransmitNextGcode();
     void ExecuteFunction(QString functionName, QStringList paras);
     void Stop();
+    void StopAfterCurrentCommand();
     void ReceivedGcode(QString gcode);
 
 signals:
@@ -273,6 +274,9 @@ private:
     std::atomic_bool isRunning;
     std::atomic<ExecutionState> executionState{ExecutionState::Idle};
     bool completedDeviceAction = false;
+    // Stop was pressed while a robot command was in flight: end the program
+    // when that command replies, so the robot stops at a known position.
+    bool stopAfterReply = false;
 
     struct SpeedTarget {
         QString source;

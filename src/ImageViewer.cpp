@@ -10,6 +10,7 @@ ImageViewer::ImageViewer(QWidget *parent) :
     ViewerScene->setBackgroundBrush(viewerBackground);
     setBackgroundBrush(viewerBackground);
     setFrameShape(QFrame::NoFrame);
+    setFitMode(true);
 
     ImageItem = new QGraphicsPixmapItem();
     ImageItem->setZValue(-1);
@@ -153,15 +154,29 @@ void ImageViewer::LoadSetting(QString prefix = "detect0.")
     viewport()->update();
 }
 
+// A fitted image is fully visible, so it needs no scroll bars. Keeping them off
+// also stops a layout loop: with scroll bars as needed, overlay items outside
+// the image can make the fitted scene need scroll bars, which shrink the
+// viewport, which refits smaller, which removes them, and so on.
+void ImageViewer::setFitMode(bool fit)
+{
+    m_fitImage = fit;
+    const auto policy = fit ? Qt::ScrollBarAlwaysOff : Qt::ScrollBarAsNeeded;
+    if (horizontalScrollBarPolicy() != policy)
+        setHorizontalScrollBarPolicy(policy);
+    if (verticalScrollBarPolicy() != policy)
+        setVerticalScrollBarPolicy(policy);
+}
+
 void ImageViewer::ZoomIn(qreal value)
 {
-    m_fitImage = false;
+    setFitMode(false);
     Zoom(qMin<qreal>(12, CurrentZoom * value));
 }
 
 void ImageViewer::ZoomOut(qreal value)
 {
-    m_fitImage = false;
+    setFitMode(false);
     Zoom(qMax<qreal>(0.01, CurrentZoom / value));
 }
 
@@ -186,7 +201,7 @@ void ImageViewer::Zoom(qreal value)
 
 void ImageViewer::FitImage()
 {
-    m_fitImage = true;
+    setFitMode(true);
     if (!ImageItem)
         return;
     const QRectF imageBounds = ImageItem->boundingRect();
@@ -227,7 +242,7 @@ void ImageViewer::SetImage(QPixmap pixmap)
     }
 
     if (pixmap.isNull())
-        m_fitImage = true;
+        setFitMode(true);
     else if (m_fitImage && pixmap.size() != previousSize)
         FitImage();
     if (hadImage != !pixmap.isNull())

@@ -5020,9 +5020,9 @@ void RobotWindow::AddScriptThread()
             !m_detectorBackend.isEmpty() && m_detectorBackend != QStringLiteral("Offline");
         QString error;
         if (!available)
-            error = tr("Select an available source in Object Detector");
+            error = tr("Select an available source in Vision");
         else if (profile != ui->cbSelectedDetecting->currentText())
-            error = tr("Select detector profile %1 in Object Detector").arg(profile);
+            error = tr("Select job %1 in Vision").arg(profile);
         else if (m_detectorTracking)
             error = tr("Stop continuous tracking before requesting a detection list");
         else if (!allowTestMedia && detectorInput() == QStringLiteral("media"))
@@ -5945,7 +5945,7 @@ void RobotWindow::updateModuleTabLabels()
         const char *shortLabel;
     } labels[] = {
         { 0, "Program", "Program" },
-        { 1, "Object Detector", "Vision" },
+        { 1, "Vision", "Vision" },
         { 2, "Geometry", "Geometry" },
         { 3, "Drawing", "Draw" },
     };
@@ -7991,12 +7991,17 @@ void RobotWindow::ExecuteProgram()
     }
     GcodeScript* currentScript = GcodeScripts.at(threadId);
 
-    if (ui->pbExecuteGcodes->isChecked() == false)
+    // Act on what the button shows, not on its toggled check state: the state
+    // updates of a running program re-check it many times a second, so the
+    // check state can disagree with the label at the moment of the click.
+    if (ui->pbExecuteGcodes->property("stopMode").toBool() ||
+        m_pendingGScriptStarts.contains(threadId))
     {
-        QMetaObject::invokeMethod(currentScript, "Stop", Qt::QueuedConnection);
-
+        ui->pbExecuteGcodes->setChecked(true);
+        QMetaObject::invokeMethod(currentScript, "StopAfterCurrentCommand", Qt::QueuedConnection);
         return;
     }
+    ui->pbExecuteGcodes->setChecked(true);
 
     if (m_cellSupervisor && !m_cellSupervisor->automationAllowed()) {
         ui->pbExecuteGcodes->setChecked(false);
@@ -8034,13 +8039,9 @@ void RobotWindow::ExecuteProgram()
 
 void RobotWindow::ClickExecuteButton(bool val)
 {
-    //ui->pbExecuteGcodes->setChecked(val);
-    if (ui->pbExecuteGcodes->isChecked() == false && val == true)
+    const bool stopMode = ui->pbExecuteGcodes->property("stopMode").toBool();
+    if (stopMode != val)
         ui->pbExecuteGcodes->click();
-
-    if (ui->pbExecuteGcodes->isChecked() == true && val == false)
-        ui->pbExecuteGcodes->click();
-    //ui->pbExecuteGcodes->setChecked(val);
 }
 
 void RobotWindow::ImportGcodeFilesFromComputer()
@@ -8272,6 +8273,7 @@ void RobotWindow::UpdateGScriptExecutionState(GcodeScript::ExecutionState state,
                         state == GcodeScript::ExecutionState::Stopping;
     ui->pteGcodeArea->setReadOnly(active);
     ui->pbExecuteGcodes->setChecked(active);
+    ui->pbExecuteGcodes->setProperty("stopMode", active);
     ui->pbExecuteGcodes->setText(active ? tr("Stop") : tr("Run"));
     if (!active)
         ui->pteGcodeArea->setExecutionLine(-1);

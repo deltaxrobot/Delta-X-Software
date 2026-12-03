@@ -135,6 +135,21 @@ set_target_properties(DeltaRobotSoftware PROPERTIES
     MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
 )
 
+# macOS keeps privacy grants (camera) tied to the app's signature. The default
+# linker ad-hoc signature changes with every build, so a grant stops matching
+# and macOS stops asking. Signing with a certificate keeps the grant across
+# rebuilds, e.g. -DDELTAX_MACOS_CODESIGN_IDENTITY="Apple Development: Name (TEAMID)".
+set(DELTAX_MACOS_CODESIGN_IDENTITY "" CACHE STRING
+    "macOS code signing identity for the app bundle (empty: ad-hoc)")
+if(APPLE AND DELTAX_MACOS_CODESIGN_IDENTITY)
+    add_custom_command(TARGET DeltaRobotSoftware POST_BUILD
+        COMMAND codesign --force --sign "${DELTAX_MACOS_CODESIGN_IDENTITY}"
+                --identifier deltaxrobotics.DeltaRobotSoftware --timestamp=none
+                "$<TARGET_BUNDLE_DIR:DeltaRobotSoftware>"
+        COMMENT "Signing DeltaRobotSoftware.app"
+        VERBATIM)
+endif()
+
 include(GNUInstallDirs)
 add_executable(delta-x-cli cli/main.cpp cli/McpStdio.cpp cli/McpStdio.h include/CliProtocol.h)
 find_package(Threads REQUIRED)

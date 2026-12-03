@@ -43,7 +43,7 @@ void RobotWindow::openEncoderPickProbe()
     if (!m_detectorTracking || !TrackingManagerInstance ||
         id < 0 || id >= TrackingManagerInstance->Trackings.size()) {
         QMessageBox::information(this, tr("Encoder Pick Check"),
-            tr("In Object Detector, select the encoder-backed Tracking List and start tracking first."));
+            tr("In Vision, select the encoder-backed tracking list under Output and start tracking first."));
         return;
     }
     const QPointer<Tracking> tracking = TrackingManagerInstance->Trackings.at(id);

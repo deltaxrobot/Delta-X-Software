@@ -12,6 +12,8 @@
 #include <QTabBar>
 #include <stdexcept>
 #include "RobotWindow.h"
+#include "ImageViewer.h"
+#include <QScrollBar>
 #include "ProjectManager.h"
 #include "GScriptCliBridge.h"
 #include "CliProtocol.h"
@@ -198,6 +200,41 @@ private slots:
         QCOMPARE(editor->toPlainText(), source);
         checkRenderedFont();
         QVERIFY(!editor->document()->isUndoAvailable());
+    }
+
+    void fittedImageSettlesWithoutScrollBars()
+    {
+        ImageViewer viewer;
+        viewer.resize(640, 400);
+        viewer.show();
+        QPixmap image(1920, 1200);
+        image.fill(Qt::gray);
+        viewer.SetImage(image);
+        // An overlay a little larger than the image. With scroll bars shown as
+        // needed, fitting then alternated with showing and hiding them.
+        viewer.scene()->addRect(-40, -30, 2000, 1260);
+        viewer.FitImage();
+        QSignalSpy zoomed(&viewer, &ImageViewer::zoomChanged);
+        QStringList unsettled;
+        for (int width = 480; width <= 900; width += 3) {
+            viewer.resize(width, 200 + width / 2);
+            for (int round = 0; round < 10; ++round)
+                QCoreApplication::processEvents();
+            zoomed.clear();
+            for (int round = 0; round < 10; ++round)
+                QCoreApplication::processEvents();
+            if (!zoomed.isEmpty())
+                unsettled << QString::number(width);
+        }
+        QVERIFY2(unsettled.isEmpty(), qPrintable(QStringLiteral("Zoom kept changing at widths ")
+                                                 + unsettled.join(QStringLiteral(", "))));
+        QCOMPARE(viewer.horizontalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
+        QCOMPARE(viewer.verticalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
+        viewer.ZoomIn(1.25);
+        QCOMPARE(viewer.horizontalScrollBarPolicy(), Qt::ScrollBarAsNeeded);
+        QCOMPARE(viewer.verticalScrollBarPolicy(), Qt::ScrollBarAsNeeded);
+        viewer.FitImage();
+        QCOMPARE(viewer.horizontalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
     }
 
     void manualSerialPickerShowsTheLastSuccessfulDevice()
@@ -692,6 +729,34 @@ private slots:
         QVERIFY(objectsScroll);
         QVERIFY(conveyorMap);
         QVERIFY(objectsScroll->isAncestorOf(conveyorMap));
+        // The step bar replaces the settings tabs and picks the tools above the image.
+        const auto steps = window.findChildren<QPushButton*>(QStringLiteral("visionStep"));
+        QCOMPARE(steps.size(), 5);
+        QVERIFY(detectorSettings->tabBar()->isHidden());
+        QCOMPARE(detectorSettings->count(), 5);
+        QCOMPARE(detectorSettings->currentIndex(), 0);
+        QVERIFY(steps.at(0)->isChecked());
+        QVERIFY(detectorSettings->widget(0) == window.ui->saObjectDetecting);
+        QVERIFY(detectorSettings->widget(4) == objectsScroll);
+        QVERIFY(!window.ui->pbCropTool->isHidden() && !window.ui->pbWarpTool->isHidden());
+        QVERIFY(window.ui->pbFilterTool->isHidden() && window.ui->pbCalibrateImageMapping->isHidden() &&
+                window.ui->pbMappingPointTool->isHidden());
+        steps.at(1)->click();
+        QCOMPARE(detectorSettings->currentIndex(), 1);
+        QVERIFY(!window.ui->pbFilterTool->isHidden() && window.ui->pbCropTool->isHidden());
+        // Choosing a step brings back a hidden settings panel.
+        detectorToggle->click();
+        QVERIFY(window.ui->fObjectDetectingTool->isHidden());
+        steps.at(4)->click();
+        QVERIFY(!window.ui->fObjectDetectingTool->isHidden());
+        QVERIFY(detectorSettings->currentWidget() == objectsScroll);
+        QVERIFY(steps.at(4)->isChecked() && !steps.at(1)->isChecked());
+        QVERIFY(!window.ui->pbMappingPointTool->isHidden() && window.ui->pbFilterTool->isHidden());
+        // The job selector sits in the toolbar next to the camera.
+        QVERIFY(window.findChild<QWidget*>(QStringLiteral("detectorToolbar"))
+                    ->isAncestorOf(window.ui->cbSelectedDetecting));
+        QCOMPARE(window.ui->label_191->text(), QStringLiteral("Job"));
+        steps.at(0)->click();
         auto* trackedTools = window.findChild<QWidget*>("trackedTools");
         auto* trackedToolsToggle = window.findChild<QToolButton*>("trackedToolsToggle");
         QVERIFY(trackedTools && trackedToolsToggle && trackedTools->isHidden());
@@ -863,6 +928,8 @@ private slots:
         QVERIFY(coordinates->parentWidget()->testAttribute(Qt::WA_TransparentForMouseEvents));
         window.resize(1100, 720);
         window.ui->twModule->setCurrentWidget(window.ui->tObjectDetecting);
+        // Calibrate XY and Read XY are the tools of the Calibration step.
+        steps.at(2)->click();
         window.show();
         QVERIFY(pipeline->setProjectiveMapping(QTransform(.5, 0, 0, .5, -100, 20), false, QSize(200, 120)));
         QVERIFY(!readXY->isEnabled());

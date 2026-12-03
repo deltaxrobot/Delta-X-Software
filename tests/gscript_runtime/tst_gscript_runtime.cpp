@@ -67,6 +67,7 @@ private slots:
     void robotInfoTimeoutStopsOnlyTheScript();
     void robotInfoTimeoutAfterDeviceActionStillFaults();
     void stopBetweenMovesKeepsMotorsEnabled();
+    void stopAfterCurrentCommandFinishesTheMove();
     void unknownM98FaultsWithoutSendingToDevice();
     void waitUntilObservesRuntimeVariable();
     void waitUntilFaultsOnTimeout();
@@ -1496,6 +1497,66 @@ void GScriptRuntimeTest::stopBetweenMovesKeepsMotorsEnabled()
     script.GetResponse(QStringLiteral("conveyor0"), QStringLiteral("Ok"));
     QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::WaitingForTimer);
     script.Stop();
+    QCOMPARE(commands.last().at(1).toString(), QStringLiteral("M311 0"));
+}
+
+void GScriptRuntimeTest::stopAfterCurrentCommandFinishesTheMove()
+{
+    GcodeScript script;
+    script.ProjectName = scope;
+    script.ID = QStringLiteral("soft_stop");
+    QSignalSpy commands(&script, &GcodeScript::SendGcodeToDevice);
+    QSignalSpy finished(&script, &GcodeScript::ExecutionFinished);
+
+    // First press during a move: no stop command, the move is allowed to
+    // finish, and the next line never runs.
+    script.ExecuteGcode(QStringLiteral("robot0 G01 Y10\nrobot0 G01 Y0\n"), GcodeScript::BEGIN);
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::WaitingForDevice);
+    script.StopAfterCurrentCommand();
+    QVERIFY(script.IsRunning());
+    QCOMPARE(script.State(), GcodeScript::ExecutionState::WaitingForDevice);
+    QCOMPARE(commands.size(), 1);
+    script.GetResponse(QStringLiteral("robot0"), QStringLiteral("Ok"));
+    QCOMPARE(script.State(), GcodeScript::ExecutionState::Idle);
+    QVERIFY(!script.IsRunning());
+    QCOMPARE(commands.size(), 1);
+    QCOMPARE(finished.count(), 1);
+
+    // Second press stops at once, as Stop() does.
+    script.ExecuteGcode(QStringLiteral("robot0 G01 Y10\n"), GcodeScript::BEGIN);
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::WaitingForDevice);
+    script.StopAfterCurrentCommand();
+    script.StopAfterCurrentCommand();
+    QCOMPARE(script.State(), GcodeScript::ExecutionState::Idle);
+    QCOMPARE(commands.last().at(1).toString(), QStringLiteral("M84"));
+
+    // A new run does not inherit the pending stop.
+    const int sent = commands.size();
+    script.ExecuteGcode(QStringLiteral("robot0 G01 Y10\nrobot0 G01 Y0\n"), GcodeScript::BEGIN);
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::WaitingForDevice);
+    script.GetResponse(QStringLiteral("robot0"), QStringLiteral("Ok"));
+    QTRY_COMPARE(commands.size(), sent + 2);
+    QVERIFY(script.IsRunning());
+    script.GetResponse(QStringLiteral("robot0"), QStringLiteral("Ok"));
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::Completed);
+
+    // Between commands (a delay after a robot command): end now, and never
+    // release the robot motors.
+    script.ExecuteGcode(QStringLiteral("robot0 M03\nM98 Pdelay(1000)\n"), GcodeScript::BEGIN);
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::WaitingForDevice);
+    script.GetResponse(QStringLiteral("robot0"), QStringLiteral("Ok"));
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::WaitingForTimer);
+    const int beforeStop = commands.size();
+    script.StopAfterCurrentCommand();
+    QCOMPARE(script.State(), GcodeScript::ExecutionState::Idle);
+    QCOMPARE(commands.size(), beforeStop);
+
+    // A running conveyor is still stopped.
+    script.ExecuteGcode(QStringLiteral("conveyor0 M311 100\nM98 Pdelay(1000)\n"), GcodeScript::BEGIN);
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::WaitingForDevice);
+    script.GetResponse(QStringLiteral("conveyor0"), QStringLiteral("Ok"));
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::WaitingForTimer);
+    script.StopAfterCurrentCommand();
     QCOMPARE(commands.last().at(1).toString(), QStringLiteral("M311 0"));
 }
 

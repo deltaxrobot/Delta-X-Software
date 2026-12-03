@@ -1,7 +1,7 @@
 # Geometry workspace
 
 **Geometry** works with points, vectors, and coordinate transforms. Solving,
-testing and saving a transform does not replace the mapping in Object Detector.
+testing and saving a transform does not replace the mapping in Vision.
 
 ## Points and vectors
 
@@ -19,8 +19,8 @@ testing and saving a transform does not replace the mapping in Object Detector.
 1. Mount the camera securely and select its production resolution in **Devices**.
    Configure lens correction, Perspective and Crop before mapping. Keep
    automatic motion stopped while collecting points.
-2. In **Object Detector**, select the camera and detector profile, then
-   choose **Calibrate XY…**. The dialog stays in Object Detector.
+2. In **Vision**, select the camera and job, then
+   choose **Calibrate XY…**. The dialog stays in Vision.
    Use **4-Point Planar** for a tilted camera on a flat working plane.
    **2-Point Similarity** is for negligible residual perspective and includes
    **Flip image Y** to select the correct handedness.
@@ -35,11 +35,11 @@ testing and saving a transform does not replace the mapping in Object Detector.
    Use several independent locations to validate the full working area; a
    single passing point does not prove the whole plane is accurate.
 5. Choose **Apply mapping** after the independent check passes. This updates
-   mapping for the selected detector profile and camera, including the Cell 3D
+   mapping for the selected job and camera, including the Cell 3D
    coverage. No transform name or named variable is needed. **Cancel** leaves the
    active mapping unchanged. A source or processing change requires a fresh
    frame before applying a draft.
-6. With the live picture in **Object Detector**, use **Read XY** to confirm the
+6. With the live picture in **Vision**, use **Read XY** to confirm the
    active mapping with several known marks. The mapped plane provides XY only;
    teach the actual pick Z separately.
 
@@ -58,7 +58,7 @@ testing and saving a transform does not replace the mapping in Object Detector.
 
 ## Measure the conveyor direction and encoder scale
 
-Open **Object Detector → Settings → Track**. Choose the tracking list under
+Open **Vision → Output**. Choose the tracking list under
 **Send to**, select its **Encoder**, and open **Calibrate belt**.
 
 1. Put a mark on the belt or secure a reference part so it cannot slide or
@@ -79,7 +79,7 @@ Open **Object Detector → Settings → Track**. Choose the tracking list under
    and encoder reading in **Check**. Compare the reported error with the
    cell’s tolerance. Take another reading if the belt slips against the encoder
    roller or the reference moves on the belt.
-5. Click **Save & apply**, then **Start tracking**. **Objects → Tracked**
+5. Click **Save & apply**, then **Start tracking**. **Run → Tracked**
    and G-Script use the same positions. The conveyor map shows the belt
    direction and the current tracking bounds.
 
@@ -95,7 +95,7 @@ the measured belt calibration again.
 
 ## Tracking settings
 
-Open **Object Detector → Track → Tracking runtime…** to configure the
+Open **Vision → Output → Tracking runtime…** to configure the
 tracked-object list, encoder, direction, and real-time queue limits.
 
 ## Recalibrate when

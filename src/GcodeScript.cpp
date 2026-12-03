@@ -756,6 +756,7 @@ void GcodeScript::ExecuteGcode(QString gcodes, int startMode)
 
     SetGcodeScript(gcodes);
     ++executionGeneration;
+    stopAfterReply = false;
     isRunning = true;
     SoftwareManager::GetInstance()->ScriptStarted();
     setExecutionState(ExecutionState::Running, "Program running");
@@ -994,6 +995,11 @@ void GcodeScript::GetResponse(QString deviceId, QString response)
             transmitMsg.clear();
         }
         releaseDeviceLease(deviceId);
+        if (stopAfterReply) {
+            setExecutionState(ExecutionState::Stopping, "Stopping program");
+            finishExecution(false, "GScript execution stopped.", ExecutionState::Idle);
+            return;
+        }
         setExecutionState(ExecutionState::Running, "Device response received");
         TransmitNextGcode();
     }
@@ -1147,6 +1153,35 @@ void GcodeScript::Stop()
     finishExecution(true, "GScript execution stopped.", ExecutionState::Idle);
 }
 
+void GcodeScript::StopAfterCurrentCommand()
+{
+    if (!isRunning) {
+        setExecutionState(ExecutionState::Idle, "Ready");
+        return;
+    }
+    const bool robotActive = transmitDeviceId.startsWith(QLatin1String("robot"));
+    // First press: let the robot finish the command it is running (a move ends
+    // at its target, so the position stays known), then end the program
+    // without releasing the motors. A second press stops at once.
+    if (stopAfterReply) {
+        Stop();
+        return;
+    }
+    if (robotActive && State() == ExecutionState::WaitingForDevice) {
+        stopAfterReply = true;
+        emit LogMessage(QStringLiteral("Stop requested: finishing the current robot command."));
+        setExecutionState(ExecutionState::WaitingForDevice,
+                          QStringLiteral("Stopping after the current robot command. "
+                                         "Press Stop again to stop now."));
+        return;
+    }
+    // Not waiting on the robot: end now. A robot whose last command already
+    // replied is left as it is; other devices (conveyors, sliders) still get
+    // their stop command.
+    setExecutionState(ExecutionState::Stopping, "Stopping program");
+    finishExecution(!robotActive, "GScript execution stopped.", ExecutionState::Idle);
+}
+
 void GcodeScript::setExecutionState(ExecutionState state, const QString& message)
 {
     executionState.store(state, std::memory_order_release);
@@ -1206,6 +1241,7 @@ void GcodeScript::finishExecution(bool abortActiveMotion, const QString& detail,
     }
 
     isRunning = false;
+    stopAfterReply = false;
     ++executionGeneration;
     QVariantList keptValues;
     {
@@ -3143,7 +3179,7 @@ bool GcodeScript::executeCurrentStatement()
                         if (isSignalConnected(QMetaMethod::fromSignal(&GcodeScript::DetectRequest)))
                             emit DetectRequest(request, profile, media);
                         else
-                            GetDetectionList(request, 0, {{"Error", QStringLiteral("This runner has no Object Detector")}});
+                            GetDetectionList(request, 0, {{"Error", QStringLiteral("This runner has no Vision module")}});
                         return true;
                     }
                     const auto list = vars.readGroupScoped(ProjectName, "VisionLists." + name(0));

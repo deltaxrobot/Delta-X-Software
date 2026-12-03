@@ -24,8 +24,8 @@ MVS and pylon are optional. Delta X Software checks each runtime independently a
    depends on the camera, driver, and processing load. For the capture size,
    **Auto** keeps the camera driver's default instead of forcing its highest
    resolution. **Connected** appears only after the first frame arrives.
-4. Click **Use in Detector**, or select the same camera under **Object Detector →
-   Detector input** and start acquisition. Choosing a camera does not open or
+4. Click **Use in Vision**, or select the same camera in the **Vision** toolbar and
+   start the preview. Choosing a camera does not open or
    close the device. USB and phone inputs share one local connection slot:
    disconnect the previous local camera before connecting a different one.
 
@@ -33,7 +33,7 @@ MVS and pylon are optional. Delta X Software checks each runtime independently a
 to the tracking list. Imported images and videos are always preview-only. To
 track a live camera, choose the destination under **Send to**, calibrate the
 input, and click **Start tracking**. For a tilted view of a flat conveyor, open
-**Object Detector → Calibrate XY…**, select **4-Point Planar** and capture an image. Click each
+**Vision → Calibration → Calibrate XY…**, select **4-Point Planar** and capture an image. Click each
 reference on the frozen processing image and enter the corresponding robot
 XY in the same row. Drag a numbered marker to refine it. Use **Verify point**
 with measured XY, then click **Apply mapping**. Check additional independent points across
@@ -42,7 +42,7 @@ invalidates the calibration.
 
 ### Sample the object color
 
-In **Object Detector**, use **Find Blobs** or **Find Circles** and open
+In **Vision**, use **Find Blobs** or **Find Circles** and open
 **Filter**. The dialog freezes a processed camera frame. Drag a close box
 around one entire representative object in **Source**; leave some background
 visible around it. The filter learns the dominant color and measures the short
@@ -63,7 +63,7 @@ even lighting and separate touching objects for a clear sample.
 
 ### Straighten a tilted image
 
-In **Object Detector → Perspective…**, click **Detect board**. Auto mode infers
+In **Vision → Image → Perspective…**, click **Detect board**. Auto mode infers
 the inner-corner counts of a standard chessboard and recognizes the Delta X
 4×4 and 8×8 ChArUco layouts where OpenCV provides ArUco support. Confirm the
 numbered outline before applying. If the board has moved, use **Refresh image**.
@@ -97,7 +97,7 @@ unavailable, close other apps using the camera and click **Refresh**.
 3. Open **Devices → Add device → GigE / USB3 Vision camera** and review each backend status.
 4. Click Refresh. Entries identify the vendor, model, transport and serial
    number. GigE entries also show their current IP address.
-5. Connect and test Single Shot. Then select that camera under **Detector input**
+5. Connect and test Single Shot. Then select that camera in the **Vision** toolbar
    and use the detector's acquisition controls.
 
 ## Calibration and Cell 3D

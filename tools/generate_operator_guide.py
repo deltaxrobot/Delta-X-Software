@@ -869,7 +869,7 @@ def build_document():
             "On Robot, add robot0, robot1, and so on; select the controller COM port, baud rate, model, and degrees of freedom.",
             "On Conveyor, add conveyor0 and select direct G-code control or robot output according to the wiring design.",
             "On Encoder, add encoder0, select the X/Y axis, link conveyor0 when required, and enable Active.",
-            "In Object Detector, create detect0, select Webcam / Industrial Camera / Images / Socket, and attach tracking0.",
+            "In Vision, create the job detect0, select Webcam / Industrial Camera / Images / Socket, and attach tracking0.",
         ],
         decimal_abs,
     )
@@ -907,7 +907,7 @@ def build_document():
 
     section_heading(doc, "6. Camera and Image-Region Calibration")
     add_body(doc, "Fix resolution, focus, exposure, ROI, and camera position before collecting points. Any resize, crop, or warp change after calibration invalidates the matrix.")
-    add_image(doc, CROPS / "camera_calibration.png", "Figure 7 - Object Detector image view, camera tools, and Calibration panel", 6.3)
+    add_image(doc, CROPS / "camera_calibration.png", "Figure 7 - Vision image view, camera tools, and Calibration panel", 6.3)
     doc.add_paragraph("6.1 Correct perspective with a chessboard", style="Heading 2")
     add_steps(
         doc,

@@ -5,10 +5,48 @@ semantic versioning after the first governed public release.
 
 ## Unreleased
 
+## [2.2.0] - 2026-12-03
+
+### Changed
+
+- **Stop** on a running program now finishes the robot move in progress and
+  then stops the program, without an emergency stop. The button shows that the
+  program is stopping; press **Stop** again to stop at once. A conveyor that
+  the program started is still turned off.
+- **Object Detector** is now **Vision**, and a detector profile is now a
+  **Job**, selected at the left of the Vision toolbar. Job names such as
+  `detect0` and all G-Script vision commands are unchanged.
+- Vision setup follows five steps shown above the image: **Image**, **Parts**,
+  **Calibration**, **Output** and **Run**. Each step shows whether it is ready
+  or needs attention, and the tools above the image belong to the selected
+  step. These steps replace the Detect, Camera, Track and Objects tabs.
+- When tracking cannot start, **Start tracking** opens the step that is
+  missing and shows the reason. The **Run** step shows the same reason with a
+  button that goes to the step to fix. Requirements are now checked in step
+  order: camera, calibration, tracking list, belt.
+
+### Fixed
+
+- The camera image no longer freezes the app at some panel sizes. While the
+  image is fitted to the view, scroll bars stay hidden, so fitting can no
+  longer alternate with showing and hiding them.
+
 ### Added
 
 - Windows x64 per-user setup with a Start menu shortcut and an Apps & features
   entry. It needs no administrator access and uses the existing in-app updater.
+- **Multi-Tool** Vision jobs find several kinds of parts in one image, each
+  with its own tool and type number, for example one Color Blob tool per color.
+  See `docs/detector-tools.md`.
+- **Geometry** workspace for saved points, vectors and camera-to-robot
+  transforms. See `docs/point-tool-calibration.md`.
+- **Encoder Pick Check** records how well the encoder predicts a pick position
+  on a moving belt, as CSV, without moving the robot.
+  See `docs/encoder-pick-check.md`.
+- **Web Control** opens phone access from the desktop with a QR code, and
+  **Turn off phone access** closes it again.
+- Example program `script-example/robot-workshop/04-table-color-sort.gcode`
+  for sorting parts by color on a table.
 
 ## [2.1.1] - 2026-12-02
 

@@ -173,7 +173,7 @@ public:
             m_tabs->setTabEnabled(1, true);
             m_tabs->setCurrentIndex(1);
             transform = candidate;
-            m_status->setText(tr("Full frame preserved. Apply to use this view in Object Detector."));
+            m_status->setText(tr("Full frame preserved. Apply to use this view in Vision."));
             updateControls();
         });
         connect(find, &QPushButton::clicked, this, [this, cols, rows, specifySize] {

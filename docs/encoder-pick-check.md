@@ -12,7 +12,7 @@ uses the normal encoder reads already made by Detector tracking.
    corresponding signed millimetres in Tracking. Configure the belt vector in
    the same XY coordinates as the detector's calibration. A **Virtual Encoder**
    is supported for rehearsal only; its CSV rows have `source=virtual`.
-2. In **Object Detector**, select the camera and calibrate XY on the surface
+2. In **Vision**, select the camera and calibrate XY on the surface
    where the camera sees the top of the part. Check several independent points.
    Under **Send to**, choose the Tracking List that uses this encoder and start
    **Tracking**, not **Preview**. Set a frame rate that the camera and detector

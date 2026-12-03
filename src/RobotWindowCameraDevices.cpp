@@ -109,24 +109,19 @@ void RobotWindow::refreshDetectorControls()
 {
     if (!m_detectorStatus)
         return;
-    QString blocked;
-    const bool live = detectorHasLiveInput();
-    const bool ready = m_detectorBackend != "Offline" && !m_detectorBackend.isEmpty();
-    const int target = detectorTrackingTarget();
-    if (!live)
-        blocked = ready && detectorInput() == images ? tr("Test media is preview only")
-                                                     : tr("Connect your camera in Devices");
-    else if (target < 0)
-        blocked = tr("Select a tracking target");
-    else if (!m_imagePipelineController->hasValidMapping())
-        blocked = tr("Calibrate the camera before tracking");
-    else if (needsBeltCalibration(target))
-        blocked = tr("Recalibrate the belt for this encoder");
-    else if (!cameraEditsAllowed())
-        blocked = tr("A program is controlling the cell");
-    m_detectorTrackingButton->setEnabled(m_detectorTracking || blocked.isEmpty());
+    const auto inputs = visionInputs();
+    m_visionState = VisionWorkflow::evaluate(inputs);
+    const QString& blocked = m_visionState.blocked;
+    const bool ready = inputs.sourceReady;
+    const int target = inputs.trackingTarget;
+    // A blocked button stays clickable when a step can fix the problem: the
+    // click opens that step instead of starting.
+    const int fix = m_visionState.blockedStep;
+    m_detectorTrackingButton->setEnabled(m_detectorTracking || blocked.isEmpty() || fix >= 0);
     m_detectorTrackingButton->setToolTip(blocked.isEmpty()
-        ? tr("Send detections to the selected tracking list.") : blocked);
+        ? tr("Send detections to the selected tracking list.")
+        : fix >= 0 ? tr("%1. Click to open the %2 step.").arg(blocked, VisionWorkflow::title(fix))
+                   : blocked);
     m_detectorTrackingButton->setText(m_detectorTracking ? tr("Stop tracking") : tr("Start tracking"));
     ui->cbTrackingThreadForCamera->setEnabled(!m_detectorTracking && cameraEditsAllowed());
     ui->pbClearDetectObjects->setEnabled(target >= 0 && ObjectModel->rowCount() > 0 &&
@@ -141,7 +136,7 @@ void RobotWindow::refreshDetectorControls()
     const QString filterLabel = multiTool ? tr("Tools…") : tr("Filter");
     ui->pbFilterTool->setAccessibleName(filterLabel);
     ui->pbFilterTool->setText(m_compactDetectorTools ? QString() : filterLabel);
-    ui->pbFilterTool->setToolTip(multiTool ? tr("Configure the tools in this detector profile.")
+    ui->pbFilterTool->setToolTip(multiTool ? tr("Configure the tools in this job.")
                                           : tr("Box one object to sample its color and size."));
     ui->pbFilterTool->setEnabled(ready && !m_detectorTracking && cameraEditsAllowed() &&
         ui->cbDetectingAlgorithm->currentText() != QStringLiteral("External Script"));
@@ -153,15 +148,9 @@ void RobotWindow::refreshDetectorControls()
     ui->pbStartAcquisition->setChecked(preview);
     ui->pbStartAcquisition->setEnabled(ready);
     ui->pbStartAcquisition->setToolTip(tr("Show detections without reading the encoder or updating tracking."));
-    const bool trackingReady = m_detectorTracking && m_detectorTrackingHealth == "READY";
-    const QString status = m_detectorTracking
-        ? (trackingReady ? tr("Tracking") : tr("Waiting for data"))
-        : preview ? tr("Preview") : ready ? tr("Paused") : tr("Offline");
-    const QString detail = m_detectorTracking
-        ? (trackingReady ? tr("Tracking active · %1").arg(ui->cbTrackingThreadForCamera->currentText())
-                         : usesCameraMotion(target) ? tr("Waiting for consistent camera motion")
-                                                    : tr("Waiting for detections and encoder"))
-        : blocked.isEmpty() && preview ? tr("Preview only") : blocked;
+    const bool trackingReady = inputs.trackingReady;
+    const QString status = m_visionState.steps[VisionWorkflow::Run].summary;
+    const QString detail = m_visionState.runDetail;
     m_detectorStatus->setText(m_detectorFault.isEmpty() ? status : tr("Camera issue"));
     m_detectorStatus->setToolTip(m_detectorFault.isEmpty() ? detail : m_detectorFault);
     UiTheme::setStatusRole(m_detectorStatus, trackingReady && m_detectorFault.isEmpty()
@@ -191,6 +180,9 @@ void RobotWindow::startDetectorTracking(bool start)
     m_detectorTrackingHealth.clear();
     m_detectorTracking = true;
     m_runningDetectorTrackingId = target;
+    // Show the Run page, but leave a settings panel the user has hidden alone.
+    if (m_visionPages)
+        m_visionPages->setCurrentIndex(VisionWorkflow::Run);
     showTrackedObjectList(true);
     CameraTimer.start(usesCameraMotion(target) ? qRound(1000.0 / detectorCameraMotionFps(target))
                                              : qBound(10, ui->leCaptureInterval->text().toInt(), 10000));
@@ -344,7 +336,7 @@ void RobotWindow::setupCameraDevices(QMenu* menu)
     m_cameraDeviceAction = new QPushButton(tr("Connect"), m_cameraDevicePage);
     m_cameraDeviceAction->setObjectName("cameraDeviceConnect");
     UiTheme::setControlRole(m_cameraDeviceAction, QStringLiteral("primary"));
-    m_cameraUseInDetector = new QPushButton(tr("Use in Detector"), m_cameraDevicePage);
+    m_cameraUseInDetector = new QPushButton(tr("Use in Vision"), m_cameraDevicePage);
     connect(m_cameraDeviceAction, &QPushButton::clicked, this, &RobotWindow::connectCameraDevice);
     connect(m_cameraUseInDetector, &QPushButton::clicked, this,
             [this]
@@ -390,12 +382,11 @@ void RobotWindow::setupCameraDevices(QMenu* menu)
     runControls->setAttribute(Qt::WA_StyledBackground);
     m_detectorCamera = new QComboBox(runControls);
     m_detectorCamera->setObjectName("detectorCamera");
-    m_detectorCamera->setAccessibleName(tr("Detector camera"));
+    m_detectorCamera->setAccessibleName(tr("Vision camera"));
     m_detectorCamera->setToolTip(tr("Add and connect cameras in Devices, then select one here."));
     m_detectorCamera->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     m_detectorCamera->setMinimumContentsLength(10);
     m_detectorCamera->setMaximumWidth(340);
-    ui->label_191->setText(tr("Profile"));
     ui->label_6->setText(tr("Send to"));
     ui->cbTrackingThreadForCamera->setToolTip(tr("Tracking list fed only while tracking is active."));
     ui->frame_13->hide();
@@ -421,6 +412,13 @@ void RobotWindow::setupCameraDevices(QMenu* menu)
     runRow->addWidget(m_detectorTrackingButton);
     runRow->addStretch();
     connect(m_detectorTrackingButton, &QPushButton::clicked, this, [this] {
+        // While something is missing, the button leads to the step that fixes it.
+        if (!m_detectorTracking && !m_visionState.blocked.isEmpty()) {
+            if (m_visionState.blockedStep >= 0)
+                selectVisionStep(m_visionState.blockedStep);
+            statusBar()->showMessage(m_visionState.blocked, 5000);
+            return;
+        }
         startDetectorTracking(!m_detectorTracking);
     });
     connect(ui->cbTrackingThreadForCamera, &QComboBox::currentIndexChanged, this, [this] {

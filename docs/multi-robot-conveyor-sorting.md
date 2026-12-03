@@ -65,7 +65,7 @@ The lifecycle is `TENTATIVE -> CONFIRMED -> CLAIMED -> PICKED`; temporarily miss
 1. Fix resolution, focus, exposure, and ROI before collecting points. Any later resize or crop invalidates the matrix.
 2. Use Warp/Perspective to flatten the belt plane when the camera is oblique.
 3. Place measured references in `C`, enter camera-image/robot-workspace pairs in
-   **Object Detector → Calibrate XY…**, verify a separate reference, then use
+   **Vision → Calibration → Calibrate XY…**, verify a separate reference, then use
    **Apply mapping**.
 4. The 2-point similarity transform supports rotation, uniform scale, and translation. Use **Interpolated Multi-Point Mapping** with references across the ROI when residual distortion remains or higher accuracy is required.
 5. Validate with points that were not used to fit, especially near every ROI corner. Record maximum and RMS error.

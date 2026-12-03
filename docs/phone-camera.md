@@ -37,7 +37,7 @@ local CA from the phone's trust store revokes trust for this local setup.
 In **Devices**, open the saved phone camera and choose **Connect → Start pairing**.
 Scan the QR and tap **Start camera** on the phone.
 The pairing window closes when the phone has granted camera access and paired.
-Choose **Use in Detector** or select the phone under **Detector input**.
+Choose **Use in Vision** or select the phone in the **Vision** toolbar.
 The normal Capture / Acquisition controls and capture requests from G-Script
 then use the phone. Choose rear/front camera and resolution on the phone before
 starting. Stop sharing and pair again to change these controls. Keep the page in the foreground;

@@ -289,7 +289,7 @@ RobotWindow::HomographyEditorState* RobotWindow::createHomographyEditor(
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, pane);
         editor->apply = buttons->addButton(tr("Apply mapping"), QDialogButtonBox::ApplyRole);
         editor->apply->setObjectName("detectorXYApplyMapping");
-        editor->apply->setToolTip(tr("Apply the verified XY mapping to the selected camera and detector profile."));
+        editor->apply->setToolTip(tr("Apply the verified XY mapping to the selected camera and job."));
         connect(buttons, &QDialogButtonBox::rejected, quickDialog, &QDialog::reject);
         layout->addWidget(buttons);
     } else {
@@ -304,9 +304,9 @@ RobotWindow::HomographyEditorState* RobotWindow::createHomographyEditor(
         editor->save = new QPushButton(tr("Save as variable"), pane);
         editor->save->setObjectName("geometrySaveTransform");
         editor->save->setToolTip(tr("Write a Geometry.Transforms variable without changing the Detector."));
-        editor->apply = new QPushButton(tr("Use in Detector"), pane);
+        editor->apply = new QPushButton(tr("Use in Vision"), pane);
         editor->apply->setObjectName("geometryUseInDetector");
-        editor->apply->setToolTip(tr("Use the saved, verified mapping for this camera and detector profile."));
+        editor->apply->setToolTip(tr("Use the saved, verified mapping for this camera and job."));
         actions->addWidget(editor->save, 1, 0);
         actions->addWidget(editor->apply, 1, 1, Qt::AlignLeft);
         layout->addLayout(actions);
@@ -495,7 +495,7 @@ void RobotWindow::refreshMappingEditor(HomographyEditorState* editor)
     else if (editor->waiting)
         editor->status->setText(tr("Capturing image…"));
     else if (!currentFrame)
-        editor->status->setText(available ? tr("Capture an image for this detector input.") : tr("Select an available source in Object Detector."));
+        editor->status->setText(available ? tr("Capture an image for this detector input.") : tr("Select an available source in Vision."));
     else if (editor->applied)
         editor->status->setText(tr("Active in this Detector."));
     else if (editor->verify->isChecked() && !editor->checkPixel)

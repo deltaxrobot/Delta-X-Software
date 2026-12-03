@@ -61,6 +61,7 @@
 #include <qfiledialog.h>
 #include <qmath.h>
 #include "QtMatrixCompat.h"
+#include "VisionWorkflow.h"
 
 // ========== OPENCV INCLUDES ==========
 #include <opencv2/opencv.hpp>
@@ -622,6 +623,17 @@ private:
     bool m_holdingDetectorView = false;
     QLabel* m_readXYReadout = nullptr;
     bool m_compactDetectorTools = false;
+    // Vision step bar: one button per setup step, driving the settings pages.
+    QTabWidget* m_visionPages = nullptr;
+    QList<QAbstractButton*> m_visionStepButtons;
+    QList<QLabel*> m_visionStepMarks;
+    QList<QLabel*> m_visionStepSummaries;
+    QWidget* m_visionNotice = nullptr;
+    QLabel* m_visionNoticeText = nullptr;
+    QPushButton* m_visionNoticeJump = nullptr;
+    QLabel* m_visionCalibrationStatus = nullptr;
+    VisionWorkflow::State m_visionState;
+    int m_visionPartCount = 0;
     std::optional<QPointF> m_readXYPoint;
     bool m_readXYHasFrame = false;
     bool m_readXYPinned = false;
@@ -691,6 +703,12 @@ private:
     void setupDetectorWorkspace(QWidget* toolbar);
     void setupReadXY(QWidget* overlay);
     void updateDetectorImageTools();
+    QWidget* createVisionStepBar();
+    int visionStep() const;
+    void selectVisionStep(int step);
+    void refreshVisionSteps();
+    VisionWorkflow::Inputs visionInputs() const;
+    void updateVisionState();
     void refreshReadXYAvailability();
     void updateReadXYReadout();
     void clearReadXYPoint();
