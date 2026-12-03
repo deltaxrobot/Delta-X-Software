@@ -74,6 +74,16 @@ private slots:
         QVERIFY(!isTrustedDownload(QUrl("https://github.com:444/asset")));
         QVERIFY(!isTrustedDownload(QUrl("https://user@github.com/asset")));
     }
+
+    void setupAssetDoesNotReplaceTheUpdateZip()
+    {
+        Package package;
+        auto setup = asset();
+        setup["name"] = "DeltaRobotSoftware-2.1.1-windows-x64-setup.exe";
+        QVERIFY(inspectRelease(release({setup}), &package) == Status::Unavailable);
+        QVERIFY(inspectRelease(release({setup, asset()}), &package) == Status::Available);
+        QVERIFY(package.url.path().endsWith("/DeltaRobotSoftware-2.1.1-windows-x64.zip"));
+    }
 };
 
 QTEST_APPLESS_MAIN(UpdateReleaseTest)

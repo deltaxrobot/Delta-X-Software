@@ -5,6 +5,11 @@ semantic versioning after the first governed public release.
 
 ## Unreleased
 
+### Added
+
+- Windows x64 per-user setup with a Start menu shortcut and an Apps & features
+  entry. It needs no administrator access and uses the existing in-app updater.
+
 ## [2.1.1] - 2026-12-02
 
 ### Fixed

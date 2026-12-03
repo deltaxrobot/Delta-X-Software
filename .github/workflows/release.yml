@@ -102,7 +102,7 @@ jobs:
       - name: Build application
         run: cmake --build --preset developer-release --parallel 4
 
-      - name: Create and verify public package
+      - name: Create verified Windows ZIP and setup
         id: package
         shell: pwsh
         run: |
@@ -115,12 +115,23 @@ jobs:
             -QtLicenseDirectory $env:DELTA_X_QT_LICENSES
           $archive = "$packageDirectory.zip"
           Compress-Archive -Path "$packageDirectory\*" -DestinationPath $archive -CompressionLevel Optimal
-          $archiveHash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          $hashFile = "$archive.sha256"
-          Set-Content -LiteralPath $hashFile -Encoding ASCII `
-            -Value "$archiveHash  $([IO.Path]::GetFileName($archive))"
+          $setup = Join-Path $PWD "dist\DeltaRobotSoftware-$version-windows-x64-setup.exe"
+          $nsis = & .\tools\install-nsis.ps1
+          & .\tools\build-windows-installer.ps1 -PackageDirectory $packageDirectory -NsisCompiler $nsis -OutputFile $setup
+          foreach ($file in $archive, $setup) {
+            $digest = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+            Set-Content -LiteralPath "$file.sha256" -Encoding ASCII -Value "$digest  $([IO.Path]::GetFileName($file))"
+          }
           "archive=$archive" | Out-File $env:GITHUB_OUTPUT -Append
-          "hash-file=$hashFile" | Out-File $env:GITHUB_OUTPUT -Append
+          "setup=$setup" | Out-File $env:GITHUB_OUTPUT -Append
+          "package-directory=$packageDirectory" | Out-File $env:GITHUB_OUTPUT -Append
+
+      - name: Test installed Windows package lifecycle
+        shell: pwsh
+        env:
+          DELTAX_SETUP_TEST_EXE: ${{ steps.package.outputs.setup }}
+          DELTAX_SETUP_TEST_PAYLOAD: ${{ steps.package.outputs.package-directory }}
+        run: python -m unittest discover -s tests/tooling -p test_windows_installer.py -v
 
       - name: Upload verified package
         uses: actions/upload-artifact@v4
@@ -128,7 +139,9 @@ jobs:
           name: DeltaRobotSoftware-windows-x64
           path: |
             ${{ steps.package.outputs.archive }}
-            ${{ steps.package.outputs.hash-file }}
+            ${{ steps.package.outputs.archive }}.sha256
+            ${{ steps.package.outputs.setup }}
+            ${{ steps.package.outputs.setup }}.sha256
           if-no-files-found: error
           retention-days: 30
 
@@ -143,22 +156,25 @@ jobs:
           $version = (Get-Content VERSION.txt -Raw).Trim()
           $tag = $env:RELEASE_TAG
           $archive = "${{ steps.package.outputs.archive }}"
-          $checksum = "${{ steps.package.outputs.hash-file }}"
+          $setup = "${{ steps.package.outputs.setup }}"
+          $files = @($setup, "$setup.sha256", $archive, "$archive.sha256")
           $draft = gh release view $tag --json isDraft 2>$null
           if ($LASTEXITCODE -eq 0) {
             if (-not ($draft | ConvertFrom-Json).isDraft) { throw "Release $tag is already published." }
           } else {
-            gh release create $tag --draft --verify-tag --generate-notes --title "Delta X Software $version"
+            $download = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/$([IO.Path]::GetFileName($setup))"
+            $notes = "**Windows x64:** [Download the per-user installer]($download). No administrator access required. The ZIP remains available as a portable option."
+            gh release create $tag --draft --verify-tag --generate-notes --notes $notes --title "Delta X Software $version"
             if ($LASTEXITCODE -ne 0) { throw 'Could not create release draft.' }
           }
-          gh release upload $tag $archive $checksum --clobber
+          gh release upload $tag @files --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Release upload failed.' }
           $releaseId = gh release view $tag --json databaseId --jq .databaseId
           if ($LASTEXITCODE -ne 0 -or $releaseId -notmatch '^\d+$') { throw 'Could not find the release draft ID.' }
           $uploaded = gh api "repos/$env:GITHUB_REPOSITORY/releases/$releaseId"
           if ($LASTEXITCODE -ne 0) { throw 'Could not verify uploaded release.' }
           $assets = ($uploaded | ConvertFrom-Json).assets
-          foreach ($file in $archive, $checksum) {
+          foreach ($file in $files) {
             $asset = @($assets | Where-Object { $_.name -eq [IO.Path]::GetFileName($file) })
             $digest = 'sha256:' + (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($asset.Count -ne 1 -or $asset[0].state -ne 'uploaded' -or $asset[0].digest -ne $digest) {

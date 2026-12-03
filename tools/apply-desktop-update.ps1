@@ -42,7 +42,7 @@ function Assert-Package([string]$base, [string]$version) {
         $metadata.version -ne $version -or $metadata.sourceDirty -ne $false -or
         $metadata.industrialCameraPluginIncluded -ne $false -or
         [IO.File]::ReadAllText((Safe-Path $base 'VERSION.txt')).Trim() -ne $version) {
-        throw 'The installation or update is not the expected official portable release.'
+        throw 'The installation or update is not the expected official Windows release.'
     }
 }
 
@@ -133,7 +133,7 @@ try {
         $exists = [IO.File]::Exists($destination)
         if ($exists -and $relative -ne 'SHA256SUMS.txt' -and
             (-not $previous.ContainsKey($relative) -or (Get-Digest $destination) -ne $previous[$relative])) {
-            if ($relative -match '^(docs|gcode|examples|models)/') { continue }
+            if ($relative -match '^(docs|gcode|examples|models|script-example)/') { continue }
             if ($next.ContainsKey($relative)) { throw "A locally modified file blocks the update: $relative" }
             continue
         }
@@ -172,6 +172,20 @@ try {
     }
 } finally {
     if ($null -ne $lock) { $lock.Dispose() }
+}
+
+if ($success) {
+    try {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(
+            'Software\Microsoft\Windows\CurrentVersion\Uninstall\DeltaXSoftware', $true)
+        if ($null -ne $key) {
+            try {
+                if ($key.GetValue('InstallLocation') -eq $root) { $key.SetValue('DisplayVersion', $newVersion) }
+            } finally { $key.Dispose() }
+        }
+    } catch {
+        # Apps & features is informational and must not block an installed update.
+    }
 }
 
 try { [IO.File]::WriteAllText($env:DELTAX_UPDATE_RESULT, $message) } catch {}

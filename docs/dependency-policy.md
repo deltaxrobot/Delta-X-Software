@@ -34,3 +34,8 @@ The Windows packager follows the same boundary. Vendor camera runtimes are
 excluded by default and require both an explicit directory and the
 `-AcknowledgeVendorRuntimeLicense` switch. This acknowledgement records an
 operator decision; it does not grant redistribution rights.
+
+Release maintainers update the NSIS entry in `config/dependencies.json`.
+`tools/install-nsis.ps1` verifies the upstream archive before extracting the
+release-only compiler. Setup uses the zlib-licensed stub and zlib compression;
+the ZIP and running desktop do not depend on NSIS.

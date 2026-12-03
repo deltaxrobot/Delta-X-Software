@@ -148,7 +148,7 @@ void VersionManager::check(bool manual)
         case UpdateRelease::Status::Available:
             if (canInstall()) download();
             else showResult(tr("Delta X %1 is available. In-app installation requires the official "
-                               "Windows x64 portable package in a writable folder.").arg(m_package.version), m_manual);
+                               "Windows x64 setup or portable package in a writable folder.").arg(m_package.version), m_manual);
             break;
         }
     });
