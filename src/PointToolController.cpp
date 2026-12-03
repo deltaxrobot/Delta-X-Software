@@ -104,102 +104,12 @@ bool PointToolController::calculateMappingMatrix()
     m_lastMappingTransform = result.transform;
     m_lastMappingMatrix = result.matrix;
     
-    // Update global variables for compatibility
-    if (m_parent) {
-        m_parent->m_currentMappingTransform = result.transform;
-        m_parent->m_currentMappingMatrix = result.matrix;
-    }
-
-    // Store in VariableManager
-    QHash<QString, QVariant> mappingValues;
-    mappingValues.insert("MappingTransform", QVariant::fromValue(result.transform));
-    mappingValues.insert("MappingMatrix", QVariant::fromValue(result.matrix));
-    const QString detecting = m_parent->ui->cbSelectedDetecting->currentText().isEmpty()
-        ? QStringLiteral("tracking0") : m_parent->ui->cbSelectedDetecting->currentText();
-    const QString qualityPrefix = detecting + QStringLiteral(".Calibration.Mapping.");
-    mappingValues.insert(qualityPrefix + QStringLiteral("IsValid"), true);
-    mappingValues.insert(qualityPrefix + QStringLiteral("Method"), QStringLiteral("Two-point similarity"));
-    mappingValues.insert(qualityPrefix + QStringLiteral("RmsError"), result.rmsError);
-    mappingValues.insert(qualityPrefix + QStringLiteral("MaxError"), result.maxError);
-    mappingValues.insert(qualityPrefix + QStringLiteral("Scale"), result.scale);
-    mappingValues.insert(qualityPrefix + QStringLiteral("RotationDegrees"),
-                         qRadiansToDegrees(result.rotationRadians));
-    mappingValues.insert(qualityPrefix + QStringLiteral("PointCount"), 2);
-    mappingValues.insert(qualityPrefix + QStringLiteral("UpdatedAt"),
-                         QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
-    VariableManager::instance().updateBatchScoped(m_parent->ProjectName, mappingValues);
-
     // Update display
     updateDisplayLabel(m_parent->ui->lbMatrixDisplay, result.displayText);
     
     showSuccess(QString("Similarity transform solved: scale %1, rotation %2 deg")
                     .arg(result.scale, 0, 'f', 6)
                     .arg(qRadiansToDegrees(result.rotationRadians), 0, 'f', 3));
-    return true;
-}
-
-bool PointToolController::calculatePerspectiveMatrix()
-{
-    if (!m_parent) {
-        showError("Controller not properly initialized");
-        return false;
-    }
-
-    QPointF sourcePoints[4], targetPoints[4];
-    
-    // Validate and extract four camera-image reference points.
-    if (!validateAndExtractPoint2D(m_parent->ui->lePerspectiveSourcePoint1X, m_parent->ui->lePerspectiveSourcePoint1Y, sourcePoints[0], "Camera-image reference 1") ||
-        !validateAndExtractPoint2D(m_parent->ui->lePerspectiveSourcePoint2X, m_parent->ui->lePerspectiveSourcePoint2Y, sourcePoints[1], "Camera-image reference 2") ||
-        !validateAndExtractPoint2D(m_parent->ui->lePerspectiveSourcePoint3X, m_parent->ui->lePerspectiveSourcePoint3Y, sourcePoints[2], "Camera-image reference 3") ||
-        !validateAndExtractPoint2D(m_parent->ui->lePerspectiveSourcePoint4X, m_parent->ui->lePerspectiveSourcePoint4Y, sourcePoints[3], "Camera-image reference 4")) {
-        return false;
-    }
-    
-    // Validate and extract four robot-workspace reference points.
-    if (!validateAndExtractPoint2D(m_parent->ui->lePerspectiveDestinationPoint1X, m_parent->ui->lePerspectiveDestinationPoint1Y, targetPoints[0], "Robot-workspace reference 1") ||
-        !validateAndExtractPoint2D(m_parent->ui->lePerspectiveDestinationPoint2X, m_parent->ui->lePerspectiveDestinationPoint2Y, targetPoints[1], "Robot-workspace reference 2") ||
-        !validateAndExtractPoint2D(m_parent->ui->lePerspectiveDestinationPoint3X, m_parent->ui->lePerspectiveDestinationPoint3Y, targetPoints[2], "Robot-workspace reference 3") ||
-        !validateAndExtractPoint2D(m_parent->ui->lePerspectiveDestinationPoint4X, m_parent->ui->lePerspectiveDestinationPoint4Y, targetPoints[3], "Robot-workspace reference 4")) {
-        return false;
-    }
-
-    // Perform calculation
-    auto result = m_calculator->calculatePerspectiveMatrix(sourcePoints, targetPoints);
-    
-    if (!result.isValid) {
-        showError(result.errorMessage);
-        return false;
-    }
-
-    // Store results
-    m_lastPerspectiveMatrix = result.matrix;
-    
-    // Update global variables for compatibility
-    if (m_parent) {
-        m_parent->m_currentPerspectiveMatrix = result.matrix;
-    }
-
-    // Store in VariableManager
-    QHash<QString, QVariant> perspectiveValues;
-    perspectiveValues.insert(QStringLiteral("PerspectiveMatrix"), QVariant::fromValue(result.matrix));
-    perspectiveValues.insert(QStringLiteral("PerspectiveTransform"), QVariant::fromValue(result.qtTransform));
-    const QString detecting = m_parent->ui->cbSelectedDetecting->currentText().isEmpty()
-        ? QStringLiteral("tracking0") : m_parent->ui->cbSelectedDetecting->currentText();
-    const QString qualityPrefix = detecting + QStringLiteral(".Calibration.Perspective.");
-    perspectiveValues.insert(qualityPrefix + QStringLiteral("IsValid"), true);
-    perspectiveValues.insert(qualityPrefix + QStringLiteral("RmsError"), result.rmsError);
-    perspectiveValues.insert(qualityPrefix + QStringLiteral("MaxError"), result.maxError);
-    perspectiveValues.insert(qualityPrefix + QStringLiteral("ConditionNumber"), result.conditionNumber);
-    perspectiveValues.insert(qualityPrefix + QStringLiteral("PointCount"), 4);
-    perspectiveValues.insert(qualityPrefix + QStringLiteral("UpdatedAt"),
-                             QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
-    VariableManager::instance().updateBatchScoped(m_parent->ProjectName, perspectiveValues);
-
-    // Update display
-    updateDisplayLabel(m_parent->ui->lbPointMatrixDisplay, result.displayText);
-    showSuccess(QString("Planar homography solved: RMS %1, condition %2")
-                    .arg(result.rmsError, 0, 'f', 4)
-                    .arg(result.conditionNumber, 0, 'g', 5));
     return true;
 }
 
@@ -231,18 +141,6 @@ bool PointToolController::calculateVector()
     // Store result
     m_lastCalculatedVector = result.vector;
     
-    // Update global variables for compatibility
-    if (m_parent) {
-        m_parent->m_currentCalculatedVector = result.vector;
-    }
-
-    // Store in VariableManager
-    QString vectorName = m_parent->ui->leVectorName->text().trimmed();
-    if (!vectorName.isEmpty()) {
-        VariableManager::instance().updateVarScoped(
-            m_parent->ProjectName, vectorName, QVariant::fromValue(result.vector));
-    }
-
     // Update UI with results
     setFormattedValue(m_parent->ui->leVectorX, result.vector.x());
     setFormattedValue(m_parent->ui->leVectorY, result.vector.y());
@@ -269,7 +167,7 @@ bool PointToolController::calculateTestPoint()
 
     const QVector3D testPoint3D(testPoint.x(), testPoint.y(), 0.0f);
 
-    if (shouldUseCloudMapping()) {
+    if (matrixName.isEmpty() && shouldUseCloudMapping()) {
         CloudPointMapper* mapper = m_cloudPointController->getMapper();
         const CloudPointMapper::MappingResult cloudResult = mapper->transformImageToReal(
             testPoint3D, mapper->defaultInterpolationMethod());

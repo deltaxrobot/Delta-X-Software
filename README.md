@@ -19,10 +19,12 @@ Contributor entry points: [contribution guide](CONTRIBUTING.md),
 
 ## Quick start
 
-On Windows, install the [official x64 portable package](https://github.com/deltaxrobot/Delta-X-Software/releases/latest)
-in a writable folder. Starting with 2.1.1, use **Help > Check for Updates** or
-enable automatic downloads in **Help > Update Settings**. Verified updates
-install inside the app after a confirmed restart.
+On Windows, run the x64 setup EXE from [GitHub Releases](https://github.com/deltaxrobot/Delta-X-Software/releases/latest)
+when offered. Setup installs for your Windows account without administrator
+access. The portable ZIP is also available; extract it to a writable folder.
+Starting with 2.1.1, use **Help > Check for Updates** or enable automatic
+downloads in **Help > Update Settings**. Verified updates install inside the
+app after a confirmed restart.
 
 The repository provides one entry point for Windows, Ubuntu, and macOS:
 
@@ -124,7 +126,7 @@ Operator documentation is available directly in **G-Script -> Help** and from th
 relevant workspaces. The main commissioning guides are
 [Cell 3D: placing project devices](docs/cell-3d.md),
 `docs/gscript-runtime.md`, `docs/point-tool-calibration.md`,
-`docs/multi-robot-conveyor-sorting.md`, `docs/camera-gige-usb3.md`,
+`docs/multi-robot-conveyor-sorting.md`, [Encoder Pick Check](docs/encoder-pick-check.md), `docs/camera-gige-usb3.md`,
 [Phone Camera setup](docs/phone-camera.md), and
 `docs/external-vision.md`. The source-derived controller baseline and hardware
 inspection checklist for this firmware snapshot are in the

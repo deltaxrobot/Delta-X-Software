@@ -1,5 +1,9 @@
 # Vision-Only Moving Conveyor Pick and Place
 
+If a physical encoder is available, start with the
+[Encoder Pick Check](../../docs/encoder-pick-check.md). It compares predicted
+contact XY with later encoder measurements and never commands motion.
+
 ## Isolated test: pick from an existing tracking list
 
 [track-list-pick-test.gcode](track-list-pick-test.gcode) starts after object creation. It neither captures images nor changes camera state. It tests `claimObject` → process the selected UID → `completeObject` → next UID with the current runtime.

@@ -102,6 +102,43 @@ const QString deviceShareKey = QStringLiteral("Layout/DeviceWidthFraction");
 constexpr double defaultDeviceShare = 0.375;
 constexpr int compactWindowWidth = 1380;
 constexpr int workspaceHandleWidth = 30;
+constexpr bool showCell3DWorkspace = false;
+
+QList<QPair<QString, QHostAddress>> webControlNetworks()
+{
+    struct Candidate { QString name; QHostAddress address; int priority; };
+    QList<Candidate> candidates;
+    const QRegularExpression virtualNetwork(
+        "virtual|vethernet|vmware|hyper-v|docker|wsl|tailscale|zerotier|vpn|wireguard",
+        QRegularExpression::CaseInsensitiveOption);
+    for (const auto& interface : QNetworkInterface::allInterfaces()) {
+        const auto flags = interface.flags();
+        if (!(flags & QNetworkInterface::IsUp) || !(flags & QNetworkInterface::IsRunning) ||
+            (flags & QNetworkInterface::IsLoopBack))
+            continue;
+        const auto name = interface.humanReadableName();
+        int priority = interface.type() == QNetworkInterface::Wifi ? 0
+                     : interface.type() == QNetworkInterface::Ethernet ? 1 : 2;
+        if (virtualNetwork.match(name).hasMatch())
+            priority = 3;
+        for (const auto& entry : interface.addressEntries()) {
+            if (SocketConnectionManager::isPrivateWebAddress(entry.ip()))
+                candidates.append({name, entry.ip(), priority});
+        }
+    }
+    std::stable_sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) {
+        return a.priority < b.priority;
+    });
+    QList<QPair<QString, QHostAddress>> result;
+    QSet<QHostAddress> seen;
+    for (const auto& candidate : candidates) {
+        if (seen.contains(candidate.address))
+            continue;
+        seen.insert(candidate.address);
+        result.append({candidate.name, candidate.address});
+    }
+    return result;
+}
 
 QString programPathKey(const QString& path)
 {
@@ -1241,13 +1278,8 @@ void RobotWindow::InitSocketConnection()
     QStringList ipAndPort = ui->leIP->text().split(":");
     QString port = ipAndPort.at(1);
 
-    const bool allowPhone = networkSettings.value(QStringLiteral("Network/AllowWebControlLan"), false).toBool();
-    const QString webAddress = allowPhone
-        ? networkSettings.value(QStringLiteral("Network/WebControlAddress"),
-                                SocketConnectionManager::printLocalIpAddresses()).toString()
-        : QStringLiteral("127.0.0.1");
     ConnectionManager = new SocketConnectionManager(localIP, port.toInt(), nullptr, 5000,
-                                                      webAddress.trimmed().isEmpty() ? "127.0.0.1" : webAddress.trimmed());
+                                                      QStringLiteral("127.0.0.1"));
     ConnectionManager->ProjectName = ProjectName;
     ConnectionManager->setIndexFileName(QStringLiteral("Jogging.html"));
     const auto readStep = [this](const QString& device) {
@@ -1328,53 +1360,75 @@ void RobotWindow::InitSocketConnection()
         ui->leIP->setReadOnly(true);
     });
 
-    connect(ui->pbOpenWebControl, &QPushButton::clicked, this, [this, allowPhone]()
+    connect(ui->pbOpenWebControl, &QPushButton::clicked, this, [this]
     {
-        const auto url = ConnectionManager->controlUrl();
-        const bool phoneReady = !url.isEmpty() && !QHostAddress(url.host()).isLoopback();
+        auto* manager = ConnectionManager;
+        const auto networks = webControlNetworks();
         QDialog dialog(this);
+        dialog.setObjectName("webControlPairDialog");
         dialog.setWindowTitle(tr("Web Control"));
-        dialog.setMinimumWidth(360);
-        auto* form = new QFormLayout(&dialog);
-        auto* heading = new QLabel(phoneReady ? tr("Pair a phone") : tr("Local Web Control"), &dialog);
+        dialog.setMinimumWidth(392);
+        auto* layout = new QVBoxLayout(&dialog);
+        layout->setContentsMargins(18, 16, 18, 16);
+        layout->setSpacing(10);
+        auto* heading = new QLabel(tr("Control from your phone"), &dialog);
         heading->setProperty("robotSectionTitle", true);
-        form->addRow(heading);
-        auto* hint = new QLabel(url.isEmpty() ? tr("Web Control could not start. Check the configured network address.") :
-            phoneReady ? tr("On the same Wi-Fi, scan the QR to open the controls.") :
-                         tr("Use the local browser, or enable LAN access for a phone."), &dialog);
+        layout->addWidget(heading);
+        auto* hint = new QLabel(tr("On the same private network, scan with your phone’s camera."), &dialog);
         hint->setWordWrap(true);
-        form->addRow(hint);
-        auto* address = new QLineEdit(url.toString(), &dialog);
-        address->setReadOnly(true);
-        form->addRow(tr("Address"), address);
+        layout->addWidget(hint);
 
-        auto* qrLabel = new QLabel(&dialog);
-        qrLabel->setAlignment(Qt::AlignCenter);
-        qrLabel->setAccessibleName(tr("Web Control pairing QR code"));
-        qrLabel->hide();
-        form->addRow(qrLabel);
+        auto* network = new QComboBox(&dialog);
+        network->setObjectName("webControlNetwork");
+        network->setAccessibleName(tr("Network adapter"));
+        network->setToolTip(tr("Choose the network your phone uses. Changing it disconnects paired phones."));
+        for (const auto& [name, address] : networks)
+            network->addItem(tr("%1 · %2").arg(name, address.toString()), address.toString());
+        const auto previous = QSettings().value(QStringLiteral("Network/WebControlAddress")).toString();
+        if (const int index = network->findData(previous); index >= 0)
+            network->setCurrentIndex(index);
+        network->setVisible(network->count() > 1);
+        layout->addWidget(network);
+
+        auto* qr = new QLabel(&dialog);
+        qr->setObjectName("webControlQr");
+        qr->setAccessibleName(tr("Web Control pairing QR"));
+        qr->setAlignment(Qt::AlignCenter);
+        qr->setMinimumHeight(248);
+        qr->hide();
+        layout->addWidget(qr);
         auto* state = new QLabel(&dialog);
-        state->setAlignment(Qt::AlignCenter);
+        state->setObjectName("webControlPairState");
         state->setWordWrap(true);
-        form->addRow(state);
+        state->setAlignment(Qt::AlignCenter);
+        layout->addWidget(state);
+
         auto* actions = new QHBoxLayout;
         auto* renew = new QPushButton(tr("New QR"), &dialog);
-        auto* copy = new QPushButton(tr("Copy pairing link"), &dialog);
-        auto* open = new QPushButton(tr("Open browser"), &dialog);
+        auto* copy = new QPushButton(tr("Copy link"), &dialog);
+        auto* open = new QPushButton(tr("Open on desktop"), &dialog);
+        renew->setObjectName("webControlRenew");
+        copy->setObjectName("webControlCopy");
+        renew->setEnabled(!networks.isEmpty());
+        copy->setEnabled(false);
+        open->setEnabled(!manager->controlUrl().isEmpty());
         actions->addWidget(renew);
         actions->addWidget(copy);
         actions->addWidget(open);
-        form->addRow(actions);
-        UiTheme::setControlRole(phoneReady ? renew : open, QStringLiteral("primary"));
-        renew->setVisible(phoneReady);
-        open->setEnabled(!url.isEmpty());
+        layout->addLayout(actions);
 
-        auto* lan = new QCheckBox(tr("Allow phone access on a trusted LAN (restart required)"), &dialog);
-        lan->setChecked(QSettings().value(QStringLiteral("Network/AllowWebControlLan"), allowPhone).toBool());
-        connect(lan, &QCheckBox::toggled, &dialog, [](bool enabled) {
-            QSettings().setValue(QStringLiteral("Network/AllowWebControlLan"), enabled);
-        });
-        form->addRow(lan);
+        auto* footer = new QHBoxLayout;
+        auto* turnOff = new QPushButton(tr("Turn off phone access"), &dialog);
+        turnOff->setObjectName("webControlTurnOff");
+        turnOff->setEnabled(false);
+        auto* close = new QPushButton(tr("Close"), &dialog);
+        close->setAutoDefault(false);
+        footer->addWidget(turnOff);
+        footer->addStretch();
+        footer->addWidget(close);
+        layout->addLayout(footer);
+        UiTheme::prepareForm(&dialog);
+        UiTheme::setControlRole(renew, QStringLiteral("primary"));
 
         QUrl pairUrl;
         QTimer expiry;
@@ -1382,63 +1436,85 @@ void RobotWindow::InitSocketConnection()
         const auto clear = [&](const QString& text) {
             expiry.stop();
             pairUrl.clear();
-            qrLabel->clear();
-            qrLabel->hide();
+            qr->clear();
+            qr->hide();
             copy->setEnabled(false);
+            copy->setText(tr("Copy link"));
             state->setText(text);
         };
         const auto generate = [&] {
-            if (url.isEmpty()) return;
-            auto* manager = ConnectionManager;
-            QMetaObject::invokeMethod(manager, [&] { pairUrl = manager->issueControlPairingLink(); },
-                                      Qt::BlockingQueuedConnection);
-            if (pairUrl.isEmpty()) return;
-            copy->setText(tr("Copy pairing link"));
+            clear(QString());
+            if (network->count() == 0) {
+                state->setText(tr("Connect this computer to the same private network as your phone."));
+                return;
+            }
+            const QHostAddress address(network->currentData().toString());
+            QMetaObject::invokeMethod(manager, [&] {
+                if (!manager->enablePhoneControl(address).isEmpty())
+                    pairUrl = manager->issueControlPairingLink(true);
+            }, Qt::BlockingQueuedConnection);
+            turnOff->setEnabled(!pairUrl.isEmpty());
+            if (pairUrl.isEmpty()) {
+                state->setText(tr("Phone access could not start on this network. Try another adapter."));
+                return;
+            }
+            renew->setText(tr("New QR"));
             copy->setEnabled(true);
             expiry.start(SocketConnectionManager::ControlPairingLifetimeMs);
-            state->setText(tr("One scan · Valid for 2 minutes"));
+            state->setText(tr("One phone per QR · Expires in 2 minutes"));
 #if CV_VERSION_MAJOR > 4 || (CV_VERSION_MAJOR == 4 && \
     (CV_VERSION_MINOR > 5 || (CV_VERSION_MINOR == 5 && CV_VERSION_REVISION >= 5)))
-            if (phoneReady) {
-                try {
-                    cv::Mat qr;
-                    cv::QRCodeEncoder::create()->encode(pairUrl.toString(QUrl::FullyEncoded).toStdString(), qr);
-                    const QImage data(qr.data, qr.cols, qr.rows, int(qr.step), QImage::Format_Grayscale8);
-                    QImage framed(qr.cols + 8, qr.rows + 8, QImage::Format_RGB32);
+            try {
+                cv::Mat matrix;
+                cv::QRCodeEncoder::create()->encode(pairUrl.toString(QUrl::FullyEncoded).toStdString(), matrix);
+                if (!matrix.empty()) {
+                    const QImage data(matrix.data, matrix.cols, matrix.rows, int(matrix.step), QImage::Format_Grayscale8);
+                    QImage framed(matrix.cols + 8, matrix.rows + 8, QImage::Format_RGB32);
                     framed.fill(Qt::white);
                     QPainter painter(&framed);
                     painter.drawImage(4, 4, data);
                     painter.end();
                     const int pixels = framed.width() * qMax(1, 250 / framed.width());
-                    qrLabel->setPixmap(QPixmap::fromImage(framed).scaled(pixels, pixels, Qt::KeepAspectRatio,
-                                                                         Qt::FastTransformation));
-                    qrLabel->show();
-                } catch (const cv::Exception&) {
-                    state->setText(tr("QR is unavailable. Use the pairing link."));
+                    qr->setPixmap(QPixmap::fromImage(framed).scaled(pixels, pixels, Qt::KeepAspectRatio,
+                                                                   Qt::FastTransformation));
+                    qr->show();
+                    return;
                 }
+            } catch (const cv::Exception&) {
+                // The pairing link still works on builds without a QR encoder.
             }
-#else
-            if (phoneReady) state->setText(tr("QR is unavailable. Use the pairing link."));
 #endif
+            state->setText(tr("QR is unavailable. Use Copy link instead."));
         };
         connect(renew, &QPushButton::clicked, &dialog, generate);
+        connect(network, &QComboBox::currentIndexChanged, &dialog, [&] {
+            QSettings().setValue(QStringLiteral("Network/WebControlAddress"), network->currentData());
+            generate();
+        });
         connect(copy, &QPushButton::clicked, &dialog, [&] {
             if (pairUrl.isEmpty()) return;
             QApplication::clipboard()->setText(pairUrl.toString(QUrl::FullyEncoded));
             copy->setText(tr("Link copied"));
         });
         connect(open, &QPushButton::clicked, &dialog, [&] {
-            if (!phoneReady || pairUrl.isEmpty()) generate();
-            if (!pairUrl.isEmpty()) QDesktopServices::openUrl(pairUrl);
+            QUrl desktopUrl;
+            QMetaObject::invokeMethod(manager, [&] { desktopUrl = manager->issueControlPairingLink(); },
+                                      Qt::BlockingQueuedConnection);
+            if (!desktopUrl.isEmpty()) QDesktopServices::openUrl(desktopUrl);
         });
-        connect(&expiry, &QTimer::timeout, &dialog, [&] {
-            clear(phoneReady ? tr("QR expired. Select New QR.") : tr("Pairing link expired."));
+        connect(turnOff, &QPushButton::clicked, &dialog, [&] {
+            QMetaObject::invokeMethod(manager, [manager] { manager->disablePhoneControl(); },
+                                      Qt::BlockingQueuedConnection);
+            clear(tr("Phone access is off."));
+            turnOff->setEnabled(false);
+            renew->setText(tr("Enable phone access"));
         });
-        connect(ConnectionManager, &SocketConnectionManager::controlPairingRedeemed, &dialog, [&] {
-            clear(phoneReady ? tr("Pairing complete. Select New QR to pair another device.") : tr("Pairing complete."));
+        connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
+        connect(&expiry, &QTimer::timeout, &dialog, [&] { clear(tr("QR expired. Select New QR.")); });
+        connect(manager, &SocketConnectionManager::controlPairingRedeemed, &dialog, [&](bool phone) {
+            if (phone) clear(tr("Phone connected. Select New QR to pair another phone."));
         });
-        copy->setEnabled(false);
-        if (!url.isEmpty()) generate();
+        generate();
         dialog.exec();
     });
 }
@@ -1550,6 +1626,10 @@ void RobotWindow::InitObjectDetectingModule()
         });
         connect(m_imagePipelineController, &ImagePipelineController::externalFrameReady,
                 ConnectionManager, &SocketConnectionManager::sendVisionFrame);
+        connect(CameraInstance, &Camera::CaptureFailed, m_imagePipelineController,
+                [pipeline = m_imagePipelineController](int target, quint64 request, const QString& reason) {
+            if (target == VisionFrame::DetectionRequest) pipeline->failDetectionRequest(request, reason);
+        });
     } else {
         connect(CameraInstance, SIGNAL(GotImage(cv::Mat)), ImageProcessingInstance->GetNode("GetImageNode"), SLOT(Input(cv::Mat)));
     }
@@ -1609,7 +1689,7 @@ void RobotWindow::InitObjectDetectingModule()
             ui->gvImageViewer->SelectNoTool();
         }
     });
-    connect(ui->pbCalibrateImageMapping, &QPushButton::clicked, this, &RobotWindow::openTwoPointCalibration);
+    connect(ui->pbCalibrateImageMapping, &QPushButton::clicked, this, &RobotWindow::openDetectorXYCalibration);
     connect(ui->pbCropTool, &QPushButton::clicked, [=](bool checked)
     {
         EditImage(ui->pbWarpTool->isChecked(), ui->pbCropTool->isChecked());
@@ -2772,7 +2852,7 @@ void RobotWindow::ShowGScriptTemplateWizard()
 
     QFormLayout* form = new QFormLayout;
     QComboBox* role = new QComboBox(&dialog);
-    role->addItems({tr("Vision / tracking worker"), tr("Robot pick worker")});
+    role->addItems({tr("Vision / tracking worker"), tr("Robot pick worker"), tr("Tabletop color sorting")});
     QSpinBox* trackingId = new QSpinBox(&dialog);
     trackingId->setRange(0, 999);
     QSpinBox* loopDelay = new QSpinBox(&dialog);
@@ -2817,8 +2897,18 @@ void RobotWindow::ShowGScriptTemplateWizard()
     const QList<QWidget*> robotFields = {
         robotId, typeFilter, minX, maxX, minY, maxY, vacuumFeedback, vacuumVariable
     };
-    auto updateRole = [role, loopDelay, robotFields, vacuumFeedback, vacuumVariable]() {
+    auto updateRole = [role, form, trackingId, loopDelay, robotFields, vacuumFeedback, vacuumVariable, explanation, this]() {
         const bool robotWorker = role->currentIndex() == 1;
+        const bool tabletop = role->currentIndex() == 2;
+        auto fields = robotFields;
+        fields << trackingId << loopDelay;
+        for (auto* field : fields) {
+            field->setVisible(!tabletop);
+            if (auto* label = form->labelForField(field)) label->setVisible(!tabletop);
+        }
+        explanation->setText(tabletop
+            ? tr("Starts in camera-only mode. Set up Detector Tools and verify calibrated XY before enabling motion.")
+            : tr("Generate a safe starting point. Calibration variables, zones, poses and limits must still be verified on the real cell."));
         loopDelay->setEnabled(!robotWorker);
         for (QWidget* field : robotFields)
             field->setEnabled(robotWorker);
@@ -2847,6 +2937,15 @@ void RobotWindow::ShowGScriptTemplateWizard()
     if (role->currentIndex() == 0) {
         generated = GScriptEditorSupport::visionTemplate(
             trackingId->value(), loopDelay->value());
+    } else if (role->currentIndex() == 2) {
+        QFile sample(QStringLiteral(":/script-example/robot-workshop/04-table-color-sort.gcode"));
+        if (!sample.open(QIODevice::ReadOnly)) {
+            QMessageBox::warning(this, tr("G-Script templates"), tr("The tabletop example is not available."));
+            return;
+        }
+        generated = QString::fromUtf8(sample.readAll());
+        generated.replace(QStringLiteral("\"detect0\""),
+                          QStringLiteral("\"%1\"").arg(ui->cbSelectedDetecting->currentText()));
     } else {
         GScriptRobotTemplateOptions options;
         options.trackingId = trackingId->value();
@@ -3105,7 +3204,6 @@ void RobotWindow::InitEvents()
     });
 
     connect(ui->pbCalculateMappingMatrixTool, SIGNAL(clicked(bool)), this, SLOT(CalculateMappingMatrixTool()));
-    connect(ui->pbCalculatePointMatrixTool, SIGNAL(clicked(bool)), this, SLOT(CalculatePointMatrixTool()));
     connect(ui->pbCalculateTestPoint, SIGNAL(clicked(bool)), this, SLOT(CalculateTestPoint()));
     connect(ui->pbCalVector, SIGNAL(clicked(bool)), this, SLOT(CalculateVector()));
 
@@ -3159,109 +3257,12 @@ void RobotWindow::InitEvents()
         }
     });
 
-    connect(ui->pbAddMappingMatrix, &QPushButton::clicked, [=]()
-    {
-        QString prefix = ProjectName + "." + ui->cbSelectedTracking->currentText() + ".";
-
-        QString transformString = QString("%1,%2,%3,%4,%5,%6,%7,%8,%9")
-                .arg(m_currentMappingTransform.m11())
-                .arg(m_currentMappingTransform.m12())
-                .arg(m_currentMappingTransform.m13())
-                .arg(m_currentMappingTransform.m21())
-                .arg(m_currentMappingTransform.m22())
-                .arg(m_currentMappingTransform.m23())
-                .arg(m_currentMappingTransform.m31())
-                .arg(m_currentMappingTransform.m32())
-                .arg(m_currentMappingTransform.m33());
-
-        VariableManager::instance().updateVar(prefix + ui->leMatrixName->text(), m_currentMappingTransform);
-        VariableManager::instance().updateVar(prefix + ui->leMatrixName->text() + "String", transformString);
-
-        if (!isItemExit(ui->lwMappingMatrixList, ui->leMatrixName->text())) {
-            ui->lwMappingMatrixList->addItem(ui->leMatrixName->text());
-        }
-    });
-
-    connect(ui->pbAddPointMatrix, &QPushButton::clicked, [=]()
-    {
-        QString prefix = ProjectName + "." + ui->cbSelectedTracking->currentText() + ".";
-
-        std::vector<double> matrixArray;
-        matrixArray.assign(m_currentPerspectiveMatrix.begin<double>(), m_currentPerspectiveMatrix.end<double>());
-
-        // T?o m?t QVariant t? m?ng v� luu tr? ma tr?n
-        QVariant matrixVariant = QVariant::fromValue(matrixArray);
-
-        VariableManager::instance().updateVar(prefix + ui->lePointMatrixName->text(), matrixVariant);
-
-        if (!isItemExit(ui->lwPointMatrixList, ui->lePointMatrixName->text()))
-        {
-            ui->lwPointMatrixList->addItem(ui->lePointMatrixName->text());
-        }
-    });
-
-    connect(ui->pbAddVector, &QPushButton::clicked, [=]()
-    {
-        m_currentCalculatedVector.setX(ui->leVectorX->text().toFloat());
-        m_currentCalculatedVector.setY(ui->leVectorY->text().toFloat());
-        m_currentCalculatedVector.setZ(ui->leVectorZ->text().toFloat());
-
-        QString prefix = ProjectName + "." + ui->cbSelectedTracking->currentText() + ".";
-
-        VariableManager::instance().updateVar(prefix + ui->leVectorName->text(), QVector3D(m_currentCalculatedVector.x(), m_currentCalculatedVector.y(), m_currentCalculatedVector.z()));
-
-        if (!isItemExit(ui->lwVectorList, ui->leVectorName->text())) {
-            ui->lwVectorList->addItem(ui->leVectorName->text());
-        }
-
-    });
-
-
-    connect(ui->pbAddVariablePoint, &QPushButton::clicked, [=]()
-    {
-        const int selectedEncoderID = ui->cbSelectedTracking->currentIndex();
-        if (!TrackingManagerInstance || selectedEncoderID < 0 ||
-            selectedEncoderID >= TrackingManagerInstance->Trackings.count())
-            return;
-
-        float x = ui->leObjectX->text().isEmpty() ? QRandomGenerator::global()->generate() % 1000 : ui->leObjectX->text().toFloat();
-        float y = ui->leObjectY->text().isEmpty() ? QRandomGenerator::global()->generate() % 1000 : ui->leObjectY->text().toFloat();
-        float z = ui->leObjectZ->text().isEmpty() ? QRandomGenerator::global()->generate() % 1000 : ui->leObjectZ->text().toFloat();
-
-        std::default_random_engine generator;  // You can seed it if you want: generator(seed);
-        std::uniform_int_distribution<int> distribution(-180, 180);
-        int angle = distribution(generator);
-
-        if (ui->leObjectListName->text() ==
-            TrackingManagerInstance->Trackings.at(selectedEncoderID)->GetListName())
-        {
-            QVector3D position(x, y, z);
-            ObjectInfo object(-1, 0, position, 20, 40, angle); // UID will be assigned automatically
-
-            // Add object directly to TrackedObjects (allows multiple objects)
-            TrackingManagerInstance->AddObjectToTracking(ui->leObjectListName->text(), object);
-        }
-        else
-        {
-            QString listName = ui->leObjectListName->text();
-            int counter = VariableManager::instance().getVarScoped(ProjectName, listName + ".Count", 0).toInt();
-            const QString objectName = QString("%1.%2.").arg(listName).arg(counter);
-            QHash<QString, QVariant> values;
-            values.insert(objectName + "X", x);
-            values.insert(objectName + "Y", y);
-            values.insert(objectName + "Z", z);
-            values.insert(objectName + "W", 20);
-            values.insert(objectName + "L", 40);
-            values.insert(objectName + "A", angle);
-            values.insert(listName + ".Count", counter + 1);
-            VariableManager::instance().updateBatchScoped(ProjectName, values);
-        }
-    });
 
     // ---- Object Detector Add Object Panel ----
     connect(ui->pbAddObjectHere, &QPushButton::clicked, this, &RobotWindow::AddObjectAtPosition);
     connect(ui->pbAddRandomObject, &QPushButton::clicked, this, &RobotWindow::AddRandomObject);
     connect(ui->pbClearAllObjects, &QPushButton::clicked, this, &RobotWindow::ClearAllTrackedObjects);
+    connect(ui->pbEncoderPickProbe, &QPushButton::clicked, this, &RobotWindow::openEncoderPickProbe);
 
     // ---- Setting ----
 
@@ -5013,6 +5014,34 @@ void RobotWindow::AddScriptThread()
             [this](){ StartContinuousCapture(true); });
     connect(GcodeScriptThread, &GcodeScript::CaptureCamera, CameraInstance, &Camera::GeneralCapture);
     connect(GcodeScriptThread, &GcodeScript::CaptureAndDetectRequest, CameraInstance, &Camera::CaptureAndDetect);
+    connect(GcodeScriptThread, &GcodeScript::DetectRequest, this,
+            [this, GcodeScriptThread](quint64 request, const QString& profile, bool allowTestMedia) {
+        const bool available = CameraInstance && m_imagePipelineController && !sceneVisionKey().isEmpty() &&
+            !m_detectorBackend.isEmpty() && m_detectorBackend != QStringLiteral("Offline");
+        QString error;
+        if (!available)
+            error = tr("Select an available source in Object Detector");
+        else if (profile != ui->cbSelectedDetecting->currentText())
+            error = tr("Select detector profile %1 in Object Detector").arg(profile);
+        else if (m_detectorTracking)
+            error = tr("Stop continuous tracking before requesting a detection list");
+        else if (!allowTestMedia && detectorInput() == QStringLiteral("media"))
+            error = tr("Select a live camera, or explicitly opt in to test media");
+        else if (!m_imagePipelineController->prepareDetectionRequest(request))
+            error = tr("Too many camera requests are pending");
+        if (!error.isEmpty()) {
+            QMetaObject::invokeMethod(GcodeScriptThread, [GcodeScriptThread, request, error] {
+                GcodeScriptThread->GetDetectionList(request, 0, {{"Error", error}});
+            }, Qt::QueuedConnection);
+            return;
+        }
+        QMetaObject::invokeMethod(CameraInstance, [camera = CameraInstance, request,
+                                                 epoch = m_cameraInputEpoch, allowTestMedia] {
+            camera->CaptureDetection(request, epoch, allowTestMedia);
+        }, Qt::QueuedConnection);
+    });
+    connect(m_imagePipelineController, &ImagePipelineController::detectionListReady,
+            GcodeScriptThread, &GcodeScript::GetDetectionList, Qt::QueuedConnection);
 
     connect(GcodeScriptThread, &GcodeScript::GetObjectsRequest, TrackingManagerInstance, &TrackingManager::GetObjectsInArea);
     connect(GcodeScriptThread, &GcodeScript::GetObjectsCorrelatedRequest,
@@ -5304,7 +5333,9 @@ void RobotWindow::LoadTrackingThread()
         ui->cbTrackingEncoderSource->setCurrentText(encoder);
     ui->cbReverseEncoderValue->setChecked(VariableManager::instance().getVarScoped(
         ProjectName, QStringLiteral("tracking%1.ReverseEncoder").arg(id), false).toBool());
-    ui->leVectorName->setText(tracking->GetVectorName());
+    ui->leVelocityVector->setText(VariableManager::instance().getVarScoped(
+        ProjectName, QStringLiteral("tracking%1.DirectionVariable").arg(id),
+        QStringLiteral("#tracking0.Vector1")).toString());
     if (m_scene) {
         refreshSceneTrackingSelector();
         m_scene->setTrackingObjects(tracking->getTrackedObjectsCopy(), QStringLiteral("robot0"));
@@ -5644,6 +5675,8 @@ void RobotWindow::LoadObjectDetectorSetting()
         UpdateCircleParameters();
     else
         ui->cbDetectingAlgorithm->setCurrentText(algorithm);
+    if (ui->cbDetectingAlgorithm->currentText() == QLatin1String(DetectorTools::Mode))
+        refreshDetectorToolProfile();
 
     ui->lePythonUrl->setText(
         VariableManager::instance()
@@ -5913,7 +5946,7 @@ void RobotWindow::updateModuleTabLabels()
     } labels[] = {
         { 0, "Program", "Program" },
         { 1, "Object Detector", "Vision" },
-        { 2, "Calibration", "Calibrate" },
+        { 2, "Geometry", "Geometry" },
         { 3, "Drawing", "Draw" },
     };
 
@@ -6114,285 +6147,8 @@ void RobotWindow::makeCollapsibleGroup(QGroupBox* group,
 
 void RobotWindow::setupPointToolWorkspace()
 {
-    if (!ui || !ui->fPointTool ||
-        ui->fPointTool->property("pointToolWorkspaceReady").toBool()) {
+    if (!ui || !ui->fPointTool || m_geometryPages)
         return;
-    }
-
-    auto* toolLayout = qobject_cast<QVBoxLayout*>(ui->fPointTool->layout());
-    if (!toolLayout)
-        return;
-
-    ui->fPointTool->setProperty("pointToolWorkspaceReady", true);
-    ui->wPointTool->setMinimumHeight(0);
-    ui->wPointTool->setSizePolicy(QSizePolicy::Expanding,
-                                  QSizePolicy::Preferred);
-    toolLayout->setSpacing(7);
-
-    const QList<QGroupBox*> sections = {
-        ui->gbCameraCalibration_2,
-        ui->gbCameraObject_4,
-        ui->gbCameraCalibration_3,
-        ui->gbCameraObject_3,
-        ui->gbCloudPointMapping,
-        ui->gbCameraObject_2,
-        ui->gbTrackingManager,
-    };
-    for (QGroupBox* section : sections) {
-        if (!section)
-            continue;
-        section->setProperty("pointToolSection", true);
-        toolLayout->removeWidget(section);
-    }
-
-    ui->gbCameraCalibration_2->setTitle(tr("2-Point Similarity Transform"));
-    ui->gbCameraObject_4->setTitle(tr("Apply Transform to Test Point"));
-    ui->gbCameraCalibration_3->setTitle(tr("Scaled Direction Vector"));
-    ui->gbCameraObject_3->setTitle(tr("4-Point Planar Homography"));
-    ui->gbCloudPointMapping->setTitle(
-        tr("Interpolated Multi-Point Mapping"));
-    ui->gbCameraObject_2->setTitle(tr("Position List Editor"));
-    ui->gbTrackingManager->setTitle(tr("Tracking Runtime Configuration"));
-
-    const auto addDescription = [this](QGroupBox* group,
-                                       const QString& description) {
-        auto* layout = group ? qobject_cast<QBoxLayout*>(group->layout()) : nullptr;
-        if (!layout)
-            return;
-        auto* label = new QLabel(description, group);
-        label->setObjectName(group->objectName() + QStringLiteral("Description"));
-        label->setProperty("pointToolRole", "description");
-        label->setWordWrap(true);
-        label->setAccessibleName(tr("Section guidance"));
-        layout->insertWidget(0, label);
-    };
-
-    addDescription(
-        ui->gbCameraCalibration_2,
-        tr("Record two matching camera-image and robot-workspace references. "
-           "The solver estimates translation, rotation, and uniform scale; it "
-           "does not correct perspective distortion."));
-    addDescription(
-        ui->gbCameraObject_4,
-        tr("Apply a saved 2D transform to an independent camera-image point, then "
-           "compare the result with the measured robot position."));
-    addDescription(
-        ui->gbCameraCalibration_3,
-        tr("Calculate end minus start, normalize the direction, then multiply "
-           "it by the requested output magnitude. This is commonly used for the "
-           "conveyor tracking direction."));
-    addDescription(
-        ui->gbCameraObject_3,
-        tr("Solve a planar homography from exactly four non-collinear camera-image "
-           "and robot-workspace reference pairs."));
-    addDescription(
-        ui->gbCloudPointMapping,
-        tr("Interpolate a camera-to-robot mapping from distributed reference pairs. "
-           "Three pairs can build a grid; four or more are required for "
-           "leave-one-out validation."));
-    addDescription(
-        ui->gbCameraObject_2,
-        tr("Append a reusable 3D robot position to a position-list variable. This "
-           "utility does not calculate a camera transform."));
-    addDescription(
-        ui->gbTrackingManager,
-        tr("Bind a tracking instance to its tracked-object list, encoder, and direction "
-           "vector, then configure real-time age, timeout, and queue limits."));
-
-    auto* overview = new QFrame(ui->fPointTool);
-    overview->setObjectName(QStringLiteral("pointToolOverview"));
-    auto* overviewLayout = new QVBoxLayout(overview);
-    overviewLayout->setContentsMargins(14, 12, 14, 12);
-    overviewLayout->setSpacing(9);
-
-    auto* headingRow = new QHBoxLayout;
-    headingRow->setSpacing(10);
-    auto* headingColumn = new QVBoxLayout;
-    headingColumn->setSpacing(3);
-    auto* title = new QLabel(tr("Camera-to-Robot Calibration"), overview);
-    title->setObjectName(QStringLiteral("pointToolTitle"));
-    auto* subtitle = new QLabel(
-        tr("Convert camera-image coordinates into robot-workspace positions, then "
-           "verify the transform before enabling conveyor tracking."),
-        overview);
-    subtitle->setProperty("pointToolRole", "subtitle");
-    subtitle->setWordWrap(true);
-    headingColumn->addWidget(title);
-    headingColumn->addWidget(subtitle);
-    headingRow->addLayout(headingColumn, 1);
-
-    auto* guideButton = new QPushButton(tr("Calibration Guide"), overview);
-    guideButton->setObjectName(QStringLiteral("pointToolGuideButton"));
-    guideButton->setToolTip(tr("Open the camera-to-robot calibration guide"));
-    guideButton->setAccessibleName(tr("Open camera-to-robot calibration guide"));
-    headingRow->addWidget(guideButton, 0, Qt::AlignTop);
-    overviewLayout->addLayout(headingRow);
-
-    auto* coordinateRow = new QHBoxLayout;
-    coordinateRow->setSpacing(7);
-    const QStringList coordinateLabels = {
-        tr("Source frame: Camera image (px)"),
-        tr("Target frame: Robot workspace (mm)"),
-        tr("Verification: Required"),
-    };
-    QLabel* validationChip = nullptr;
-    for (const QString& text : coordinateLabels) {
-        auto* chip = new QLabel(text, overview);
-        chip->setProperty("pointToolRole", "chip");
-        chip->setAlignment(Qt::AlignCenter);
-        coordinateRow->addWidget(chip);
-        if (text == coordinateLabels.constLast())
-            validationChip = chip;
-    }
-    coordinateRow->addStretch(1);
-    overviewLayout->addLayout(coordinateRow);
-
-    auto* steps = new QGridLayout;
-    steps->setHorizontalSpacing(7);
-    steps->setVerticalSpacing(7);
-    const QStringList stepLabels = {
-        tr("1  Select transform model"),
-        tr("2  Record reference pairs"),
-        tr("3  Solve transform"),
-        tr("4  Verify and save"),
-    };
-    for (int index = 0; index < stepLabels.size(); ++index) {
-        auto* step = new QLabel(stepLabels.at(index), overview);
-        step->setProperty("pointToolRole", "step");
-        step->setAlignment(Qt::AlignCenter);
-        steps->addWidget(step, index / 2, index % 2);
-        steps->setColumnStretch(index % 2, 1);
-    }
-    overviewLayout->addLayout(steps);
-
-    auto* methodRow = new QHBoxLayout;
-    methodRow->setSpacing(8);
-    auto* methodLabel = new QLabel(tr("Transform model"), overview);
-    auto* methodSelector = new QComboBox(overview);
-    methodSelector->setObjectName(QStringLiteral("pointToolMethodSelector"));
-    methodSelector->setAccessibleName(tr("Transform model"));
-    methodSelector->addItem(tr("2-Point Similarity Transform"));
-    methodSelector->addItem(tr("4-Point Planar Homography"));
-    methodSelector->addItem(tr("Interpolated Mapping (3+ reference pairs)"));
-    methodSelector->addItem(tr("Scaled Direction Vector (2 robot positions)"));
-    methodSelector->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    auto* openButton = new QPushButton(tr("Open Model"), overview);
-    openButton->setObjectName(QStringLiteral("pointToolOpenButton"));
-    openButton->setAccessibleName(tr("Open selected transform model"));
-    methodRow->addWidget(methodLabel);
-    methodRow->addWidget(methodSelector, 1);
-    methodRow->addWidget(openButton);
-    overviewLayout->addLayout(methodRow);
-
-    auto* methodDescription = new QLabel(overview);
-    methodDescription->setObjectName(QStringLiteral("pointToolMethodDescription"));
-    methodDescription->setProperty("pointToolRole", "subtitle");
-    methodDescription->setWordWrap(true);
-    overviewLayout->addWidget(methodDescription);
-
-    const QStringList methodDescriptions = {
-        tr("Recommended for a flat conveyor when translation, rotation, and uniform "
-           "scale are sufficient. Perspective distortion is not corrected."),
-        tr("Use for a flat conveyor viewed at an angle. All four reference pairs "
-           "must be distinct and non-collinear on the same physical plane."),
-        tr("Use when residual error varies across the workspace. Three pairs can "
-           "build the grid, four can validate it, and six or more distributed "
-           "pairs are recommended for production."),
-        tr("Produces a vector with the requested magnitude from two robot positions. "
-           "It supports tracking but does not replace coordinate calibration."),
-    };
-    const QList<QGroupBox*> methodGroups = {
-        ui->gbCameraCalibration_2,
-        ui->gbCameraObject_3,
-        ui->gbCloudPointMapping,
-        ui->gbCameraCalibration_3,
-    };
-
-    const auto updateMethodDescription =
-        [methodDescription, methodDescriptions](int index) {
-            if (index >= 0 && index < methodDescriptions.size())
-                methodDescription->setText(methodDescriptions.at(index));
-        };
-    connect(methodSelector, qOverload<int>(&QComboBox::currentIndexChanged),
-            this, updateMethodDescription);
-    updateMethodDescription(methodSelector->currentIndex());
-
-    const auto openSection = [this](QGroupBox* section) {
-        if (!section)
-            return;
-        section->setChecked(true);
-        QTimer::singleShot(0, this, [this, section]() {
-            ui->saPointTool->ensureWidgetVisible(section, 16, 16);
-        });
-    };
-    connect(openButton, &QPushButton::clicked, this,
-            [methodSelector, methodGroups, openSection]() {
-                const int index = methodSelector->currentIndex();
-                if (index >= 0 && index < methodGroups.size())
-                    openSection(methodGroups.at(index));
-            });
-
-    connect(guideButton, &QPushButton::clicked, this, [this]() {
-        const QString appDir = QCoreApplication::applicationDirPath();
-        const QStringList candidates = {
-            QDir(appDir).filePath(QStringLiteral("docs/point-tool-calibration.md")),
-            QDir(appDir).filePath(QStringLiteral("../docs/point-tool-calibration.md")),
-            QDir(appDir).filePath(QStringLiteral("../../docs/point-tool-calibration.md")),
-            QDir(appDir).filePath(
-                QStringLiteral("../share/DeltaXSoftware/docs/point-tool-calibration.md")),
-            QDir::current().filePath(QStringLiteral("docs/point-tool-calibration.md")),
-        };
-        for (const QString& candidate : candidates) {
-            const QFileInfo guide(candidate);
-            if (guide.exists() && guide.isFile()) {
-                QDesktopServices::openUrl(QUrl::fromLocalFile(guide.absoluteFilePath()));
-                return;
-            }
-        }
-        QMessageBox::information(
-            this, tr("Calibration Guide"),
-            tr("The local guide was not found. Reinstall the documentation or open "
-               "docs/point-tool-calibration.md from the source repository."));
-    });
-
-    if (validationChip) {
-        connect(ui->pbCalculateTestPoint, &QPushButton::clicked, this,
-                [this, validationChip]() {
-                    QTimer::singleShot(0, this, [this, validationChip]() {
-                        const bool hasResult =
-                            !ui->leTargetTestPointX->text().trimmed().isEmpty() &&
-                            !ui->leTargetTestPointY->text().trimmed().isEmpty();
-                        validationChip->setText(
-                            hasResult ? tr("Verification: Compare result")
-                                      : tr("Verification: Required"));
-                    });
-                });
-    }
-
-    auto* calibrationCategory = new QLabel(
-        tr("COORDINATE TRANSFORMS"), ui->fPointTool);
-    calibrationCategory->setProperty("pointToolRole", "category");
-    auto* supportingCategory = new QLabel(
-        tr("TRACKING AND POSITION UTILITIES"), ui->fPointTool);
-    supportingCategory->setProperty("pointToolRole", "category");
-
-    int insertIndex = 0;
-    toolLayout->insertWidget(insertIndex++, overview);
-    toolLayout->insertWidget(insertIndex++, calibrationCategory);
-    toolLayout->insertWidget(insertIndex++, ui->gbCameraCalibration_2);
-    toolLayout->insertWidget(insertIndex++, ui->gbCameraObject_4);
-    toolLayout->insertWidget(insertIndex++, ui->gbCameraCalibration_3);
-    toolLayout->insertWidget(insertIndex++, ui->gbCameraObject_3);
-    toolLayout->insertWidget(insertIndex++, ui->gbCloudPointMapping);
-    toolLayout->insertWidget(insertIndex++, supportingCategory);
-    toolLayout->insertWidget(insertIndex++, ui->gbCameraObject_2);
-    toolLayout->insertWidget(insertIndex++, ui->gbTrackingManager);
-
-    // Similarity-transform terminology.
-    auto* pickSimilarity = new QPushButton(tr("Pick points on image…"), ui->gbCameraCalibration_2);
-    pickSimilarity->setObjectName("similarityPickOnImage");
-    ui->verticalLayout_62->insertWidget(1, pickSimilarity, 0, Qt::AlignLeft);
-    connect(pickSimilarity, &QPushButton::clicked, this, &RobotWindow::openTwoPointCalibration);
     ui->label_165->setText(tr("Transform variable"));
     ui->label_166->setText(tr("Camera image (px)"));
     ui->label_200->setText(tr("Robot workspace (mm)"));
@@ -6548,7 +6304,6 @@ void RobotWindow::setupPointToolWorkspace()
     ui->pbCalVector->setText(tr("Calculate Scaled Vector"));
     ui->pbAddVector->setText(tr("Save Vector Variable"));
     ui->pbCalculateTestPoint->setText(tr("Transform Test Point"));
-    setupHomographyEditor();
     ui->pbAddVariablePoint->setText(tr("Append Robot Position"));
     ui->pbSaveTrackingManager->setText(tr("Apply Tracking Settings"));
     ui->pbAddCalibrationPoint->setText(tr("Add Pair"));
@@ -6641,6 +6396,7 @@ void RobotWindow::setupPointToolWorkspace()
     ui->leCloudTestInputY->setPlaceholderText(tr("Image Y px"));
     ui->leCloudTestOutputX->setPlaceholderText(tr("Robot X mm"));
     ui->leCloudTestOutputY->setPlaceholderText(tr("Robot Y mm"));
+    buildGeometryPages();
 }
 
 void RobotWindow::setupProgressiveDisclosure()
@@ -6648,16 +6404,6 @@ void RobotWindow::setupProgressiveDisclosure()
     makeCollapsibleGroup(ui->gbObjectManagement, false);
 
     setupPointToolWorkspace();
-
-    // Calibration starts with a guided workflow. Detailed forms stay available
-    // on demand so a new user is not presented with every calibration method.
-    makeCollapsibleGroup(ui->gbTrackingManager, false);
-    makeCollapsibleGroup(ui->gbCameraCalibration_3, false); // Vector
-    makeCollapsibleGroup(ui->gbCameraCalibration_2, false); // Similarity transform
-    makeCollapsibleGroup(ui->gbCameraObject_2, false);       // Position variables
-    makeCollapsibleGroup(ui->gbCameraObject_3, false);       // Planar homography
-    makeCollapsibleGroup(ui->gbCameraObject_4, false);       // Apply transform
-    makeCollapsibleGroup(ui->gbCloudPointMapping, false);
 
     // Robot I/O has its own page; banks remain expanded there.
 }
@@ -7281,7 +7027,10 @@ void RobotWindow::updateTrackedObjectsView(const QVector<ObjectInfo>& objects)
 void RobotWindow::Load3DComponents()
 {
     m_scene = new CellScene(ProjectName, ui->twModule);
-    ui->twModule->insertTab(4, m_scene, tr("Cell 3D")); // After the four built-in workspaces, before plugins.
+    if (showCell3DWorkspace)
+        ui->twModule->insertTab(4, m_scene, tr("Cell 3D")); // Before plugins.
+    else
+        m_scene->hide(); // Keep saved poses and Detector/Tracking integration active.
     connect(m_scene, &CellScene::deviceSelected, this, [this](const QString& id) {
         // Highlight the same inventory row without changing the active jog/command target.
         for (int i=0; i<m_inventoryList->topLevelItemCount(); ++i) {
@@ -7309,7 +7058,7 @@ void RobotWindow::Load3DComponents()
     });
     m_trackingConveyor = new QComboBox(ui->fTrackingManager);
     m_trackingConveyor->setObjectName("trackingSceneConveyor");
-    m_trackingConveyor->setToolTip(tr("Choose a measured direction, a Cell 3D conveyor, or a direction-vector variable."));
+    m_trackingConveyor->setToolTip(tr("Choose how Tracking determines the conveyor direction."));
     auto* label = new QLabel(tr("Conveyor direction"), ui->fTrackingManager);
     label->setBuddy(m_trackingConveyor);
     const int row = ui->gridLayout_16->rowCount();
@@ -7344,7 +7093,6 @@ void RobotWindow::Load3DComponents()
         if (previous != m_sceneImageSize && saved.size() == 2 &&
             QSize(saved[0].toInt(),saved[1].toInt()) != m_sceneImageSize)
             m_imagePipelineController->invalidateMapping(tr("Processing image size changed. Recalibrate the detector input."));
-        acceptHomographyImage(image);
     });
     refreshDeviceInventory();
     refreshDetectorCameraRouting();
@@ -7393,8 +7141,11 @@ void RobotWindow::refreshSceneTrackingSelector()
         m_trackingConveyor->addItem(tr("Measured belt"), QStringLiteral("measured"));
     m_trackingConveyor->addItem(tr("Direction-vector variable"), QStringLiteral("manual"));
     for (const QString& id : std::as_const(m_inventoryIds)) {
-        if (id.startsWith("conveyor"))
-            m_trackingConveyor->addItem(tr("Conveyor %1 · Cell 3D").arg(getIDfromName(id)+1), id);
+        if (id.startsWith("conveyor") && (showCell3DWorkspace || id == selected)) {
+            m_trackingConveyor->addItem(
+                (showCell3DWorkspace ? tr("Conveyor %1 · Cell 3D") : tr("Conveyor %1 · Saved pose"))
+                    .arg(getIDfromName(id) + 1), id);
+        }
     }
     if (!selected.isEmpty() && m_trackingConveyor->findData(selected) < 0)
         m_trackingConveyor->addItem(tr("%1 (unavailable)").arg(selected), selected);
@@ -9700,6 +9451,10 @@ void RobotWindow::StopCapture()
 
 void RobotWindow::OpenColorFilterWindow()
 {
+    if (ui->cbDetectingAlgorithm->currentText() == QLatin1String(DetectorTools::Mode)) {
+        openDetectorTools();
+        return;
+    }
     const auto key = sceneVisionKey();
     const auto epoch = m_cameraInputEpoch;
     const auto available = [this, key, epoch] {
@@ -9826,6 +9581,8 @@ void RobotWindow::SelectObjectDetectingAlgorithm(int algorithm)
     {
         m_imagePipelineController->configureAlgorithm(text, ConnectionManager);
     }
+    if (text == QLatin1String(DetectorTools::Mode))
+        refreshDetectorToolProfile();
 
     if (text == "Find Blobs")
     {
@@ -10641,9 +10398,9 @@ void RobotWindow::SaveTrackingManager()
         return;
 
     Tracking* tracking = TrackingManagerInstance->Trackings.at(selectedEncoderID);
-    const QVector3D velocityVector = VariableManager::instance()
-        .getVarScoped(ProjectName, ui->leVelocityVector->text()).value<QVector3D>();
-    const QString vectorName = ui->leVectorName->text();
+    const QString vectorName = ui->leVelocityVector->text().trimmed();
+    auto& variables = VariableManager::instance();
+    const QVector3D velocityVector = variables.getVarScoped(ProjectName, vectorName).value<QVector3D>();
     const QString listName = ui->leSelectedTrackingObjectList->text().trimmed();
     const int publishMs = ui->sbTrackingPublishInterval->value();
     const int visionStaleMs = ui->sbTrackingVisionStale->value();
@@ -10668,7 +10425,8 @@ void RobotWindow::SaveTrackingManager()
         }, Qt::QueuedConnection);
 
     const QString prefix = QString("tracking%1.Realtime.").arg(selectedEncoderID);
-    VariableManager::instance().updateBatchScoped(ProjectName, {
+    variables.updateBatchScoped(ProjectName, {
+        {QStringLiteral("tracking%1.DirectionVariable").arg(selectedEncoderID), vectorName},
         {prefix + "PublishIntervalMs", publishMs},
         {prefix + "VisionStaleMs", visionStaleMs},
         {prefix + "EncoderStaleMs", encoderStaleMs},
@@ -10683,14 +10441,7 @@ void RobotWindow::SaveTrackingManager()
 
 void RobotWindow::CalculateMappingMatrixTool()
 {
-    if (!cameraEditsAllowed() || (m_detectorCamera && !m_sceneImageSize.isValid())) {
-        statusBar()->showMessage(tr("Capture an image from the selected detector source before calibrating."),6000);
-        return;
-    }
-    if (m_pointToolController) {
-        if (m_pointToolController->calculateMappingMatrix())
-            emit GotMappingMatrix(m_currentMappingMatrix);
-    }
+    ui->pbAddMappingMatrix->setEnabled(m_pointToolController && m_pointToolController->calculateMappingMatrix());
 }
 
 void RobotWindow::CalibrateCameraIntrinsics()
@@ -10894,6 +10645,8 @@ void RobotWindow::CalibrateCameraIntrinsics()
 
 void RobotWindow::CalculateTestPoint()
 {
+    ui->leTargetTestPointX->clear();
+    ui->leTargetTestPointY->clear();
     if (m_pointToolController) {
         m_pointToolController->calculateTestPoint();
     }
@@ -10901,9 +10654,7 @@ void RobotWindow::CalculateTestPoint()
 
 void RobotWindow::CalculateVector()
 {
-    if (m_pointToolController) {
-        m_pointToolController->calculateVector();
-    }
+    ui->pbAddVector->setEnabled(m_pointToolController && m_pointToolController->calculateVector());
 }
 
 void RobotWindow::UpdateTestPoint(QVector3D testPoint)

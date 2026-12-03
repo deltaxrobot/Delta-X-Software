@@ -5,7 +5,10 @@
 #include "TaskNode.h"
 
 #include <QRegularExpression>
+#include <QFutureWatcher>
 #include <QPointer>
+#include <QtConcurrentRun>
+#include <algorithm>
 #include <utility>
 
 namespace {
@@ -147,6 +150,28 @@ void ImagePipelineController::connectPipeline()
     if (m_mappingMatrixNode)
         connect(m_mappingMatrixNode, qOverload<QMatrix>(&TaskNode::HadOutput),
                 this, &ImagePipelineController::inputMappingMatrix);
+}
+
+void ImagePipelineController::configureTools(QVector<DetectorTools::Tool> tools)
+{
+    m_tools = std::move(tools);
+    resetFrameJobs(tr("Detector tools changed"));
+}
+
+bool ImagePipelineController::prepareDetectionRequest(quint64 requestId)
+{
+    if (!requestId || m_waitingDetectionRequests.size() >= m_maxPendingFrames) return false;
+    m_waitingDetectionRequests.insert(requestId, m_revision);
+    QTimer::singleShot(6500, this, [this, requestId] {
+        failDetectionRequest(requestId, tr("No detector frame received"));
+    });
+    return true;
+}
+
+void ImagePipelineController::failDetectionRequest(quint64 requestId, const QString& reason)
+{
+    if (m_waitingDetectionRequests.remove(requestId))
+        emit detectionListReady(requestId, 0, {{"Error", reason}});
 }
 
 void ImagePipelineController::configureWarpCrop(bool warpEnabled, bool cropEnabled)
@@ -305,6 +330,9 @@ void ImagePipelineController::invalidateMapping(QString reason)
 void ImagePipelineController::resetFrameJobs(QString reason)
 {
     ++m_revision;
+    const auto waiting = std::exchange(m_waitingDetectionRequests, QHash<quint64, quint64>());
+    for (auto it = waiting.cbegin(); it != waiting.cend(); ++it)
+        emit detectionListReady(it.key(), 0, {{"Error", reason}});
     m_processedDetectorImage = {};
     while (!m_pendingFrames.isEmpty()) {
         auto frame = m_pendingFrames.dequeue();
@@ -362,6 +390,10 @@ void ImagePipelineController::inputFrame(VisionFrame frame)
         rejectFrame(frame, reason);
         emit frameFinished(frame);
     };
+    if (frame.isDetectionRequest() && m_waitingDetectionRequests.take(frame.requestId) != m_revision) {
+        reject(tr("Detector setup changed or the request expired"));
+        return;
+    }
     if (frame.inputEpoch != m_inputEpoch) {
         reject(tr("Camera input changed"));
         return;
@@ -528,6 +560,8 @@ void ImagePipelineController::rejectFrame(const VisionFrame& frame, const QStrin
 {
     if (frame.isCalibrationSnapshot())
         emit calibrationImageFailed(frame.requestId, reason);
+    else if (frame.isDetectionRequest())
+        emit detectionListReady(frame.requestId, 0, {{QStringLiteral("Error"), reason}});
     else if (frame.feedsTracking())
         emit frameRejected(frame.trackingId, frame.frameId, frame.requestId, reason);
     else if (isActive(frame))
@@ -574,6 +608,41 @@ void ImagePipelineController::acceptProcessedImage(VisionFrame frame)
     if (m_algorithmName == "External Script") {
         m_awaitingExternal = true;
         emit externalFrameReady(frame);
+    } else if (m_algorithmName == QLatin1String(DetectorTools::Mode)) {
+        if (!frame.feedsTracking() && !frame.isDetectionRequest() &&
+            std::none_of(m_tools.cbegin(), m_tools.cend(), [](const auto& tool) { return tool.enabled; })) {
+            // An unconfigured profile can still show a live camera image.
+            finishActiveFrame();
+            return;
+        }
+        if (m_toolsInFlight) {
+            rejectFrame(frame, tr("Detector tools are still processing the previous frame"));
+            finishActiveFrame();
+            return;
+        }
+        m_toolsInFlight = true;
+        auto* worker = new QFutureWatcher<DetectorTools::Result>(this);
+        connect(worker, &QFutureWatcherBase::finished, this, [this, worker, frame] {
+            m_toolsInFlight = false;
+            worker->deleteLater();
+            if (!isActive(frame)) return;
+            auto result = worker->result();
+            if (!result.error.isEmpty()) {
+                rejectFrame(frame, result.error);
+                finishActiveFrame();
+                return;
+            }
+            VisionDetections detections;
+            detections.frameId = frame.frameId;
+            detections.requestId = frame.requestId;
+            detections.trackingId = frame.trackingId;
+            detections.coordinateSpace = QStringLiteral("image");
+            detections.objects = std::move(result.objects);
+            completeDetections(std::move(detections), std::move(result.outlines));
+        });
+        worker->setFuture(QtConcurrent::run([image = frame.image, tools = m_tools] {
+            return DetectorTools::run(image, tools);
+        }));
     } else {
         enqueueFrame(m_colorFilterNode, std::move(frame));
     }
@@ -591,10 +660,12 @@ void ImagePipelineController::acceptLocalObjects(VisionFrame frame, QVector<Obje
     result.trackingId = frame.trackingId;
     result.coordinateSpace = QStringLiteral("image");
     result.objects.reserve(objects.size());
-    for (const auto& object : objects)
+    for (const auto& object : objects) {
         result.objects.append(ObjectInfo(-1, typeId(object.Type),
             QVector3D(object.X.Image, object.Y.Image, 0),
             object.Width.Image, object.Length.Image, object.Angle.Image));
+        result.objects.last().angleKnown = m_algorithmName != QStringLiteral("Find Circles");
+    }
     completeDetections(std::move(result), std::move(overlay));
 }
 
@@ -634,7 +705,50 @@ void ImagePipelineController::completeDetections(VisionDetections detections, QL
                             detections, std::move(outlines)});
     if (!isActive(frame))
         return;
-    if (m_activeFrame.feedsTracking()) {
+    if (frame.isDetectionRequest()) {
+        const auto space = detections.coordinateSpace.trimmed().toLower();
+        // The legacy external "conveyor" route has tracking semantics, not a
+        // calibrated robot XY frame. For lists require image observations.
+        if (space != "image" || !m_mappingValid) {
+            rejectFrame(frame, space == "image" ? m_mappingInvalidReason :
+                        tr("Detection lists require image-space results for calibrated XY mapping"));
+            finishActiveFrame();
+            return;
+        }
+        QVariantMap list;
+        int count = 0, ambiguous = 0;
+        for (auto object : detections.objects) {
+            if (object.type < 0) { ++ambiguous; continue; }
+            const QPointF pixel(object.center.x(), object.center.y());
+            if (!DetectorMapping::map(m_pickTransform, m_mappingNegativeY, object)) {
+                rejectFrame(frame, tr("Detection is outside the valid calibration plane"));
+                finishActiveFrame();
+                return;
+            }
+            const QString key = QString::number(count++) + '.';
+            list.insert(key + "X", object.center.x());
+            list.insert(key + "Y", object.center.y());
+            list.insert(key + "U", pixel.x());
+            list.insert(key + "V", pixel.y());
+            list.insert(key + "W", object.width);
+            list.insert(key + "L", object.height);
+            list.insert(key + "Type", object.type);
+            list.insert(key + "Label", object.label.isNull() ? QStringLiteral("") : object.label);
+            list.insert(key + "AngleKnown", object.angleKnown);
+            if (object.angleKnown) list.insert(key + "A", object.angle);
+            list.insert(key + "Ignored", false);
+        }
+        list.insert("Count", count);
+        list.insert("Ambiguous", ambiguous);
+        list.insert("Frame", QStringLiteral("CalibratedXY"));
+        list.insert("CaptureNs", QVariant::fromValue(frame.capturedAtMonotonicNs));
+        list.insert("Revision", QVariant::fromValue(frame.detectorRevision));
+        list.insert("TestMedia", frame.source == "Images" || frame.source == "Video");
+        emit detectionListReady(frame.requestId, frame.frameId, list);
+    } else if (frame.feedsTracking()) {
+        if (m_algorithmName == QLatin1String(DetectorTools::Mode))
+            detections.objects.erase(std::remove_if(detections.objects.begin(), detections.objects.end(),
+                [](const ObjectInfo& object) { return object.type < 0; }), detections.objects.end());
         const auto space = detections.coordinateSpace.trimmed().toLower();
         if (space == "image") {
             if (!m_mappingValid) {

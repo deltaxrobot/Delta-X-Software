@@ -52,9 +52,13 @@ public:
                             const QString& webAddress = {});
     bool Connect(QString address = "127.0.0.1", int port = 8844);
     void setIndexFileName(const QString &fileName);
-    QUrl controlUrl() const { return m_controlUrl; }
+    QUrl controlUrl() const { return m_localWeb.url; }
+    // Call on the socket thread. The phone listener never exposes the legacy APIs.
+    QUrl enablePhoneControl(const QHostAddress& address);
+    void disablePhoneControl();
     // Call on the socket thread. Only the latest unredeemed link remains valid.
-    QUrl issueControlPairingLink();
+    QUrl issueControlPairingLink(bool phone = false);
+    static bool isPrivateWebAddress(const QHostAddress& address);
 
 private:
     QString resolveIndexFile(const QString &fileName) const;
@@ -64,7 +68,6 @@ private:
 
 private slots:
     void newClientConnected();
-    void newWebClientConnected();
     void newBlocklyClientConnected();
 
     void readFromClient();
@@ -97,7 +100,7 @@ signals:
     void eventReceived(QString type, QString name, QString action);
     void controlRequest(quint64 ticket, const QJsonObject& request, qint64 deadlineNs, const QString& session);
     void controlSessionEnded(const QString& session);
-    void controlPairingRedeemed();
+    void controlPairingRedeemed(bool phone);
 
 private:
     void sendImageAsJson(cv::Mat mat);
@@ -115,11 +118,18 @@ private:
     QPointer<QTcpSocket> primaryExternalVisionClient;
     QElapsedTimer externalVisionClock;
     QHash<QString, qint64> pendingVisionFrames;
-    QUrl m_controlUrl;
+    struct WebEndpoint {
+        QUrl url;
+        QString pairingCode;
+        qint64 pairingExpiry = 0;
+        QHash<QString, qint64> sessions;
+    };
+    static QUrl startWebEndpoint(QTcpServer* server, const QHostAddress& address, quint16 port);
+    void newWebClientConnected(QTcpServer* server, bool phone);
+    QTcpServer* m_phoneServer = nullptr;
+    WebEndpoint m_localWeb;
+    WebEndpoint m_phoneWeb;
     QElapsedTimer m_webClock;
-    QString m_pairingCode;
-    qint64 m_pairingExpiry = 0;
-    QHash<QString, qint64> m_webSessions;
     int m_webClients = 0;
     quint64 m_webTicket = 0;
     QHash<quint64, QPointer<QTcpSocket>> m_webRequests;

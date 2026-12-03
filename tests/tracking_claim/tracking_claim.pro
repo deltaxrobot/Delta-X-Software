@@ -11,6 +11,7 @@ SOURCES += \
     $$PWD/tst_tracking_claim.cpp \
     $$PWD/UnityTool_stub.cpp \
     $$PWD/../../src/CameraMotionEstimator.cpp \
+    $$PWD/../../src/EncoderPickProbe.cpp \
     $$PWD/../../src/TrackingManager.cpp \
     $$PWD/../../src/VariableManager.cpp
 

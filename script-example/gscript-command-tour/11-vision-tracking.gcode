@@ -4,6 +4,9 @@ M98 Passert(#Examples.Isolated == 1, "Use the isolated command-tour runner")
 M98 PpauseCamera
 M98 PcaptureCamera
 M98 PresumeCamera
+M98 Pdetect("detect0", "Parts")
+M98 PreadDetection("Parts", 0, "First")
+M98 Passert(#VisionItems.First.Type == 7, "detected type")
 M98 PcaptureAndDetect(0)
 M98 PupdateTracking(0)
 M98 PobjectsInArea(0, #Examples.Available, -100, 100, -100, 100)

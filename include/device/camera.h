@@ -12,7 +12,6 @@
 #include <QThread>
 #include <QCoreApplication>
 #include <QDebug>
-#include <QElapsedTimer>
 #include <QTimer>
 
 #include "VisionTypes.h"
@@ -66,6 +65,7 @@ public slots:
     void OnExternalCaptureFailed(QString reason);
     void GeneralCapture();
     void CaptureCalibration(quint64 requestId);
+    void CaptureDetection(quint64 requestId, quint64 expectedEpoch, bool allowTestMedia);
     void CaptureWebcam();
     void CaptureAndDetect(quint64 requestId, int trackingId);
     void SetSource(QString source);
@@ -105,7 +105,6 @@ public slots:
     quint64 pendingIndustrialRequestId = 0;
     int pendingIndustrialTrackingId = 0;
     QTimer* industrialCaptureTimeout = nullptr;
-    QElapsedTimer monotonicClock;
 };
 
 #endif // CAMERA_H

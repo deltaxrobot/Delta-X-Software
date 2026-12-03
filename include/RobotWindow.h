@@ -269,10 +269,6 @@ public:
     QMap<QString, QString> ParseNames;
     QStandardItemModel VarViewModel;
     ObjectInfoModel *ObjectModel;
-    QTransform m_currentMappingTransform;
-    QMatrix m_currentMappingMatrix;
-    cv::Mat m_currentPerspectiveMatrix;
-    QVector3D m_currentCalculatedVector;
     
     Ui::RobotWindow *ui;
 
@@ -458,6 +454,7 @@ public slots:
     void ChangeSelectedTracking(int id);
     void ChangeSelectedTrackingEncoder(int id);
     void SaveTrackingManager();
+    void openEncoderPickProbe();
     void setupConveyorVisualization();
 
     // ========== OBJECT MANAGEMENT SLOTS ==========
@@ -467,7 +464,6 @@ public slots:
 
     // ========== POINT TOOL SLOTS ==========
     void CalculateMappingMatrixTool();
-    void CalculatePointMatrixTool();
     void CalibrateCameraIntrinsics();
     void CalculateTestPoint();
     void CalculateVector();
@@ -581,6 +577,8 @@ private:
     void openBeltCalibration(int target);
     void setTrackingEncoder(int target, const QString& encoder);
     QString sceneVisionKey() const;
+    void openDetectorTools();
+    void refreshDetectorToolProfile();
     void refreshSceneVision();
     enum class SceneMappingKind { LegacyAffine, Similarity, Homography };
     bool storeSceneVision(const QTransform& matrix, bool negativeY, const QString& method,
@@ -637,7 +635,7 @@ private:
     void refreshDetectorTrackingTargets();
     void refreshDetectorControls();
     void openPerspectiveTool();
-    void openTwoPointCalibration();
+    void openDetectorXYCalibration();
     static quint64 nextVisionSnapshotRequest();
     bool restorePerspectiveTool();
     void startDetectorTracking(bool start);
@@ -666,15 +664,29 @@ private:
     void updateEncoderChannelControl();
     void makeCollapsibleGroup(QGroupBox* group, bool initiallyExpanded);
     void setupPointToolWorkspace();
-    void setupHomographyEditor();
-    void refreshHomographyEditor();
-    void acceptHomographyImage(const QPixmap& image);
-    void clearHomographyImage();
-    void resetHomographyDraft();
-    void selectHomographyReference(int index);
-    void showHomographyVerification(const QPointF& pixel);
+    void buildGeometryPages();
+    void setupGeometryPointList();
+    QStackedWidget* m_geometryPages = nullptr;
+    QComboBox* m_geometryMethod = nullptr;
+    bool saveGeometryVariable(const QString& category, const QString& name, const QVariant& value);
     class HomographyEditorState;
+    void setupHomographyEditor();
+    HomographyEditorState* createHomographyEditor(QWidget* pane, QComboBox* method, QDialog* quickDialog = nullptr);
+    bool mappingInputAvailable(const HomographyEditorState* editor) const;
+    bool mappingFrameIsCurrent(const HomographyEditorState* editor) const;
+    void restoreCalibrationPreview(HomographyEditorState* editor);
+    void captureGeometryImage(HomographyEditorState* editor);
+    void solveGeometryDraft(HomographyEditorState* editor);
+    void refreshGeometryCheck(HomographyEditorState* editor);
+    void applyGeometryMapping(HomographyEditorState* editor);
+    void refreshHomographyEditor();
+    void refreshMappingEditor(HomographyEditorState* editor);
+    void clearHomographyImage();
+    void resetHomographyDraft(HomographyEditorState* editor);
+    void selectHomographyReference(HomographyEditorState* editor, int index);
+    void showHomographyVerification(HomographyEditorState* editor, const QPointF& pixel);
     HomographyEditorState* m_homographyEditor = nullptr;
+    HomographyEditorState* m_detectorXYEditor = nullptr;
     void setupProgressiveDisclosure();
     void setupDetectorWorkspace(QWidget* toolbar);
     void setupReadXY(QWidget* overlay);

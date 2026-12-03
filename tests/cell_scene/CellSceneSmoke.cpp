@@ -33,11 +33,34 @@ class CellSceneSmoke final : public QObject
 {
     Q_OBJECT
   private slots:
+    void cellWorkspaceIsHiddenButSavedDirectionRemainsAvailable();
     void trackingAndCalibration();
     void removeOfflineDevicesFromProject();
     void programWorkspaceKeepsWorkerDrafts();
     void programCloseChecksAllDrafts();
 };
+
+void CellSceneSmoke::cellWorkspaceIsHiddenButSavedDirectionRemainsAvailable()
+{
+    const QString project = QStringLiteral("hiddenScene");
+    auto& vars = VariableManager::instance();
+    vars.updateBatchScoped(project, {
+        {"Devices.Inventory", QStringList{"robot0", "conveyor0", "conveyor1", "encoder0"}},
+        {"encoder0.EncoderType", 2},
+        {"tracking0.CellConveyor", QStringLiteral("conveyor0")}
+    });
+    QTextEdit logSink;
+    teSoftwareLog = &logSink;
+    RobotWindow w(nullptr, project);
+    auto* scene = control<CellScene>(w, "cellScene");
+    auto* workspaces = control<QTabWidget>(w, "twModule");
+    QCOMPARE(workspaces->indexOf(scene), -1);
+    QVERIFY(scene->isHidden());
+    auto* directions = control<QComboBox>(w, "trackingSceneConveyor");
+    QCOMPARE(directions->currentData().toString(), QStringLiteral("conveyor0"));
+    QCOMPARE(directions->findData(QStringLiteral("conveyor1")), -1);
+    QVERIFY(directions->findData(QStringLiteral("manual")) >= 0);
+}
 
 void CellSceneSmoke::programCloseChecksAllDrafts()
 {
@@ -355,7 +378,10 @@ void CellSceneSmoke::trackingAndCalibration()
     w.resize(1320, 840);
     w.show();
     auto* scene = control<CellScene>(w, "cellScene");
-    control<QTabWidget>(w, "twModule")->setCurrentWidget(scene);
+    auto* workspaces = control<QTabWidget>(w, "twModule");
+    // Expose the hidden tool for the rest of this test only.
+    workspaces->addTab(scene, QStringLiteral("Cell 3D"));
+    workspaces->setCurrentWidget(scene);
     auto* canvas = control<QWidget>(w, "cellCanvas");
     auto* tracking = w.TrackingManagerInstance->Trackings.first();
     auto* encoder = control<QComboBox>(w, "cbEncoderType");
@@ -419,18 +445,16 @@ void CellSceneSmoke::trackingAndCalibration()
 
     auto* source = control<QComboBox>(w, "detectorCamera");
     QCOMPARE(source->currentData().toString(), QString("media"));
-    // Supply pixels via the real Camera -> ImageProcessing -> DisplayImageNode pipeline.
+    // Supply pixels via the camera; wait for the current Detector pipeline to
+    // present the frame rather than observing the independent legacy node.
     QVERIFY(QMetaObject::invokeMethod(
         w.CameraInstance,
         [&w] { w.CameraInstance->SetImages({cv::Mat(240, 320, CV_8UC3, cv::Scalar(55, 55, 55))}); },
         Qt::BlockingQueuedConnection));
-    QSignalSpy display(w.ImageProcessingInstance->GetNode("DisplayImageNode"),
-                       qOverload<QPixmap>(&TaskNode::HadOutput));
     control<QAbstractButton>(w, "pbCapture")->click();
     auto* viewer = control<ImageViewer>(w, "gvImageViewer");
-    QTRY_VERIFY_WITH_TIMEOUT(!display.isEmpty(), 2000);
-    QCoreApplication::processEvents();
-    QVERIFY(viewer->GetImageSize().width() > 1 && viewer->GetImageSize().height() > 1);
+    QTRY_VERIFY_WITH_TIMEOUT(viewer->GetImageSize().width() > 1 &&
+                            viewer->GetImageSize().height() > 1, 2000);
     control<QGroupBox>(w, "gbCameraCalibration_2")->setChecked(true);
     setField(w, "leMappingSourcePoint1X", 0);
     setField(w, "leMappingSourcePoint1Y", 0);

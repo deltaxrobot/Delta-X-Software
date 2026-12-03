@@ -163,6 +163,9 @@
         <file>Jogging.html</file>
         <file>GScript_Documentation.html</file>
         <file>docs/external-vision.md</file>
+        <file>docs/detector-tools.md</file>
+        <file>docs/point-tool-calibration.md</file>
+        <file>script-example/robot-workshop/04-table-color-sort.gcode</file>
         <file>docs/gscript-runtime.md</file>
         <file>docs/gscript-acceptance-checklist.md</file>
         <file>docs/gscript-command-tour.md</file>

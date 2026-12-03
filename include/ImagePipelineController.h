@@ -16,6 +16,7 @@
 #include "VisionTypes.h"
 #include "CameraCalibration.h"
 #include "ImageRectification.h"
+#include "DetectorTools.h"
 
 struct PerspectiveFrame
 {
@@ -67,6 +68,9 @@ public:
 
     // Switch algorithm wiring between blobs / circles / external script
     void configureAlgorithm(const QString& algorithmName, SocketConnectionManager* connectionManager);
+    void configureTools(QVector<DetectorTools::Tool> tools);
+    bool prepareDetectionRequest(quint64 requestId);
+    void failDetectionRequest(quint64 requestId, const QString& reason);
 
 public slots:
     void inputResize(cv::Size size);
@@ -121,6 +125,7 @@ signals:
     void frameSizeUpdated(int width, int height);
     void colorFilterInputReady(cv::Mat image);
     void detectionsReady(VisionDetections detections);
+    void detectionListReady(quint64 requestId, quint64 frameId, QVariantMap result);
     void frameRejected(int trackingId, quint64 frameId, quint64 requestId, QString reason);
     void externalFrameReady(VisionFrame frame);
     void externalResponseIgnored(quint64 frameId, quint64 requestId, int trackingId,
@@ -174,6 +179,9 @@ private:
     quint64 m_inputEpoch = 0;
     quint64 m_revision = 1;
     bool m_awaitingExternal = false;
+    bool m_toolsInFlight = false;
+    QVector<DetectorTools::Tool> m_tools;
+    QHash<quint64, quint64> m_waitingDetectionRequests;
     QMetaObject::Connection m_externalDetections;
     QMetaObject::Connection m_externalFailure;
     QMetaObject::Connection m_externalStatus;

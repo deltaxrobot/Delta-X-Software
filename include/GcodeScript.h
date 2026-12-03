@@ -85,6 +85,7 @@ public slots:
     void GetResponse(QString deviceId, QString response);
     void FailDeviceRequest(const QString& device, const QString& command, const QString& reason);
     void GetTrackingResponse(quint64 requestId, QString deviceId, QString response, QVariantMap result);
+    void GetDetectionList(quint64 requestId, quint64 frameId, QVariantMap result);
     void SendMsgToDevice(QString deviceId, QString msg);
     void TransmitNextGcode();
     void ExecuteFunction(QString functionName, QStringList paras);
@@ -116,6 +117,7 @@ signals:
     void GetObjectsCorrelatedRequest(quint64 requestId, int trackingID, QString inAreaListName,
                                      float min, float max, bool isXDirection);
     void CaptureAndDetectRequest(quint64 requestId, int trackingId);
+    void DetectRequest(quint64 requestId, QString profile, bool allowTestMedia);
     void ClaimObjectRequest(int trackingID, QString resultName, QString owner,
                             float minX, float maxX, float minY, float maxY,
                             int typeFilter, int leaseMs);
@@ -439,6 +441,7 @@ private:
     quint64 pendingResponseToken = 0;   // Invalidate device-response timeouts when state changes
     quint64 executionGeneration = 0;   // Invalidate queued interpreter continuations across runs.
     quint64 expectedVisionRequestId = 0; // Exact camera request accepted by visionN.
+    QString pendingDetectionList;
     quint64 expectedTrackingRequestId = 0;
     QString pendingClaimResult;
     bool requireCorrelatedTrackingResponse = false;

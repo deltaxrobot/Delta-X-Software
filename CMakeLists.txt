@@ -173,6 +173,8 @@ install(FILES script-example/cli-smoke.gcode
     DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware/examples")
 install(DIRECTORY script-example/gscript-command-tour/
     DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware/examples/gscript-command-tour")
+install(FILES script-example/robot-workshop/04-table-color-sort.gcode
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware/examples/robot-workshop")
 install(DIRECTORY script-example/drawing/
     DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware/examples/drawing")
 install(DIRECTORY script-example/block-programming/

@@ -1,4 +1,4 @@
-QT += core testlib
+QT += core gui testlib
 CONFIG += console testcase c++17
 CONFIG -= app_bundle
 TEMPLATE = app
@@ -12,7 +12,8 @@ include($$DELTA_X_ROOT/config/opencv.pri)
 SOURCES += \
     $$PWD/tst_filter_worker.cpp \
     $$PWD/../../src/FilterWork.cpp \
-    $$PWD/../../src/ColorMask.cpp
+    $$PWD/../../src/ColorMask.cpp \
+    $$PWD/../../src/DetectorTools.cpp
 
 HEADERS += $$PWD/../../include/FilterWork.h
 

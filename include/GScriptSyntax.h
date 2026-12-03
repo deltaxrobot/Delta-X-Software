@@ -222,6 +222,8 @@ inline const QVector<Primitive>& builtInPrimitives()
         {"waituntil", "PwaitUntil", "M98 PwaitUntil(condition, timeoutMs[, pollMs[, message]])", "GS1916", 2, 4},
         {"updatetracking", "PupdateTracking", "M98 PupdateTracking([trackingId])", "GS1915", 0, 1, true},
         {"captureanddetect", "PcaptureAndDetect", "M98 PcaptureAndDetect([trackingId])", "GS1915", 0, 1, true},
+        {"detect", "Pdetect", "detect(profile, list[, allowTestMedia])", "GS1915", 2, 3},
+        {"readdetection", "PreadDetection", "readDetection(list, index, result)", "GS1915", 3, 3},
         {"claimobject", "PclaimObject", "M98 PclaimObject(trackingId, result, owner, minX, maxX, minY, maxY[, typeFilter[, leaseMs]])", "GS1910", 7, 9},
         {"releaseobject", "PreleaseObject", "M98 PreleaseObject(trackingId, uid, owner)", "GS1911", 3, 3},
         {"completeobject", "PcompleteObject", "M98 PcompleteObject(trackingId, uid, owner)", "GS1911", 3, 3},

@@ -5,6 +5,7 @@
 
 #include "CalibrationMath.h"
 #include "ColorMask.h"
+#include "GeometryCheck.h"
 #include "ImagePipelineController.h"
 #include "ImageProcessing.h"
 #include "ImageRectification.h"
@@ -65,6 +66,9 @@ private slots:
     void cropAcceptsImageBoundary();
     void mappingRejectsCoincidentPoints();
     void identityMappingIsAValidCalibration();
+    void geometryDraftVerificationAndStorageDoNotChangeActiveMapping();
+    void detectorQuickCalibrationDoesNotRequireNamedVariable();
+    void mappedListIsCorrelatedAndDoesNotFeedTracking();
     void cameraPreviewAndTrackingUseSeparateRoutes();
     void cameraMotionUsesCalibratedDisplacementAndCaptureTime();
     void cameraMotionKeepsTheLastPassAfterTheBoardExits();
@@ -152,6 +156,95 @@ void VisionPipelineTest::identityMappingIsAValidCalibration()
     QCOMPARE(outputs, 1);
     QVERIFY(result.isIdentity());
     QVERIFY(!qFuzzyIsNull(result.determinant()));
+}
+
+void VisionPipelineTest::geometryDraftVerificationAndStorageDoNotChangeActiveMapping()
+{
+    ImageProcessing processing;
+    createPipeline(processing);
+    ImagePipelineController pipeline(&processing);
+    const QSize size(160,120);
+    QVERIFY(pipeline.setProjectiveMapping(QTransform::fromScale(2,3), false, size));
+    const QVector<QPointF> source{{0,0},{150,0},{150,110},{0,110}};
+    const QVector<QPointF> target{{0,0},{150,0},{150,110},{0,110}};
+    const auto draft = CalibrationMath::calculateHomography(source, target);
+    QVERIFY(draft.isValid);
+    const QPointF pixel(40,30);
+    QVERIFY(!GeometryCheck::verify(draft.transform, source, source.first(), QPointF(0,0), 1.).mapped);
+    QVERIFY(!GeometryCheck::verify(draft.transform, source, pixel, std::nullopt, 1.).passes);
+    QVERIFY(!GeometryCheck::verify(draft.transform, source, pixel, QPointF(40.6,30.8), .5).passes);
+    const auto check = GeometryCheck::verify(draft.transform, source, pixel, QPointF(40.48,30.64), 1.);
+    QVERIFY(check.passes && check.error);
+    QVERIFY(std::abs(*check.error - .8) < 1.e-8);
+    const auto scoped = QStringLiteral("testGeometryDraft");
+    const auto key = QStringLiteral("Geometry.Transforms.CameraToRobot");
+    auto& vars = VariableManager::instance();
+    vars.updateVarScoped(scoped, key, QVariant::fromValue(draft.transform));
+    QCOMPARE(vars.getVarScoped(scoped, key).value<QTransform>(), draft.transform);
+
+    QPointF mapped;
+    QVERIFY(pipeline.mapImagePoint(pixel, mapped));
+    QCOMPARE(mapped, QPointF(80,90));
+    QVERIFY(pipeline.setProjectiveMapping(vars.getVarScoped(scoped, key).value<QTransform>(), false, size));
+    QVERIFY(pipeline.mapImagePoint(pixel, mapped));
+    QCOMPARE(mapped, pixel);
+    vars.removeVarScoped(scoped, key);
+}
+
+void VisionPipelineTest::detectorQuickCalibrationDoesNotRequireNamedVariable()
+{
+    using GeometryCheck::Workflow;
+    const QTransform draft = QTransform::fromScale(.5, .5);
+    const QVector<QPointF> references{{10,10},{140,10},{140,100},{10,100}};
+    const auto unmeasured = GeometryCheck::verify(draft, references, {80,60}, std::nullopt, 1.);
+    const auto wrong = GeometryCheck::verify(draft, references, {80,60}, QPointF(44,35), 1.);
+    const auto reused = GeometryCheck::verify(draft, references, {10,10}, QPointF(5,5), 1.);
+    const auto valid = GeometryCheck::verify(draft, references, {80,60}, QPointF(40.5,30), 1.);
+    QVERIFY(!GeometryCheck::canApply(unmeasured, Workflow::QuickCalibration, false));
+    QVERIFY(!GeometryCheck::canApply(wrong, Workflow::QuickCalibration, false));
+    QVERIFY(!GeometryCheck::canApply(reused, Workflow::QuickCalibration, false));
+    QVERIFY(GeometryCheck::canApply(valid, Workflow::QuickCalibration, false));
+    QVERIFY(!GeometryCheck::canApply(valid, Workflow::NamedTransform, false));
+    QVERIFY(GeometryCheck::canApply(valid, Workflow::NamedTransform, true));
+    QVERIFY(!GeometryCheck::canApply(wrong, Workflow::NamedTransform, true));
+}
+
+void VisionPipelineTest::mappedListIsCorrelatedAndDoesNotFeedTracking()
+{
+    ImageProcessing processing;
+    createPipeline(processing);
+    ImagePipelineController pipeline(&processing);
+    pipeline.setInputEpoch(4);
+    DetectorTools::Tool tool;
+    tool.id = 5; tool.mask = {128};
+    pipeline.configureAlgorithm(QLatin1String(DetectorTools::Mode), nullptr);
+    pipeline.configureTools({tool});
+    QVERIFY(pipeline.setProjectiveMapping(QTransform::fromScale(2,3), false, {160,120}));
+    QSignalSpy results(&pipeline, &ImagePipelineController::detectionListReady);
+    QSignalSpy tracking(&pipeline, &ImagePipelineController::detectionsReady);
+    QSignalSpy displayed(&pipeline, &ImagePipelineController::detectorViewReady);
+    VisionFrame frame;
+    frame.frameId = 12; frame.inputEpoch = 4; frame.trackingId = -1; frame.image = imageWithObject(55);
+    pipeline.inputFrame(frame);
+    QTRY_COMPARE(displayed.size(), 1);
+    QCOMPARE(results.size(), 0);
+    QVERIFY(pipeline.prepareDetectionRequest(55));
+    frame.frameId++; frame.requestId = 55; frame.trackingId = VisionFrame::DetectionRequest;
+    pipeline.inputFrame(frame);
+    QTRY_COMPARE(results.size(), 1);
+    QCOMPARE(results.first()[0].toULongLong(), quint64(55));
+    QCOMPARE(results.first()[1].toULongLong(), frame.frameId);
+    const auto fields = results.first()[2].toMap();
+    QCOMPARE(fields.value("Count").toInt(), 1);
+    QCOMPARE(fields.value("0.Type").toInt(), 5);
+    QCOMPARE(fields.value("0.X").toDouble(), 110.);
+    QCOMPARE(fields.value("0.Y").toDouble(), 150.);
+    QCOMPARE(tracking.size(), 0);
+    QVERIFY(pipeline.prepareDetectionRequest(56));
+    pipeline.configureTools({tool});
+    QCOMPARE(results.size(), 2);
+    QCOMPARE(results.last()[1].toULongLong(), quint64(0));
+    QVERIFY(!results.last()[2].toMap().value("Error").toString().isEmpty());
 }
 
 void VisionPipelineTest::cameraPreviewAndTrackingUseSeparateRoutes()

@@ -53,6 +53,12 @@ public:
                            const QHash<QString, QVariant>& values,
                            Persistence persistence = Persistence::Persistent,
                            bool notify = true);
+    // Replace a bounded runtime result group in one transaction (including stale rows).
+    // With expectedRequest, only the writer that still owns RequestId may replace it.
+    bool replaceRuntimeGroupScoped(const QString& scope, const QString& group,
+                                   const QHash<QString, QVariant>& fields,
+                                   const QVariant& expectedRequest = {});
+    QHash<QString, QVariant> readGroupScoped(const QString& scope, const QString& group) const;
 
     QVariant getVar(const QString& absoluteKey,
                     QVariant defaultValue = QVariant()) const;

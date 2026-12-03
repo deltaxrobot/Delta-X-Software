@@ -7,14 +7,14 @@
 <style>
 :root{
     color-scheme:dark;font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;
-    --bg:#11161e;--card:#1a222d;--input:#111923;--line:#38485b;
+    --bg:#101620;--card:#1a2432;--input:#131d2a;--line:#40526a;
     --fg:#f4f7fb;--muted:#afbed0;--blue:#83d2ff;--blue-bg:#162f43;
     --green:#93e8b7;--green-bg:#173a2d;--warn:#ffd38c;--error:#ffb5b5;
     background:var(--bg);color:var(--fg);font-variant-numeric:tabular-nums
 }
 *{box-sizing:border-box}
 body{margin:0}
-main{max-width:580px;margin:auto;padding:18px max(14px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left))}
+main{max-width:520px;margin:auto;padding:max(16px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left))}
 header,.status-row,.section-title{display:flex;justify-content:space-between;align-items:center;gap:8px}
 header{margin:4px 0 16px}
 .brand{display:flex;align-items:center;gap:10px}
@@ -24,7 +24,7 @@ h1{font-size:20px;line-height:1.15;margin:0}
 h2{margin:0;font-size:18px}
 h3{margin:0;font-size:14px}
 p{margin:8px 0 0}
-.card,details{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin:0 0 12px}
+.card,details{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin:0 0 10px}
 .pair-card{padding:24px;text-align:center}
 .pair-card p{color:var(--muted)}
 label,.label{font-weight:650}
@@ -41,16 +41,20 @@ input,select{min-width:0;flex:1}
 #signout{font-size:13px}
 .feedback{border-left:3px solid var(--line);border-radius:4px;padding:7px 9px;margin:0 0 12px;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
 .feedback.error{color:var(--error);border-color:var(--error)}
-.grid{display:grid;grid-template-columns:20px repeat(4,minmax(0,1fr));gap:7px;align-items:center;margin-top:12px}
-.grid .group{grid-column:span 2;text-align:center;padding:4px;border-radius:6px;color:var(--muted);background:var(--input);font-size:13px}
-.grid .hold-group{color:var(--blue);background:var(--blue-bg)}
-.grid > button{min-height:52px;font-size:17px;padding-inline:0}
-.grid > .label{align-self:center;color:var(--muted);font-size:13px}
+.home-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:10px}
+.home-row .feedback{flex:1;min-width:140px;margin:0}
+.jog-modes{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--input);padding:4px;border:1px solid var(--line);border-radius:11px;margin-top:10px}
+.jog-modes button{border-color:transparent;min-height:44px;background:transparent;color:var(--muted)}
+.jog-modes button[aria-pressed=true]{background:#24445e;color:#f6fbff;border-color:#5a89ad}
+.mode-hint{min-height:20px;color:var(--muted);font-size:13px;margin-top:7px}
+.grid{display:grid;grid-template-columns:24px repeat(2,minmax(0,1fr));gap:8px;align-items:center;margin-top:8px}
+.grid > button{min-height:56px;font-size:21px;padding-inline:0}
+.grid > .label{align-self:center;color:var(--muted);font-size:14px;text-align:center}
 .hold{background:var(--blue-bg);border-color:#4a7395;touch-action:none;user-select:none;-webkit-touch-callout:none;color:var(--blue)}
 .hold.engaged{background:var(--blue);border-color:var(--blue);color:#0b2031;box-shadow:0 0 0 2px #2775a5}
 .step:not(:disabled):active{background:#294058}
 .rotary{margin-top:10px;display:flex;gap:7px;flex-wrap:wrap}
-.preset-title{border-top:1px solid var(--line);margin-top:14px;padding-top:12px}
+.preset-title{border-top:1px solid var(--line);margin-top:12px;padding-top:10px}
 .presets{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:9px}
 @media(min-width:425px){.presets{grid-template-columns:repeat(7,minmax(0,1fr))}}
 .preset{font-size:14px;padding-inline:3px}
@@ -77,20 +81,28 @@ details:not([open]){padding-block:10px}
     <section class="card">
         <div class="status-row"><label for="robot">Robot</label><span id="robot-status" class="pill"></span></div>
         <select id="robot"></select>
+        <div class="home-row">
+            <button type="button" id="home" disabled aria-describedby="home-status">Home robot</button>
+            <div id="home-status" class="feedback" role="status" aria-live="polite" hidden></div>
+        </div>
     </section>
     <section class="card">
         <div class="section-title"><h2>Move robot</h2><span id="cell-status" class="pill"></span></div>
-        <div class="grid" id="directions">
-            <span></span><span class="group label">Step</span><span class="group hold-group label">Hold · 1 mm</span>
+        <div class="jog-modes" role="group" aria-label="Jog mode">
+            <button type="button" id="mode-step" aria-pressed="true">Step</button>
+            <button type="button" id="mode-hold" aria-pressed="false">Hold</button>
         </div>
+        <p class="mode-hint" id="mode-hint">Tap once to move by the selected step.</p>
+        <div class="grid" id="directions" aria-label="XYZ movement"></div>
         <div class="rotary" id="rotary" aria-label="Rotary step controls"></div>
-        <div class="status-row preset-title"><h3>Step size</h3><small id="step-info"></small></div>
-        <div class="presets" id="presets" aria-label="Step size in millimeters"></div>
+        <div id="step-settings">
+            <div class="status-row preset-title"><h3>Step size</h3><small id="step-info"></small></div>
+            <div class="presets" id="presets" aria-label="Step size in millimeters"></div>
+        </div>
     </section>
     <div id="messages" class="feedback" role="status" aria-live="polite" hidden></div>
     <details>
-        <summary>Home, motion settings and I/O</summary>
-        <p><button id="home">Home robot</button></p>
+        <summary>Motion settings and I/O</summary>
         <form id="motion-form">
             <label for="parameter">Setting</label>
             <select id="parameter">
@@ -129,15 +141,20 @@ details:not([open]){padding-block:10px}
 const byId = id => document.getElementById(id);
 const panel = byId("panel"), messages = byId("messages"), pairMessage = byId("pair-message");
 const robot = byId("robot"), target = byId("target");
-let sessionActive = false, status = null, active = null, pending = false, holdDisplay = false, reading = false;
+let sessionActive = false, status = null, active = null, pending = "", holdDisplay = false, reading = false;
+let homeResult = null;
+let jogMode = "step";
 let pollTimer = 0;
 const stepPresetValues = [0.1, 0.5, 1, 5, 10, 50, 100];
-function message(text, error = false) {
-    const region = panel.hidden ? pairMessage : messages;
-    const other = panel.hidden ? messages : pairMessage;
+function feedback(region, text, error = false) {
     if (region.textContent !== text) region.textContent = text;
     region.classList.toggle("error", error);
     region.hidden = !text;
+}
+function message(text, error = false) {
+    const region = panel.hidden ? pairMessage : messages;
+    const other = panel.hidden ? messages : pairMessage;
+    feedback(region, text, error);
     other.hidden = true;
 }
 function id() {
@@ -181,10 +198,10 @@ function fillSelect(element, entries) {
         return option;
     }));
     if (before && entries.some(device => device.id === before)) element.value = before;
-    else if (!element.dataset.initialized && entries.filter(device => device.connected).length === 1)
+    else if (!element.dataset.initialized && entries.filter(device => device.connected).length === 1) {
         element.value = entries.find(device => device.connected).id;
-    else element.value = "";
-    if (entries.length) element.dataset.initialized = "1";
+        element.dataset.initialized = "1";
+    } else element.value = "";
 }
 function render() {
     const devices = status?.devices || [];
@@ -192,20 +209,39 @@ function render() {
     fillSelect(target, devices);
     const current = devices.find(device => device.id === robot.value);
     const available = current?.connected && status?.cell === "Ready";
-    const busy = !!active || pending || status?.jogBusy;
+    const busy = !!(active || pending || status?.jogBusy);
     const robotStatus = byId("robot-status"), cellStatus = byId("cell-status");
     robotStatus.textContent = !status ? "Unavailable" : current?.connected ? "● Connected" :
         current ? "○ Offline" : "Select robot";
     robotStatus.classList.toggle("good", !!current?.connected && !!status);
-    cellStatus.textContent = active ? "Hold active" : pending ? "Command active" : status?.jogBusy ? "Finishing move" :
+    cellStatus.textContent = active ? "Hold active" : pending === "home" ? "Homing" :
+        pending ? "Command active" : status?.jogBusy ? "Finishing move" :
         status?.cell === "Ready" ? "Ready" : (status?.cell || "No connection");
     cellStatus.classList.toggle("good", !!available && !busy);
     cellStatus.classList.toggle("warn", !!status && (!available || !!busy));
-    for (const button of document.querySelectorAll(".grid button,.preset,.rotary button"))
-        button.disabled = !available || (busy && button !== active?.button);
-    for (const button of document.querySelectorAll(".rotary button"))
-        button.hidden = !current?.rotaryAxes?.includes(button.dataset.axis);
-    byId("home").disabled = !available || busy;
+    for (const button of document.querySelectorAll(".grid button,.preset,.rotary button")) {
+        if (button.dataset.mode) button.hidden = button.dataset.mode !== jogMode;
+        if (button.dataset.axis) button.hidden = jogMode !== "step" || !current?.rotaryAxes?.includes(button.dataset.axis);
+        button.disabled = !available || button.hidden || (busy && button !== active?.button);
+    }
+    for (const mode of ["step", "hold"]) {
+        const button = byId("mode-" + mode);
+        button.setAttribute("aria-pressed", String(jogMode === mode));
+        button.disabled = busy;
+    }
+    byId("step-settings").hidden = jogMode !== "step";
+    byId("mode-hint").textContent = jogMode === "hold"
+        ? "Press and hold for repeated 1 mm moves. Release to stop."
+        : "Tap once to move by the selected step.";
+    const home = byId("home");
+    home.disabled = !available || busy;
+    home.textContent = pending === "home" ? "Homing…" : "Home robot";
+    const blocked = !status ? "No connection to Delta X Software." : !current ? "Select a connected robot." :
+        !current.connected ? "The selected robot is offline." : status.cell !== "Ready" ?
+        `Homing requires Ready. Cell: ${status.cell}.` : busy ? "Wait for the current operation to finish." : "";
+    const homeFeedback = pending === "home" ? {text: "Waiting for the robot…"} :
+        !blocked && homeResult && homeResult.device === current?.id ? homeResult : {text: blocked};
+    feedback(byId("home-status"), homeFeedback.text, homeFeedback.error);
     for (const button of document.querySelectorAll("[data-robot-command]")) button.disabled = !available || busy;
     byId("command-form").querySelector("button").disabled =
         !devices.some(device => device.id === target.value && device.connected) || busy || status?.cell !== "Ready";
@@ -222,6 +258,8 @@ function showPair(text = "", error = false) {
     clearInterval(pollTimer);
     status = null;
     holdDisplay = false;
+    homeResult = null;
+    jogMode = "step";
     byId("pair").hidden = false;
     byId("signout").hidden = true;
     panel.hidden = true;
@@ -272,12 +310,20 @@ byId("signout").addEventListener("click", () => {
     post("session/end", {}, {keepalive: true})
         .catch(() => message("Could not confirm disconnect. Close this tab.", true));
 });
-robot.addEventListener("change", () => { holdDisplay = false; render(); });
-target.addEventListener("change", render);
+robot.addEventListener("change", () => { robot.dataset.initialized = "1"; holdDisplay = false; homeResult = null; render(); });
+target.addEventListener("change", () => { target.dataset.initialized = "1"; render(); });
+for (const mode of ["step", "hold"]) byId("mode-" + mode).addEventListener("click", () => {
+    if (active || pending || status?.jogBusy) return;
+    jogMode = mode;
+    holdDisplay = false;
+    render();
+});
 
-async function activity(op, args) {
+async function activity(op, args, home = false) {
     if (!sessionActive || pending || active) return;
-    pending = true;
+    pending = home ? "home" : "command";
+    if (home) homeResult = null;
+    const report = home ? (text, error = false) => { homeResult = {device: args.device, text, error}; } : message;
     if (op === "jog.step") holdDisplay = false;
     render();
     try {
@@ -289,21 +335,30 @@ async function activity(op, args) {
             render();
         }
         if (result.commandId) {
-            message("Command accepted.");
+            if (!home) message("Command accepted.");
             // Poll the broker result; never retry a motion command automatically.
-            for (let i = 0; i < 240 && sessionActive; ++i) {
+            const deadline = performance.now() + 125000;
+            while (sessionActive && performance.now() < deadline) {
                 const state = await api("command.status", {commandId: result.commandId});
                 if (state.state !== "pending") {
-                    message(state.state === "completed" ? (state.detail || "Completed.") : state.detail,
-                            state.state !== "completed");
+                    const done = state.state === "completed";
+                    report(done ? (home ? "Robot homed." : state.detail || "Completed.") :
+                        (state.detail || "The command failed."), !done);
                     return;
                 }
                 await new Promise(resolve => setTimeout(resolve, 500));
             }
-            message("No completion received yet. Check the machine before retrying.", true);
-        } else message("Step size updated.");
-    } catch (e) { message(e.message || "Request failed. Check the robot.", true); }
-    finally { pending = false; refresh(); }
+            if (sessionActive) report("No completion received. Check the robot before retrying.", true);
+        } else if (home) report("Homing was not confirmed. Check the robot before retrying.", true);
+        else message("Step size updated.");
+    } catch (e) {
+        if (sessionActive && e.code === "session_required") showPair("Session expired. Scan a new QR.", true);
+        else if (sessionActive) report(home && !e.code ?
+            "Connection interrupted. Check the robot before retrying Home." : e.message || "Request failed. Check the robot.", true);
+    } finally {
+        pending = "";
+        if (sessionActive) { render(); refresh(); }
+    }
 }
 function endHold() {
     const held = active;
@@ -369,6 +424,8 @@ for (const axis of "XYZ") {
         const direction = axis + sign;
         button.type = "button";
         button.className = mode;
+        button.dataset.mode = mode;
+        button.hidden = jogMode !== mode;
         button.textContent = axis + (sign === "-" ? "−" : "+");
         button.setAttribute("aria-label", (mode === "hold" ? "Hold to move " : "Step ") + button.textContent);
         if (mode === "step") button.addEventListener("click", () => activity("jog.step", {device: robot.value, direction}));
@@ -423,8 +480,7 @@ window.addEventListener("blur", endHold);
 window.addEventListener("pagehide", endHold);
 window.addEventListener("offline", endHold);
 byId("home").addEventListener("click", () => {
-    if (confirm("Home the selected robot? Clear the work area first."))
-        activity("device.command", {device: robot.value, command: "G28"});
+    if (!byId("home").disabled) return activity("device.command", {device: robot.value, command: "G28"}, true);
 });
 byId("command-form").addEventListener("submit", e => {
     e.preventDefault();

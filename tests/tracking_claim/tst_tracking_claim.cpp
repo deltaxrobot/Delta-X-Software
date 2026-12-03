@@ -1,8 +1,10 @@
 #include <QtTest>
+#include <cmath>
 #include <future>
 
 #include "TrackingManager.h"
 #include "CellCalibration.h"
+#include "MonotonicSampleClock.h"
 
 class TrackingClaimTest : public QObject
 {
@@ -13,6 +15,10 @@ private slots:
     void measuredBeltCombinesDirectionAndEncoderPolarity();
     void cameraMotionUsesCommonTranslationAcrossObjects();
     void cameraMotionRejectsJitterInTwoObjectPasses();
+    void encoderProbePredictsReverseTravelOnAnAngledBelt();
+    void encoderProbeComparesAgainstLaterSamplesWhenSpeedChanges();
+    void encoderProbeRejectsAmbiguousFramesAndWideOrMissingSamples();
+    void encoderProbeUsesThePeriodicTrackingPathWithoutExtraDeviceCommands();
     void claimsDownstreamObjectMatchingType();
     void concurrentWorkersCannotClaimSameObject();
     void detectionRefreshPreservesClaimAndPickedState();
@@ -41,6 +47,119 @@ private slots:
     void syntheticEncoderStressKeepsPublicationBounded();
     void virtualEncoderFollowsTrackingThread();
 };
+
+namespace {
+constexpr qint64 probeMs = 1000000;
+}
+
+void TrackingClaimTest::encoderProbePredictsReverseTravelOnAnAngledBelt()
+{
+    EncoderPickProbe probe(1, 100, 100);
+    for (int t : {100, 150, 200})
+        QVERIFY(probe.addSample(t * probeMs, (200 - t) * 0.1).isEmpty());
+    QVERIFY(probe.observe(17, 175 * probeMs, 210 * probeMs, 1, {30, 40}, {0.6, 0.8}).isEmpty());
+    QVERIFY(probe.addSample(275 * probeMs, -7.5).isEmpty());
+    const auto rows = probe.addSample(325 * probeMs, -12.5);
+    QCOMPARE(rows.size(), 1);
+    const auto& row = rows.constFirst();
+    QCOMPARE(row.frameId, quint64(17));
+    QCOMPARE(row.contactNs, 310 * probeMs);
+    QCOMPARE(row.speedMmPerSec, -100.0);
+    QCOMPARE(row.status, QStringLiteral("COMPARED_WITH_ENCODER"));
+    QCOMPARE(row.captureGapNs, 50 * probeMs);
+    QCOMPARE(row.contactGapNs, 50 * probeMs);
+    QVERIFY(row.predicted && row.encoderAtContact);
+    QVERIFY(qAbs(row.predicted->x() - 21.9) < 0.001);
+    QVERIFY(qAbs(row.predicted->y() - 29.2) < 0.001);
+    QVERIFY(row.xyErrorMm < 0.001);
+    QCOMPARE(probe.csvFields(row).count(','), EncoderPickProbe::csvHeader().count(','));
+}
+
+void TrackingClaimTest::encoderProbeComparesAgainstLaterSamplesWhenSpeedChanges()
+{
+    EncoderPickProbe probe(1, 100, 100);
+    for (int t : {100, 150, 200})
+        probe.addSample(t * probeMs, (t - 100) * 0.1);
+    QVERIFY(probe.observe(18, 175 * probeMs, 200 * probeMs, 1, {10, 20}, {1, 0}).isEmpty());
+    QVERIFY(probe.addSample(270 * probeMs, 24).isEmpty());
+    const auto rows = probe.addSample(330 * probeMs, 40);
+    QCOMPARE(rows.size(), 1);
+    const auto& row = rows.constFirst();
+    QCOMPARE(row.status, QStringLiteral("COMPARED_WITH_ENCODER"));
+    QVERIFY(row.predicted && row.encoderAtContact);
+    QCOMPARE(*row.predicted, QPointF(22.5, 20));
+    QCOMPARE(*row.encoderAtContact, QPointF(34.5, 20));
+    QCOMPARE(row.alongErrorMm, 12.0);
+    QCOMPARE(row.xyErrorMm, 12.0);
+}
+
+void TrackingClaimTest::encoderProbeRejectsAmbiguousFramesAndWideOrMissingSamples()
+{
+    EncoderPickProbe probe(1, 75, 75);
+    for (int t : {100, 150, 200})
+        probe.addSample(t * probeMs, t * 0.1);
+    QVERIFY(probe.observe(1, 150 * probeMs, 200 * probeMs, 0, {}, {1, 0}).isEmpty());
+    QCOMPARE(probe.observe(2, 150 * probeMs, 200 * probeMs, 2, {}, {1, 0}).first().status,
+             QStringLiteral("MULTIPLE_PARTS"));
+    QCOMPARE(probe.observe(3, 90 * probeMs, 200 * probeMs, 1, {}, {1, 0}).first().status,
+             QStringLiteral("NO_CAPTURE_BRACKET"));
+    QVERIFY(probe.observe(4, 150 * probeMs, 200 * probeMs, 1, {}, {1, 0}).isEmpty());
+    const auto missed = probe.addSample(340 * probeMs, 34);
+    QCOMPARE(missed.size(), 1);
+    QCOMPARE(missed.first().status, QStringLiteral("NO_CONTACT_BRACKET"));
+    QVERIFY(missed.first().predicted);
+    QVERIFY(!missed.first().encoderAtContact);
+    QVERIFY(!std::isfinite(missed.first().xyErrorMm));
+    probe.addSample(390 * probeMs, 39);
+    probe.addSample(440 * probeMs, 44);
+    QVERIFY(probe.observe(5, 405 * probeMs, 440 * probeMs, 1, {}, {1, 0}).isEmpty());
+    QVERIFY(probe.settle(580 * probeMs).isEmpty());
+    const auto timedOut = probe.settle(590 * probeMs);
+    QCOMPARE(timedOut.size(), 1);
+    QCOMPARE(timedOut.first().status, QStringLiteral("CONTACT_SAMPLE_TIMEOUT"));
+}
+
+void TrackingClaimTest::encoderProbeUsesThePeriodicTrackingPathWithoutExtraDeviceCommands()
+{
+    Tracking tracking;
+    tracking.SetLegacyDirection({1, 0, 0});
+    QSignalSpy commands(&tracking, &Tracking::SendGcodeRequest);
+    QSignalSpy rows(&tracking, &Tracking::EncoderPickProbeRow);
+    QSignalSpy finished(&tracking, &Tracking::EncoderPickProbeFinished);
+    tracking.StartEncoderPickProbe(9, 20, 500);
+
+    const auto base = monotonicSampleTimeNs();
+    tracking.OnReceiveEncoderPositionTimed(0, base);
+    tracking.SaveCapturePosition(42, 0);
+    tracking.OnReceiveEncoderPositionTimed(4, base + 40 * probeMs);
+    QTest::qWait(90);
+    tracking.UpdateTrackedObjectsForFrame({{-1, 1, {10, 20, 0}, 10, 8, 0}},
+                                          42, 0, base + 20 * probeMs);
+    tracking.OnReceiveEncoderPositionTimed(8, base + 80 * probeMs);
+    QCOMPARE(tracking.LastCommittedFrameId(), quint64(42));
+    QVERIFY(rows.isEmpty());
+    const auto after = monotonicSampleTimeNs() + 40 * probeMs;
+    tracking.OnReceiveEncoderPositionTimed(float(double(after - base) / (10 * probeMs)), after);
+    QCOMPARE(rows.size(), 1);
+    QCOMPARE(rows.first().at(0).toULongLong(), quint64(9));
+    QCOMPARE(rows.first().at(2).toString(), QStringLiteral("COMPARED_WITH_ENCODER"));
+    QVERIFY(rows.first().at(3).toDouble() < 0.001);
+    tracking.StopEncoderPickProbe(9);
+    QCOMPARE(finished.size(), 1);
+    QCOMPARE(finished.first().at(1).toString(), QStringLiteral("STOPPED"));
+    // These are the pre-existing capture and detect reads. The probe neither
+    // requests extra reads nor emits motion, vacuum or conveyor commands.
+    QCOMPARE(commands.size(), 2);
+    for (const auto& command : commands) {
+        QCOMPARE(command.at(0).toString(), QStringLiteral("encoder0"));
+        QCOMPARE(command.at(1).toString(), QStringLiteral("M317"));
+    }
+    const auto objects = tracking.getTrackedObjectsCopy();
+    for (const auto& object : objects) {
+        QVERIFY(object.claimOwner.isEmpty());
+        QVERIFY(!object.isPicked);
+    }
+}
 
 void TrackingClaimTest::cameraMotionUsesCommonTranslationAcrossObjects()
 {

@@ -87,7 +87,7 @@ Write `delay(200)`, `logMessage("Ready")`, or `captureCamera()` directly. Parent
 
 **Validate syntax**, autocomplete, Watch, and the template wizard never send hardware commands.
 
-The workshop file `01-fixed-pick-place.gcode` is configured for a **Delta X 2** at `robot0` with a physical lower limit of `Z = -345 mm`. **Run** starts homing and then traces the pick-and-place path without vacuum by default. Clear the full path first. The demo checks that there are no work offsets and does not command a move below `Z = -335 mm`. Use `#Fixed.RunRobot = 0` to preview without sending any commands. Do not use this setup on another machine without reviewing its limits and fixture clearances.
+The workshop file `01-fixed-pick-place.gcode` is configured for a **Delta X 2** at `robot0` with a physical lower limit of `Z = -345 mm`. **Run** homes once and then repeats the pick-and-place path without vacuum by default. Clear the full path first. Set `#Fixed.Cycles = 1` for a supervised one-cycle test or keep `0` to repeat continuously. During a run, set the shared variable `Fixed.StopAfterCycle` to `1` to finish the current cycle and stop at clearance without an in-flight stop. The default XY and Z feed limits are 200 and 100 mm/s. The demo checks for zero work offsets and does not command a move below `Z = -335 mm`. Use `#Fixed.RunRobot = 0` to preview without sending commands. Do not use this setup on another machine without reviewing its limits and fixture clearances.
 
 ## 3. Generic commands and responses
 
@@ -268,6 +268,10 @@ be expressions, for example `FOR #i = 1 + 1 TO #Count * 2 STEP 1 + 1`; a zero
 step or a counter that cannot advance within its numeric range faults.
 
 ## 7. Multi-robot vision and tracking
+
+For stationary parts or a one-frame result without encoder input, see
+[Detector Tools](detector-tools.md). `detect(profile, list)` publishes an
+editable `VisionLists.<list>` and does not update tracking.
 
 In **Object Detector**, use **Calibrate XY** and verify several points that
 were not used for calibration. This maps image pixels to millimeters on the

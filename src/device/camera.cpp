@@ -1,5 +1,6 @@
 ﻿#include "camera.h"
 #include <vector>
+#include "MonotonicSampleClock.h"
 #include <VariableManager.h>
 #include "UsbCameraDiscovery.h"
 #include <algorithm>
@@ -189,7 +190,7 @@ void Camera::openMacUsbCamera(const QString& nativeId, int width, int height, in
             failMacUsbCamera(tr("The selected camera is unavailable."));
             return;
         }
-        const auto captureNs = capture->captureTime(frame.startTime(), monotonicClock.nsecsElapsed());
+        const auto captureNs = capture->captureTime(frame.startTime(), monotonicSampleTimeNs());
         const QImage image = frame.toImage().convertToFormat(QImage::Format_BGR888);
         if (image.isNull())
             return;
@@ -291,7 +292,6 @@ Camera::Camera(QObject *parent) : QObject(parent)
         // until that outstanding invocation replies (success or failure).
         industrialDraining = true;
     });
-    monotonicClock.start();
     qRegisterMetaType<VisionFrame>("VisionFrame");
 }
 
@@ -495,6 +495,18 @@ void Camera::CaptureCalibration(quint64 requestId)
     capture(requestId, VisionFrame::CalibrationSnapshot);
 }
 
+void Camera::CaptureDetection(quint64 requestId, quint64 expectedEpoch, bool allowTestMedia)
+{
+    if (!requestId) return;
+    const int target = VisionFrame::DetectionRequest;
+    if (expectedEpoch != inputEpoch)
+        failCapture(requestId, target, tr("Camera input changed"));
+    else if (!allowTestMedia && (Source == "Video" || Source == "Images"))
+        failCapture(requestId, target, tr("Test media requires explicit opt-in"));
+    else
+        capture(requestId, target);
+}
+
 void Camera::queuePeriodicCapture(int trackingId, quint64 expectedInputEpoch)
 {
     if (m_periodicQueued.exchange(true))
@@ -556,9 +568,11 @@ void Camera::capture(quint64 requestId, int trackingId)
         cv::Mat frame;
         try {
             if (!capture->read(frame) || frame.empty()) {
-                if (Source == "Video")
+                if (Source == "Video") {
                     emit VideoFinished(inputEpoch);
-                else
+                    if (trackingId == VisionFrame::DetectionRequest)
+                        failCapture(requestId, trackingId, tr("End of test video"));
+                } else
                     failCapture(requestId, trackingId, tr("Failed to read a webcam frame"));
                 return;
             }
@@ -717,7 +731,7 @@ void Camera::publishFrame(const cv::Mat& image, quint64 requestId, int trackingI
     frame.frameId = nextFrameId++;
     frame.requestId = requestId;
     frame.trackingId = trackingId;
-    frame.capturedAtMonotonicNs = captureNs > 0 ? captureNs : monotonicClock.nsecsElapsed();
+    frame.capturedAtMonotonicNs = captureNs > 0 ? captureNs : monotonicSampleTimeNs();
     frame.source = Source;
     frame.inputEpoch = inputEpoch;
     frame.periodicGeneration = generation;

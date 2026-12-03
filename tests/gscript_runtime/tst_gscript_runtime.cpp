@@ -76,6 +76,9 @@ private slots:
     void commandTour_data();
     void commandTour();
     void commandTourCoverage();
+    void detectionListCanBeEditedAndRejectsStaleReply();
+    void tabletopWorkshopModes_data();
+    void tabletopWorkshopModes();
     void movingPickExample_data();
     void movingPickExample();
     void trackingListPickExample_data();
@@ -256,15 +259,18 @@ void GScriptRuntimeTest::deltaX2FixedProgramRespectsLowerLimit_data()
     QTest::addColumn<bool>("success");
     QTest::addColumn<int>("contactZ");
     QTest::addColumn<int>("commandCount");
-    QTest::newRow("default-clamps-before-floor") << -280 << 0 << 1 << 0 << false << false << true << -335 << 10;
-    QTest::newRow("retains-home-minus-80") << -245 << 0 << 1 << 0 << false << false << true << -325 << 10;
-    QTest::newRow("stays-below-travel-plane") << -220 << 0 << 1 << 0 << false << false << true << -315 << 10;
-    QTest::newRow("taught-vacuum-transfer") << -245 << 0 << 1 << -330 << true << false << true << -330 << 12;
-    QTest::newRow("rejects-work-offsets") << -245 << 3 << 1 << 0 << false << false << false << 0 << 2;
-    QTest::newRow("rejects-home-below-travel") << -310 << 0 << 1 << 0 << false << false << false << 0 << 2;
-    QTest::newRow("rejects-unsafe-taught-height") << -245 << 0 << 1 << -346 << true << false << false << 0 << 0;
-    QTest::newRow("rejects-other-model") << -245 << 0 << 2 << 0 << false << false << false << 0 << 0;
-    QTest::newRow("preview-no-device") << 0 << 0 << 0 << 0 << false << true << true << 0 << 0;
+    QTest::addColumn<int>("cycles");
+    QTest::newRow("clamps-before-floor") << -280 << 0 << 1 << 0 << false << false << true << -335 << 10 << 1;
+    QTest::newRow("retains-home-minus-80") << -245 << 0 << 1 << 0 << false << false << true << -325 << 10 << 1;
+    QTest::newRow("stays-below-travel-plane") << -220 << 0 << 1 << 0 << false << false << true << -315 << 10 << 1;
+    QTest::newRow("taught-vacuum-transfer") << -245 << 0 << 1 << -330 << true << false << true << -330 << 12 << 1;
+    QTest::newRow("three-cycles-home-once") << -280 << 0 << 1 << 0 << false << false << true << -335 << 22 << 3;
+    QTest::newRow("continuous-until-safe-stop") << -280 << 0 << 1 << 0 << false << false << true << -335 << 16 << 0;
+    QTest::newRow("rejects-work-offsets") << -245 << 3 << 1 << 0 << false << false << false << 0 << 2 << 1;
+    QTest::newRow("rejects-home-below-travel") << -310 << 0 << 1 << 0 << false << false << false << 0 << 2 << 1;
+    QTest::newRow("rejects-unsafe-taught-height") << -245 << 0 << 1 << -346 << true << false << false << 0 << 0 << 1;
+    QTest::newRow("rejects-other-model") << -245 << 0 << 2 << 0 << false << false << false << 0 << 0 << 1;
+    QTest::newRow("preview-no-device") << 0 << 0 << 0 << 0 << false << true << true << 0 << 0 << 1;
 }
 
 void GScriptRuntimeTest::deltaX2FixedProgramRespectsLowerLimit()
@@ -278,9 +284,12 @@ void GScriptRuntimeTest::deltaX2FixedProgramRespectsLowerLimit()
     QFETCH(bool, success);
     QFETCH(int, contactZ);
     QFETCH(int, commandCount);
+    QFETCH(int, cycles);
     QFile fixture(QFINDTESTDATA("../../script-example/robot-workshop/01-fixed-pick-place.gcode"));
     QVERIFY(fixture.open(QIODevice::ReadOnly));
     QString source = QString::fromUtf8(fixture.readAll());
+    if (cycles > 0)
+        source.replace("#Fixed.Cycles = 0", QString("#Fixed.Cycles = %1").arg(cycles));
     if (preview)
         source.replace("#Fixed.RunRobot = 1", "#Fixed.RunRobot = 0");
     if (vacuum) {
@@ -299,11 +308,14 @@ void GScriptRuntimeTest::deltaX2FixedProgramRespectsLowerLimit()
     script.ProjectName = scope;
     script.ID = "delta_x2_fixed";
     QStringList commands;
+    int visitsToPlace = 0;
     QSignalSpy finished(&script, &GcodeScript::ExecutionFinished);
     connect(&script, &GcodeScript::SendGcodeToDevice, &script,
             [&](const QString& device, const QString& command) {
         QCOMPARE(device, QString("robot0"));
         commands.append(command);
+        if (command.startsWith("G01 X45 ") && ++visitsToPlace == 2 && cycles == 0)
+            vars.updateVarScoped(scope, "Fixed.StopAfterCycle", 1);
         QTimer::singleShot(1, &script, [&, device, command] {
             QString response = "Ok";
             if (command == "G28") {
@@ -322,10 +334,14 @@ void GScriptRuntimeTest::deltaX2FixedProgramRespectsLowerLimit()
         QCOMPARE(commands.mid(0, 2), QStringList({"G28", "PositionOffset"}));
     if (contactZ == 0)
         return;
+    const int completedCycles = cycles == 0 ? 2 : cycles;
     QCOMPARE(vars.getVarScoped(scope, "Fixed.ContactZ").toInt(), contactZ);
-    QCOMPARE(commands.count("M03"), int(vacuum));
-    QCOMPARE(commands.count("M05"), int(vacuum));
-    QVERIFY(commands.join('\n').contains(QRegularExpression("X45(\\.0+)? Y-20")));
+    QCOMPARE(commands.count("G28"), 1);
+    QCOMPARE(commands.count("M03"), vacuum ? completedCycles : 0);
+    QCOMPARE(commands.count("M05"), vacuum ? completedCycles : 0);
+    QCOMPARE(commands.count("M84"), 0);
+    QCOMPARE(commands.count("G01 X45 Y-20 F200"), completedCycles);
+    QCOMPARE(commands.last(), QStringLiteral("G01 Z-300 F100"));
     const QRegularExpression zTarget("\\bZ(-?\\d+(?:\\.\\d+)?)\\b");
     int contacts = 0;
     for (const auto& command : commands) {
@@ -334,9 +350,10 @@ void GScriptRuntimeTest::deltaX2FixedProgramRespectsLowerLimit()
             continue;
         const double z = match.captured(1).toDouble();
         QVERIFY(z >= -335.0);
+        QVERIFY(command.endsWith(" F100"));
         contacts += z == contactZ;
     }
-    QCOMPARE(contacts, 2);
+    QCOMPARE(contacts, completedCycles * 2);
 }
 
 void GScriptRuntimeTest::trackingListPickExample_data()
@@ -1639,6 +1656,115 @@ void GScriptRuntimeTest::commandTourCoverage()
     QVERIFY(primitiveCount > 0);
 }
 
+void GScriptRuntimeTest::detectionListCanBeEditedAndRejectsStaleReply()
+{
+    auto& vars = VariableManager::instance();
+    GcodeScript script;
+    script.ProjectName = scope;
+    script.ID = "detector_list";
+    QSignalSpy captures(&script, &GcodeScript::DetectRequest);
+    QSignalSpy finished(&script, &GcodeScript::ExecutionFinished);
+    script.ExecuteGcode(
+        "detect(\"detect0\", \"Parts\")\n#VisionLists.Parts.0.X = 32\n"
+        "#I = 0\nreadDetection(\"Parts\", #I, \"Part\")\n"
+        "assert(#VisionItems.Part.X == 32)\ndetect(\"detect0\", \"Parts\")\n"
+        "readDetection(\"Parts\", #I, \"Part\")\nassert(#VisionItems.Part.Found == 0)\n", GcodeScript::BEGIN);
+    QTRY_COMPARE(captures.size(), 1);
+    const auto old = captures.first()[0].toULongLong();
+    script.GetDetectionList(old, 1, {{"Count",1}, {"0.X",20}, {"0.Y",10}});
+    QTRY_COMPARE(captures.size(), 2);
+    QCOMPARE(vars.getVarScoped(scope, "VisionLists.Parts.Status").toString(), QString("Pending"));
+    QCOMPARE(vars.getVarScoped(scope, "VisionItems.Part.X").toDouble(), 32.);
+    QVERIFY(!vars.getPersistentVarScoped(scope, "VisionItems.Part.X").isValid());
+    script.GetDetectionList(old, 66, {{"Count",99}});
+    QCOMPARE(finished.size(), 0);
+    script.GetDetectionList(captures.last()[0].toULongLong(), 2, {{"Count",0}});
+    QTRY_COMPARE(finished.size(), 1);
+    QVERIFY2(finished.first()[0].toBool(), qPrintable(finished.first()[1].toString()));
+    QVERIFY(!vars.containsFullKeyScoped(scope, "VisionLists.Parts.0.X"));
+    QVERIFY(!vars.containsFullKeyScoped(scope, "VisionItems.Part.X"));
+    QVERIFY(!vars.getPersistentVarScoped(scope, "VisionLists.Parts.Count").isValid());
+    script.ExecuteGcode("detect(\"detect0\", \"Parts\")\n", GcodeScript::BEGIN);
+    QTRY_COMPARE(captures.size(), 3);
+    script.GetDetectionList(captures.last()[0].toULongLong(), 0, {{"Error", "No mapping"}});
+    QTRY_COMPARE(finished.size(), 2);
+    QVERIFY(!finished.last()[0].toBool());
+    QCOMPARE(vars.getVarScoped(scope, "VisionLists.Parts.Status").toString(), QString("Error"));
+    QCOMPARE(vars.getVarScoped(scope, "VisionLists.Parts.Count").toInt(), 0);
+}
+
+void GScriptRuntimeTest::tabletopWorkshopModes_data()
+{
+    QTest::addColumn<int>("mode");
+    QTest::newRow("camera-only") << 0;
+    QTest::newRow("dry-run") << 1;
+    QTest::newRow("four-color-motion") << 2;
+}
+
+void GScriptRuntimeTest::tabletopWorkshopModes()
+{
+    QFETCH(int, mode);
+    QFile sample(QFINDTESTDATA("../../script-example/robot-workshop/04-table-color-sort.gcode"));
+    QVERIFY(sample.open(QIODevice::ReadOnly));
+    QString source = QString::fromUtf8(sample.readAll());
+    const auto configure = [&](const QString& key, const QString& value) {
+        QRegularExpression line("(?m)^#Sort\\." + key + " = [^\\r\\n]*");
+        QVERIFY(line.match(source).hasMatch());
+        source.replace(line, "#Sort." + key + " = " + value);
+    };
+    if (mode) {
+        configure("Mode", QString::number(mode)); configure("Taught", "1");
+        configure("ParkX", "70"); configure("ParkY", "-60");
+        configure("SafeZ", "-220"); configure("PickZ", "-275"); configure("DropZ", "-265");
+        configure("MinX", "-90"); configure("MaxX", "100"); configure("MinY", "-80"); configure("MaxY", "80");
+        configure("XYFeed", "100"); configure("ZFeed", "50");
+        configure("GreenX", "51"); configure("RedX", "52"); configure("YellowX", "53"); configure("WhiteX", "54");
+        configure("VacuumOn", "\"M03\""); configure("VacuumOff", "\"M05\"");
+        configure("GripMs", "1"); configure("ReleaseMs", "1");
+    }
+    GcodeScript script;
+    script.ProjectName = scope;
+    script.ID = "table_sort";
+    QSignalSpy finished(&script, &GcodeScript::ExecutionFinished);
+    QStringList commands;
+    int frames = 0;
+    connect(&script, &GcodeScript::SendGcodeToDevice, &script, [&](const QString& device, const QString& command) {
+        QCOMPARE(device, QString("robot0"));
+        commands << command;
+        QTimer::singleShot(0, &script, [&, device, command] {
+            script.GetResponse(device, command == "PositionOffset" ? "70,-60,-220" : "Ok");
+        });
+    });
+    connect(&script, &GcodeScript::DetectRequest, &script, [&](quint64 request, const QString& profile, bool allowMedia) {
+        QCOMPARE(profile, QString("detect0"));
+        QCOMPARE(allowMedia, mode == 0);
+        ++frames;
+        if (frames == 2) QVERIFY(commands.contains("PositionOffset"));
+        QVariantMap list{{"Count", 4}, {"Ambiguous", 0}, {"TestMedia", mode == 0}};
+        for (int i = 0; i < 4; ++i) {
+            const auto prefix = QString::number(i) + '.';
+            list.insert(prefix + "Type", i + 1);
+            list.insert(prefix + "X", i + 1);
+            list.insert(prefix + "Y", 10);
+            list.insert(prefix + "Ignored", 0);
+        }
+        QTimer::singleShot(0, &script, [&, request, list] { script.GetDetectionList(request, frames, list); });
+    });
+    script.ExecuteGcode(source, GcodeScript::BEGIN);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 4500);
+    QVERIFY2(finished.first()[0].toBool(), qPrintable(finished.first()[1].toString()));
+    QCOMPARE(frames, mode ? 2 : 1);
+    if (!mode) QVERIFY(commands.isEmpty());
+    if (mode) {
+        for (int i = 1; i <= 4; ++i) {
+            QVERIFY(commands.join('\n').contains(QString("X%1").arg(50 + i)));
+        }
+    }
+    QCOMPARE(commands.count("M03"), mode == 2 ? 4 : 0);
+    QCOMPARE(commands.count("M05"), mode == 2 ? 4 : 0);
+    QCOMPARE(commands.join('\n').contains("Z-275"), mode == 2);
+}
+
 void GScriptRuntimeTest::commandTour_data()
 {
     QTest::addColumn<QString>("fileName");
@@ -1698,6 +1824,11 @@ void GScriptRuntimeTest::commandTour()
     int captures = 0, updates = 0, claims = 0, releases = 0, completions = 0;
     int rectangleQueries = 0, edits = 0, removals = 0;
     int areaQueries = 0;
+    connect(&script, &GcodeScript::DetectRequest, &script, [&](quint64 id, const QString&, bool) {
+        QTimer::singleShot(0, &script, [&, id] {
+            script.GetDetectionList(id, 1, {{"Count", 1}, {"0.X", 15}, {"0.Y", 5}, {"0.Type", 7}});
+        });
+    });
     connect(&script, &GcodeScript::GetObjectsRequest, &script,
             [&](int tracking, const QString& result, float minimum, float maximum, bool xDirection) {
         QCOMPARE(tracking, 0); QCOMPARE(result, "#Examples.Area");

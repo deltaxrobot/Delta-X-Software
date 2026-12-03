@@ -26,6 +26,7 @@
 #include <QHash>
 #include "VisionDetections.h"
 #include "CameraMotionEstimator.h"
+#include "EncoderPickProbe.h"
 
 class VirtualEncoder : public QObject {
     Q_OBJECT
@@ -68,6 +69,7 @@ public:
     void UpdateTrackedObjectsPosition(float moved);
     QString GetListName() const;
     QString GetEncoderName() const;
+    QString GetEncoderSourceType() const;
     QString GetVectorName() const;
     QVector3D BeltDirection() const;
     QRectF TrackingBounds() const;
@@ -132,11 +134,14 @@ signals:
     void DetectionFrameRejected(int id, quint64 frameId, quint64 requestId, QString reason);
     void SnapshotPublished(int id, QVector<ObjectInfo> objects);
     void VirtualEncoderPositionUpdated(int id, float position);
+    void EncoderPickProbeRow(quint64 session, QString csv, QString status, double xyErrorMm);
+    void EncoderPickProbeFinished(quint64 session, QString reason);
 
 public slots:
     void OnReceivceEncoderPosition(float value);
     // Alias with correct spelling for clarity; keeps backward compatibility
     void OnReceiveEncoderPosition(float value);
+    void OnReceiveEncoderPositionTimed(float value, qint64 receivedAtNs);
     void OnEncoderUnavailable();
     void ChangeObjectInfo(QString cmd);
     void GetVirtualEncoderPosition();
@@ -186,6 +191,8 @@ public slots:
                            int pendingEncoderLimit);
     void StartRealtimeMonitor();
     void PublishNow();
+    void StartEncoderPickProbe(quint64 session, int leadMs, int maxGapMs);
+    void StopEncoderPickProbe(quint64 session);
 
     // Atomically reserve one downstream-most object in a robot work area.
     // The returned map contains Found, UID, Type, X/Y/Z, W/L/A and lease data.
@@ -246,6 +253,7 @@ private:
         quint64 id = 0;
         quint64 requestId = 0;
         qint64 createdAtMonotonicMs = 0;
+        qint64 capturedAtNs = 0;
         bool hasCapturePosition = false;
         float capturePosition = 0.0f;
         bool hasDetections = false;
@@ -265,6 +273,12 @@ private:
 
     QElapsedTimer lastPublicationTimer;
     QTimer* realtimeMonitorTimer = nullptr;
+    // Only the tracking worker touches the diagnostic session.
+    std::optional<EncoderPickProbe> encoderPickProbe;
+    quint64 encoderPickSession = 0;
+    void processEncoderPosition(float value, qint64 receivedAtNs);
+    void emitEncoderPickRows(const QList<EncoderPickProbe::Row>& rows);
+    void finishEncoderPickProbe(const QString& reason);
     quint64 framesCaptured = 0;
     quint64 framesCommitted = 0;
     quint64 framesRejected = 0;

@@ -39,6 +39,7 @@ private slots:
     void remoteHoldExpiresAndOldPulsesCannotRestart();
     void remoteHoldBelongsToThePairedSession();
     void remoteCommandIsAcknowledgedAndNotDuplicated();
+    void remoteHomeDispatchesOnceAndWaitsForPosition();
 };
 
 namespace {
@@ -154,6 +155,42 @@ void ControlPlaneTest::remoteCommandIsAcknowledgedAndNotDuplicated()
     QVERIFY(!api.handle({{"op", "jog.prepare"}, {"device", "robot0"}, {"direction", "Z+"}})
         .value("ok").toBool());
     QCOMPARE(writes.count(), 1);
+}
+
+void ControlPlaneTest::remoteHomeDispatchesOnceAndWaitsForPosition()
+{
+    DeviceCommandBroker broker;
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    float step = 10, shown = step;
+    RemoteControlApi api(&broker, remoteTestPorts(step, shown));
+    const QString id = "test_home_00001";
+    const QJsonObject request{{"op", "device.command"}, {"device", "robot0"}, {"command", "G28"}, {"id", id}};
+    const auto job = [&] {
+        return api.handle({{"op", "command.status"}, {"commandId", id}}).value("result").toObject();
+    };
+    broker.SetCellState("AutoRunning");
+    QCOMPARE(api.handle(request).value("error").toObject().value("code").toString(), QString("not_ready"));
+    QCOMPARE(writes.count(), 0);
+    broker.SetCellState("Ready");
+    QVERIFY(api.handle(request).value("ok").toBool());
+    QVERIFY(api.handle(request).value("result").toObject().value("duplicate").toBool());
+    QCOMPARE(writes.count(), 1);
+    QCOMPARE(writes.first().at(0).toString(), QString("robot0"));
+    QCOMPARE(writes.first().at(1).toString(), QString("G28"));
+    broker.HandleDeviceResponse("robot0", "Ok");
+    QCOMPARE(job().value("state").toString(), QString("pending"));
+    broker.HandleDeviceResponse("robot0", "0,0,-280");
+    QCOMPARE(job().value("state").toString(), QString("completed"));
+    QCOMPARE(job().value("detail").toString(), QString("0,0,-280"));
+
+    auto failure = request;
+    failure.insert("id", "test_home_00002");
+    QVERIFY(api.handle(failure).value("ok").toBool());
+    broker.HandleDeviceResponse("robot0", "Error: homing switch not reached");
+    const auto failed = api.handle({{"op", "command.status"}, {"commandId", "test_home_00002"}})
+        .value("result").toObject();
+    QCOMPARE(failed.value("state").toString(), QString("failed"));
+    QCOMPARE(failed.value("detail").toString(), QString("Error: homing switch not reached"));
 }
 
 void ControlPlaneTest::remoteHoldBelongsToThePairedSession()

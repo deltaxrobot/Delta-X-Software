@@ -2,6 +2,8 @@
 
 #include "FilterWork.h"
 #include "ColorMask.h"
+#include "DetectorTools.h"
+#include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 
 class FilterWorkerTest : public QObject
@@ -20,6 +22,8 @@ private slots:
     void rejectsUniformOrAmbiguousSamples();
     void matchesColorAndRotatedSize();
     void rejectsAmbiguousAndClippedSizeSamples();
+    void toolsRecognizeSameFrameAndFlagOverlap();
+    void toolsRecognizeSuppliedPhoto();
 };
 
 void FilterWorkerTest::thresholdProducesBinaryImage()
@@ -211,6 +215,64 @@ void FilterWorkerTest::rejectsAmbiguousAndClippedSizeSamples()
     QVERIFY(ColorMask::measureObject(mask, {20, 20, 150, 72}).isEmpty());
     QVERIFY(ColorMask::measureObject(mask, {50, 21, 48, 65}).isEmpty());
     QCOMPARE(ColorMask::measureObject(mask, {26, 22, 73, 61}), QSizeF(39,49));
+}
+
+void FilterWorkerTest::toolsRecognizeSameFrameAndFlagOverlap()
+{
+    cv::Mat image(200, 360, CV_8UC3, cv::Scalar(90,90,90));
+    cv::rectangle(image, {30,30}, {100,73}, cv::Scalar(30,230,30), cv::FILLED);
+    cv::rectangle(image, {135,80}, {200,130}, cv::Scalar(20,20,215), cv::FILLED);
+    cv::circle(image, {281,146}, 22, cv::Scalar(245,245,245), cv::FILLED);
+    DetectorTools::Tool green, red, circle;
+    green.id = 1; green.label = "Green";
+    red.id = 2; red.label = "Red";
+    circle.id = 3; circle.label = "Ring"; circle.method = DetectorTools::Tool::Circle;
+    circle.minRadius = 17; circle.maxRadius = 28; circle.votes = 12;
+    QVERIFY(DetectorTools::sample(green, image, {25,25,81,54}));
+    QVERIFY(DetectorTools::sample(red, image, {130,75,76,61}));
+    auto tools = DetectorTools::load(DetectorTools::save({green, red, circle}));
+    QCOMPARE(tools[0].size.frameSize, QSize(360, 200));
+    auto result = DetectorTools::run(image, tools);
+    QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+    QCOMPARE(result.objects.size(), 3);
+    QCOMPARE(result.objects[0].type, 1);
+    QCOMPARE(result.objects[1].type, 2);
+    QCOMPARE(result.objects[2].type, 3);
+    QVERIFY(!result.objects[2].angleKnown);
+    green.id = 4;
+    tools.append(green);
+    result = DetectorTools::run(image, tools);
+    QCOMPARE(result.objects.size(), 3);
+    QCOMPARE(result.objects[0].type, -1);
+    QCOMPARE(result.objects[1].type, 2);
+    QVERIFY(!DetectorTools::run(cv::Mat(100,100,CV_8UC3), tools).error.isEmpty());
+}
+
+void FilterWorkerTest::toolsRecognizeSuppliedPhoto()
+{
+    const auto path = qEnvironmentVariable("DELTA_DETECTOR_SAMPLE_PHOTO");
+    if (path.isEmpty()) QSKIP("Set DELTA_DETECTOR_SAMPLE_PHOTO to the optional four-part photo.");
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    auto bytes = file.readAll();
+    const auto image = cv::imdecode(cv::Mat(1, int(bytes.size()), CV_8UC1, bytes.data()), cv::IMREAD_COLOR);
+    QVERIFY(!image.empty());
+    const QList<QRect> boxes{{318,360,255,210}, {334,624,247,176}, {313,902,252,187}, {333,1100,263,211}};
+    const QStringList names{"Green", "Red", "Yellow", "White"};
+    QVector<DetectorTools::Tool> tools;
+    for (int i = 0; i < boxes.size(); ++i) {
+        const auto box = boxes[i];
+        DetectorTools::Tool tool;
+        tool.id = i + 1;
+        tool.label = names[i];
+        QVERIFY2(DetectorTools::sample(tool, image, {box.x()*image.cols/900, box.y()*image.rows/1600,
+                    box.width()*image.cols/900, box.height()*image.rows/1600}), qPrintable(tool.label));
+        tools << tool;
+    }
+    const auto result = DetectorTools::run(image, tools);
+    QVERIFY2(result.error.isEmpty(), qPrintable(result.error));
+    QCOMPARE(result.objects.size(), 4);
+    for (int i = 0; i < 4; ++i) QCOMPARE(result.objects[i].label, names[i]);
 }
 
 QTEST_MAIN(FilterWorkerTest)

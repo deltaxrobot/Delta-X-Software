@@ -61,12 +61,8 @@ public:
      * @return true if calculation succeeded
      */
     bool calculateMappingMatrix();
-
-    /**
-     * @brief Handles perspective matrix calculation  
-     * @return true if calculation succeeded
-     */
-    bool calculatePerspectiveMatrix();
+    QTransform mappingDraft() const { return m_lastMappingTransform; }
+    QVector3D vectorDraft() const { return m_lastCalculatedVector; }
 
     /**
      * @brief Handles vector calculation
@@ -161,7 +157,6 @@ private:
     // Store global transformation data
     QTransform m_lastMappingTransform;              ///< Last calculated mapping transform
     QMatrix m_lastMappingMatrix;                    ///< Last calculated mapping matrix
-    cv::Mat m_lastPerspectiveMatrix;                ///< Last calculated perspective matrix
     QVector3D m_lastCalculatedVector;               ///< Last calculated vector
     
     // Cloud mapping integration

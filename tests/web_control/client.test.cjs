@@ -24,17 +24,18 @@ class Element {
     setPointerCapture() {}
 }
 
-function browserStub({hash = "", paired = true} = {}) {
+function browserStub({hash = "", paired = true, connected = true, cell = "Ready",
+                      homeError = "", deferHome = false} = {}) {
     const elements = {};
     const requests = [];
     const replacedURLs = [];
-    const robot = {id: "robot0", connected: true, step: 10, rotaryAxes: ""};
+    const robot = {id: "robot0", connected, step: 10, rotaryAxes: ""};
     const get = id => (elements[id] ??= new Element());
     get("panel").hidden = true;
-    let resolvePrepare;
+    let resolvePrepare, resolveHome;
     let deferPrepare = false;
     const ctx = vm.createContext({
-        URLSearchParams, AbortController, setTimeout, clearTimeout,
+        URLSearchParams, AbortController, setTimeout, clearTimeout, performance,
         setInterval: () => 0, clearInterval() {},
         crypto: require("node:crypto").webcrypto,
         location: {hash, pathname: "/", search: ""},
@@ -72,21 +73,26 @@ function browserStub({hash = "", paired = true} = {}) {
             if (!paired)
                 return {ok: false, json: async () => ({ok: false, error: {code: "session_required"}})};
             const results = {
-                status: {cell: "Ready", devices: [robot]},
+                status: {cell, devices: [robot]},
                 "jog.prepare": {lease: "xyz"},
                 "jog.stop": {state: "stopped"},
                 "jog.step": {step: 10, commandId: "known-command"},
+                "device.command": {commandId: "known-home"},
                 "command.status": {state: "completed"}
             };
             if (data.op === "jog.prepare" && deferPrepare) await new Promise(resolve => { resolvePrepare = resolve; });
+            if (data.op === "device.command" && homeError) return {ok: true, json: async () =>
+                ({ok: false, error: {code: "rejected", message: homeError}})};
+            if (data.op === "command.status" && data.commandId === "known-home" && deferHome)
+                await new Promise(resolve => { resolveHome = resolve; });
             return {ok: true, json: async () => ({ok: true, result: results[data.op] || {}})};
         }
     });
     vm.runInContext(script, ctx);
     const run = code => vm.runInContext(code, ctx);
     const buttons = () => get("directions").children.filter(el => el.type === "button");
-    return {get, run, requests, replacedURLs, buttons, defer: () => { deferPrepare = true; },
-            resolve: () => resolvePrepare()};
+    return {get, run, requests, replacedURLs, buttons, robot, defer: () => { deferPrepare = true; },
+            resolve: () => resolvePrepare(), finishHome: () => resolveHome()};
 }
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -123,17 +129,28 @@ test("phone renders six holds; pointer release stops the repeating request befor
     const app = browserStub();
     await flush();
     assert.equal(app.buttons().filter(button => button.className === "hold").length, 6);
+    assert.equal(app.get("mode-step").attributes["aria-pressed"], "true");
+    assert.equal(app.buttons().filter(button => !button.hidden).length, 6);
     const plus = app.buttons().find(button => button.className === "hold" && button.textContent === "X+");
+    assert.equal(plus.disabled, true);
+    app.get("mode-hold").handlers.click();
+    assert.equal(plus.hidden, false);
+    assert.equal(app.get("step-settings").hidden, true);
     plus.handlers.pointerdown(pointer);
     await flush();
+    assert.equal(app.get("mode-step").disabled, true);
     assert.deepEqual(app.requests.slice(-2).map(r => r.op), ["jog.prepare", "jog.pulse"]);
     assert.equal(app.requests.at(-2).direction, "X+");
     assert.equal(app.get("step-info").textContent, "Hold step: 1 mm");
     plus.handlers.pointerup(pointer);
     await flush();
     assert.ok(app.requests.some(r => r.op === "jog.stop"));
+    app.get("mode-step").handlers.click();
+    assert.equal(plus.hidden, true);
+    assert.equal(app.get("step-settings").hidden, false);
     const step = app.buttons().find(button => button.className === "step" && button.textContent === "X+");
     await step.handlers.click();
+    assert.equal(app.requests.filter(request => request.op === "jog.step").length, 1);
     assert.equal(app.get("step-info").textContent, "10 mm");
     assert.equal(app.requests.filter(r => r.op === "jog.pulse").length, 1);
 });
@@ -141,6 +158,7 @@ test("phone renders six holds; pointer release stops the repeating request befor
 test("cancel before prepare completes never starts motion", async () => {
     const app = browserStub();
     await flush();
+    app.get("mode-hold").handlers.click();
     app.defer();
     const hold = app.buttons().find(button => button.className === "hold");
     hold.handlers.pointerdown(pointer);
@@ -149,4 +167,52 @@ test("cancel before prepare completes never starts motion", async () => {
     app.resolve();
     await flush();
     assert.deepEqual(app.requests.map(r => r.op), ["status", "jog.prepare", "jog.stop"]);
+});
+
+test("one Home tap sends one G28 without confirmation and waits for completion", async () => {
+    const app = browserStub({deferHome: true});
+    await flush();
+    const home = app.get("home");
+    assert.equal(home.disabled, false);
+    const command = home.handlers.click(); // The browser stub deliberately has no confirm().
+    await flush();
+    assert.equal(home.disabled, true);
+    assert.equal(home.textContent, "Homing…");
+    assert.equal(app.get("home-status").textContent, "Waiting for the robot…");
+    home.handlers.click();
+    const sent = app.requests.filter(request => request.op === "device.command");
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].device, "robot0");
+    assert.equal(sent[0].command, "G28");
+    assert.equal(app.requests.at(-1).commandId, "known-home");
+    app.finishHome();
+    await command;
+    assert.equal(app.get("home-status").textContent, "Robot homed.");
+    assert.equal(home.disabled, false);
+});
+
+test("Home explains why it is unavailable and selects a sole robot when it connects", async () => {
+    const auto = browserStub({cell: "AutoRunning"});
+    await flush();
+    assert.equal(auto.get("home").disabled, true);
+    assert.match(auto.get("home-status").textContent, /Homing requires Ready/);
+    auto.get("home").handlers.click();
+    assert.ok(!auto.requests.some(request => request.op === "device.command"));
+
+    const disconnected = browserStub({connected: false});
+    await flush();
+    assert.equal(disconnected.get("home").disabled, true);
+    disconnected.robot.connected = true;
+    await disconnected.run("refresh()");
+    assert.equal(disconnected.get("robot").value, "robot0");
+    assert.equal(disconnected.get("home").disabled, false);
+});
+
+test("Home shows the backend rejection beside the button", async () => {
+    const detail = "Device is reserved by mouse control";
+    const app = browserStub({homeError: detail});
+    await flush();
+    await app.get("home").handlers.click();
+    assert.equal(app.get("home-status").textContent, detail);
+    assert.ok(!app.requests.some(request => request.op === "command.status"));
 });

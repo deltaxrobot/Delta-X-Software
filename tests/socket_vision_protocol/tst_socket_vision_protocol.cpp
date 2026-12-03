@@ -54,23 +54,30 @@ private slots:
     void webControlRejectsUnpairedAndCrossOriginRequests();
     void webControlPairsOnceAndRevokesSession();
     void webControlReassemblesBodyAndReturnsServiceResult();
+    void webControlPhoneListenerIsExplicitAndIsolated();
 };
 
 namespace {
-QByteArray webRequest(const SocketConnectionManager& manager, const QByteArray& path, const QByteArray& body,
+QByteArray webRequest(const QUrl& endpoint, const QByteArray& path, const QByteArray& body,
                       const QByteArray& cookie = {}, const QByteArray& origin = {})
 {
-    return "POST /api/v1/" + path + " HTTP/1.1\r\nHost: 127.0.0.1:" +
-           QByteArray::number(manager.controlUrl().port()) + "\r\nContent-Type: application/json" +
+    return "POST /api/v1/" + path + " HTTP/1.1\r\nHost: " +
+           endpoint.authority().toLatin1() + "\r\nContent-Type: application/json" +
            (cookie.isEmpty() ? QByteArray() : "\r\nCookie: " + cookie) +
            (origin.isEmpty() ? QByteArray() : "\r\nOrigin: " + origin) +
            "\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body;
 }
 
-QByteArray webExchange(SocketConnectionManager& manager, const QByteArray& request)
+QByteArray webRequest(const SocketConnectionManager& manager, const QByteArray& path, const QByteArray& body,
+                      const QByteArray& cookie = {}, const QByteArray& origin = {})
+{
+    return webRequest(manager.controlUrl(), path, body, cookie, origin);
+}
+
+QByteArray webExchange(const QUrl& endpoint, const QByteArray& request)
 {
     QTcpSocket peer;
-    peer.connectToHost(QHostAddress::LocalHost, manager.controlUrl().port());
+    peer.connectToHost(QHostAddress(endpoint.host()), endpoint.port());
     if (!peer.waitForConnected(1000)) return {};
     peer.write(request);
     QElapsedTimer clock;
@@ -80,9 +87,14 @@ QByteArray webExchange(SocketConnectionManager& manager, const QByteArray& reque
     return peer.readAll();
 }
 
-QByteArray pairingBody(SocketConnectionManager& manager)
+QByteArray webExchange(const SocketConnectionManager& manager, const QByteArray& request)
 {
-    const auto fragment = manager.issueControlPairingLink().fragment();
+    return webExchange(manager.controlUrl(), request);
+}
+
+QByteArray pairingBody(SocketConnectionManager& manager, bool phone = false)
+{
+    const auto fragment = manager.issueControlPairingLink(phone).fragment();
     return QJsonDocument(QJsonObject{{"code", fragment.mid(5)}}).toJson(QJsonDocument::Compact);
 }
 
@@ -160,6 +172,55 @@ void SocketVisionProtocolTest::webControlReassemblesBodyAndReturnsServiceResult(
     const auto json = QJsonDocument::fromJson(response.mid(response.indexOf("\r\n\r\n") + 4)).object();
     QCOMPARE(json.value("id").toString(), QString("read-1"));
     QCOMPARE(json.value("result").toObject().value("cell").toString(), QString("Ready"));
+}
+
+void SocketVisionProtocolTest::webControlPhoneListenerIsExplicitAndIsolated()
+{
+    SocketConnectionManager manager("127.0.0.1", 0, nullptr, 0);
+    const QUrl local = manager.controlUrl();
+    QVERIFY(!local.isEmpty());
+    QVERIFY(manager.issueControlPairingLink(true).isEmpty());
+    QVERIFY(manager.enablePhoneControl(QHostAddress(QHostAddress::AnyIPv4)).isEmpty());
+    QVERIFY(manager.enablePhoneControl(QHostAddress("203.0.113.10")).isEmpty());
+    QHostAddress address;
+    for (const auto& localAddress : QNetworkInterface::allAddresses()) {
+        if (SocketConnectionManager::isPrivateWebAddress(localAddress)) {
+            address = localAddress;
+            break;
+        }
+    }
+    if (address.isNull())
+        QSKIP("No private IPv4 address available for a LAN listener");
+
+    QSignalSpy paired(&manager, &SocketConnectionManager::controlPairingRedeemed);
+    QSignalSpy ended(&manager, &SocketConnectionManager::controlSessionEnded);
+    QSignalSpy requests(&manager, &SocketConnectionManager::controlRequest);
+    const auto phone = manager.enablePhoneControl(address);
+    QVERIFY(!phone.isEmpty());
+    QCOMPARE(QHostAddress(phone.host()), address);
+    QCOMPARE(manager.controlUrl(), local);
+    QCOMPARE(manager.enablePhoneControl(address), phone);
+    const auto phoneCode = pairingBody(manager, true);
+    const auto desktopCode = pairingBody(manager);
+    QVERIFY(webExchange(phone, webRequest(phone, "pair", desktopCode)).startsWith("HTTP/1.1 401"));
+    QVERIFY(webExchange(local, webRequest(local, "pair", phoneCode)).startsWith("HTTP/1.1 401"));
+    const auto phoneCookie = sessionCookie(webExchange(phone, webRequest(phone, "pair", phoneCode)));
+    QVERIFY(!phoneCookie.isEmpty());
+    QCOMPARE(paired.count(), 1);
+    QCOMPARE(paired.first().at(0).toBool(), true);
+    QVERIFY(webExchange(phone, webRequest(phone, "pair", phoneCode)).startsWith("HTTP/1.1 401"));
+    const auto desktopCookie = sessionCookie(webExchange(local, webRequest(local, "pair", desktopCode)));
+    QVERIFY(!desktopCookie.isEmpty());
+    QCOMPARE(paired.count(), 2);
+    QCOMPARE(paired.last().at(0).toBool(), false);
+    QCOMPARE(requests.count(), 0);
+
+    manager.disablePhoneControl();
+    QVERIFY(manager.issueControlPairingLink(true).isEmpty());
+    QCOMPARE(ended.count(), 1);
+    QCOMPARE(manager.controlUrl(), local);
+    QVERIFY(webExchange(local, webRequest(local, "session/end", "{}", desktopCookie)).contains("Max-Age=0"));
+    QCOMPARE(ended.count(), 2);
 }
 
 void SocketVisionProtocolTest::splitPrefixAndPayloadAreReassembled()
@@ -253,6 +314,14 @@ void SocketVisionProtocolTest::previewReplyMustUseUncorrelatedRequestId()
     QVERIFY(client.waitForBytesWritten(1000));
     QTest::qWait(100);
     QCOMPARE(received.size(), 1);
+    QCOMPARE(legacy.size(), 0);
+    client.write(framed(detections(63, 0, VisionFrame::DetectionRequest)) +
+                 framed(detections(64, 101, VisionFrame::DetectionRequest)));
+    QVERIFY(client.waitForBytesWritten(1000));
+    QTRY_COMPARE(received.size(), 2);
+    const auto list = qvariant_cast<VisionDetections>(received.last().at(0));
+    QCOMPARE(list.trackingId, VisionFrame::DetectionRequest);
+    QCOMPARE(list.requestId, quint64(101));
     QCOMPARE(legacy.size(), 0);
 }
 

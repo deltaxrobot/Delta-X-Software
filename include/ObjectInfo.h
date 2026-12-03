@@ -14,6 +14,7 @@ public:
     double width;
     double height;
     double angle;
+    bool angleKnown = true;   // Circles and near-square blobs have no reliable long axis.
     double confidence;       // Detector confidence in [0, 1]
     QString label;           // Optional human-readable class name
     QString externalId;      // Optional detector-side identifier for diagnostics

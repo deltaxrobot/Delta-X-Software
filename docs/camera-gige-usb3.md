@@ -33,10 +33,10 @@ MVS and pylon are optional. Delta X Software checks each runtime independently a
 to the tracking list. Imported images and videos are always preview-only. To
 track a live camera, choose the destination under **Send to**, calibrate the
 input, and click **Start tracking**. For a tilted view of a flat conveyor, open
-**Calibration → 4-Point Planar Homography**, then **Capture image**. Click each
+**Object Detector → Calibrate XY…**, select **4-Point Planar** and capture an image. Click each
 reference on the frozen processing image and enter the corresponding robot
-XY in the same row. Drag a numbered marker to refine it. Click **Solve and
-apply**, then use **Verify point** on additional independent points across
+XY in the same row. Drag a numbered marker to refine it. Use **Verify point**
+with measured XY, then click **Apply mapping**. Check additional independent points across
 the conveyor before picking. Changing the effective resize, warp or crop
 invalidates the calibration.
 
@@ -103,7 +103,7 @@ unavailable, close other apps using the camera and click **Refresh**.
 ## Calibration and Cell 3D
 
 Lens profiles are saved by camera ID; planar mappings and Cell 3D coverage are
-saved by detector profile and camera ID. **Calibration** displays its current
+saved by detector profile and camera ID. **Geometry** displays its current
 source. Confirm this label before solving a transform. A legacy planar transform
 is reused only if its projected corners match the saved coverage for that camera.
 If no verified mapping is available, recalibrate instead of reusing another

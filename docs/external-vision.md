@@ -148,6 +148,11 @@ M98 PcaptureAndDetect(0, 3000)
 
 Never use a fixed delay to guess that inference has completed. `PcaptureAndDetect` resumes only after tracking emits `FrameReady`. A disconnected detector, timeout, or mismatched metadata returns `VisionError`.
 
+For a one-frame [Detector Tools list](detector-tools.md), `detect(profile, list)`
+uses a nonzero `requestId` and `trackingId = -3`. Echo both IDs unchanged and
+return `coordinateSpace: "image"` so the desktop app can apply calibrated XY.
+This does not update a tracking worker.
+
 After commit, each object exposes:
 
 - `.Type`, `.X`, `.Y`, `.Z`, `.W`, `.L`, `.A`, `.UID`

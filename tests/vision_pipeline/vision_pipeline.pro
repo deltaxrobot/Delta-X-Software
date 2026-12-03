@@ -1,4 +1,4 @@
-QT += core gui widgets network testlib
+QT += core gui widgets network testlib concurrent
 macx: QT += multimedia
 CONFIG += console testcase c++17
 CONFIG -= app_bundle
@@ -17,6 +17,7 @@ SOURCES += \
     $$PWD/../tracking_claim/UnityTool_stub.cpp \
     $$PWD/../../src/CameraCalibration.cpp \
     $$PWD/../../src/ColorMask.cpp \
+    $$PWD/../../src/DetectorTools.cpp \
     $$PWD/../../src/CalibrationMath.cpp \
     $$PWD/../../src/device/camera.cpp \
     $$PWD/../../src/UsbCameraDiscovery.cpp \
@@ -26,6 +27,7 @@ SOURCES += \
     $$PWD/../../src/PhoneCameraServer.cpp \
     $$PWD/../../src/SocketConnectionManager.cpp \
     $$PWD/../../src/CameraMotionEstimator.cpp \
+    $$PWD/../../src/EncoderPickProbe.cpp \
     $$PWD/../../src/TrackingManager.cpp \
     $$PWD/../../src/VariableManager.cpp \
     $$PWD/../../src/TaskNode.cpp

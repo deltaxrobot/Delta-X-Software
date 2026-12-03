@@ -1,103 +1,62 @@
-# Camera-to-Robot Calibration Guide
+# Geometry workspace
 
-The **Calibration** workspace converts camera-image coordinates into robot-workspace
-coordinates and provides the supporting direction-vector, verification, and
-tracking-runtime utilities used by a conveyor cell. Complete calibration with the production camera resolution,
-lens settings, mounting position, and conveyor height. Changing any of these
-invalidates the result.
+**Geometry** works with points, vectors, and coordinate transforms. Solving,
+testing and saving a transform does not replace the mapping in Object Detector.
 
-## Before you start
+## Points and vectors
 
-1. Mount the camera and robot rigidly and level the working conveyor plane.
-2. Select the production camera resolution and disable any automatic crop or
-   resize that will not be used during production.
-3. Home the robot, verify its tool center point, and use millimeters for robot
-   positions.
-4. Place reference marks across the robot picking area. Measure each robot
-   position with the same tool center point and Z plane.
-5. Stop automatic motion while collecting or editing reference pairs.
+- **Points** saves project point lists as `Geometry.Points.<name>`. Enter
+  XYZ or use the desktop's current robot-position readout, then choose
+  **Append point** or select a row and use **Update selected**. The list exposes
+  zero-based fields such as `#Geometry.Points.PickPositions.0.X` and `Count`.
+  This does not add objects to a Tracking List.
+- **Vectors** calculates a scaled direction from two XYZ points. **Save as
+  variable** exports the result under `Geometry.Vectors.<name>`. It does not
+  change conveyor motion or tracking settings.
 
-## Recommended workflow
+## Camera-to-robot mapping
 
-Open **Calibration** and follow the four steps shown in
-**Camera-to-Robot Calibration**.
+1. Mount the camera securely and select its production resolution in **Devices**.
+   Configure lens correction, Perspective and Crop before mapping. Keep
+   automatic motion stopped while collecting points.
+2. In **Object Detector**, select the camera and detector profile, then
+   choose **Calibrate XY…**. The dialog stays in Object Detector.
+   Use **4-Point Planar** for a tilted camera on a flat working plane.
+   **2-Point Similarity** is for negligible residual perspective and includes
+   **Flip image Y** to select the correct handedness.
+3. **Capture image** freezes a processed frame without updating tracking.
+   Place each numbered image marker and enter the corresponding measured
+   robot X/Y in millimeters. Keep the marks spread out, on the height of the
+   feature being detected, and in the same robot work frame. The draft solves
+   automatically when the pairs are complete; **Matrix** exposes its values.
+4. Choose **Verify point** and click another physical reference not used to
+   solve the transform. Enter its independently measured X/Y. Compare the
+   displayed Euclidean XY error with the tolerance required by your cell.
+   Use several independent locations to validate the full working area; a
+   single passing point does not prove the whole plane is accurate.
+5. Choose **Apply mapping** after the independent check passes. This updates
+   mapping for the selected detector profile and camera, including the Cell 3D
+   coverage. No transform name or named variable is needed. **Cancel** leaves the
+   active mapping unchanged. A source or processing change requires a fresh
+   frame before applying a draft.
+6. With the live picture in **Object Detector**, use **Read XY** to confirm the
+   active mapping with several known marks. The mapped plane provides XY only;
+   teach the actual pick Z separately.
 
-### 1. Choose a mapping method
+## Offline geometry tools
 
-- **2-Point Similarity Transform** is the recommended starting point
-  for a flat conveyor with small perspective and lens distortion. It corrects
-  translation, rotation, and uniform scale.
-- **4-Point Planar Homography** compensates for a camera viewing one
-  flat conveyor plane at an angle. Use four non-collinear references distributed
-  around the picking area.
-- **Interpolated Mapping (3+ reference pairs)** is intended for residual or
-  non-uniform error across a larger workspace. Three pairs can build a grid,
-  four pairs are required for leave-one-out validation, and six or more
-  distributed pairs are recommended for production.
-- **Scaled Direction Vector (2 robot positions)** calculates a direction vector
-  with a requested output magnitude. It does not replace coordinate calibration.
+- In **Geometry → Transforms**, use **Save as variable** to export a reusable
+  QTransform under `Geometry.Transforms.<name>` without affecting Object
+  Detector. **Use in Detector** remains a separate, optional action there.
+- **2-Point Numeric** solves from manually entered pairs and saves only to a
+  variable. It does not require a camera.
+- **Multi-Point (Advanced)** keeps the existing grid interpolation tools. A
+  saved interpolation is separate from the Detector's active planar mapping.
+- **Apply & Verify** accepts a saved transform variable and a test image
+  point in pixels. Enter measured XY to compare the mapped and actual point
+  without changing the saved transform or any device settings.
 
-Select the transform model and press **Open Model**.
-
-For **2-Point Similarity Transform**, use **Pick points on image…** or open
-**Object Detector → Calibrate XY…**. The tool freezes one processed image
-(including the detector's resize, Perspective and Crop Area). Click two
-well-separated marks on the working plane. Enter **X** and **Y** in millimeters
-beside each mark. Press Enter in X to move to Y, or drag a marker to refine its
-pixel position. **Verify point** reads the draft robot coordinates at a third
-mark that was not used to solve the transform. Two points cannot resolve
-handedness; toggle **Flip image Y** if the third point lands on the mirrored
-side. Compare against the measured robot position before clicking **Apply**.
-Apply saves the mapping for the selected detector and source. With a frame
-displayed in **Object Detector**, turn on **Read XY** next to **Calibrate XY**.
-Hover over the image to read robot X and Y in the top-right corner. Click to
-pin the coordinates and copy them as `X, Y, 0`. Right-click to unpin.
-
-For **4-Point Planar Homography**, use the image in that section. **Capture
-image** takes and freezes a preview frame from the current detector input; it
-does not read the encoder. Click points 1 through 4 on the image, then enter
-the measured robot XY for each numbered row. Select a row to replace its point
-or drag the marker to refine it. Ctrl+scroll zooms; **Fit** resets the view.
-**Solve and apply** saves the transform for the selected detector and camera.
-Use **Verify point** and click an independent reference on the same image to
-read its robot XY. Changing the source or processing geometry discards the
-draft, because those image coordinates no longer belong to the current input.
-
-### 2. Collect paired points
-
-For each reference, record both coordinate spaces:
-
-- **Image (px):** the reference center in the processed image used by the detector.
-- **Robot (mm):** the measured tool-center position at the same reference.
-
-Use references that are far apart and avoid nearly identical or collinear points.
-For perspective and multi-point calibration, cover both ends and both sides of
-the production picking area.
-
-### 3. Calculate and store the mapping
-
-For a reusable transform in the manual tools, enter a descriptive variable name,
-calculate the mapping, and save it. Keep the
-mapping name stable because tracking and G-Script programs refer to it. A
-successful calculation is not sufficient evidence that calibration is accurate;
-validation is mandatory.
-
-### 4. Validate before production
-
-Open **Apply Transform to Test Point**. Test independent reference points that
-were not used to solve the transform. For each test point:
-
-1. Enter its image coordinate and select the stored mapping variable.
-2. Calculate the output robot coordinate.
-3. Compare the output with the measured robot position.
-4. Record X/Y error and total planar error.
-
-Define an acceptance limit for the cell before commissioning. The limit must
-include object-detection uncertainty, camera calibration error, robot repeatability,
-tool-center error, conveyor tracking latency, and the mechanical pick tolerance.
-Do not activate automatic picking when validation exceeds that limit.
-
-### 5. Measure the conveyor direction and encoder scale
+## Measure the conveyor direction and encoder scale
 
 Open **Object Detector → Settings → Track**. Choose the tracking list under
 **Send to**, select its **Encoder**, and open **Calibrate belt**.
@@ -134,18 +93,10 @@ the encoder calibration, or resetting the encoder reacquires the affected
 objects. Changing the selected encoder or its routed channel requires checking
 the measured belt calibration again.
 
-## Supporting tools
+## Tracking settings
 
-### Position List Editor
-
-This section appends robot positions to an object-list variable. It is useful for
-place locations and recipes, but it does not calibrate the camera.
-
-### Tracking Runtime Configuration
-
-Configure object-list and encoder sources only after mapping validation. Start
-with conservative queue and stale-data limits. Confirm that tracking rejects old
-camera frames and encoder samples rather than extrapolating indefinitely.
+Open **Object Detector → Track → Tracking runtime…** to configure the
+tracked-object list, encoder, direction, and real-time queue limits.
 
 ## Recalibrate when
 

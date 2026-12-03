@@ -852,6 +852,32 @@ void GcodeScript::ExecuteGcode(QString gcodes, int startMode)
     TransmitNextGcode();
 }
 
+void GcodeScript::GetDetectionList(quint64 requestId, quint64 frameId, QVariantMap result)
+{
+    const QString device = QStringLiteral("visionList");
+    if (!isRunning || State() != ExecutionState::WaitingForDevice || transmitDeviceId != device ||
+        !requestId || requestId != expectedVisionRequestId || pendingDetectionList.isEmpty())
+        return;
+    auto& vars = VariableManager::instance();
+    const auto group = std::exchange(pendingDetectionList, QString());
+    const auto ticket = QVariant::fromValue(requestId);
+    QString error = result.value("Error").toString();
+    if (!frameId && error.isEmpty()) error = QStringLiteral("No detection frame");
+    QHash<QString, QVariant> fields{{"RequestId", ticket}, {"Status", error.isEmpty() ? "OK" : "Error"},
+                                   {"FrameId", QVariant::fromValue(frameId)}, {"Count", 0}};
+    if (error.isEmpty()) {
+        for (auto it = result.cbegin(); it != result.cend(); ++it) fields.insert(it.key(), it.value());
+        fields.insert("Profile", vars.getVarScoped(ProjectName, group + ".Profile"));
+    } else {
+        fields.insert("Error", error);
+    }
+    if (!vars.replaceRuntimeGroupScoped(ProjectName, group, fields, ticket))
+        error = QStringLiteral("A newer request replaced this output list; use a separate name per worker");
+    GetResponse(device, error.isEmpty()
+        ? QStringLiteral("FrameReady:%1:%2").arg(requestId).arg(frameId)
+        : QStringLiteral("VisionError:%1:%2").arg(requestId).arg(error));
+}
+
 void GcodeScript::GetResponse(QString deviceId, QString response)
 {
     if (!isRunning || State() != ExecutionState::WaitingForDevice || deviceId != transmitDeviceId ||
@@ -1138,6 +1164,13 @@ void GcodeScript::finishExecution(bool abortActiveMotion, const QString& detail,
 
     const QString activeDeviceId = transmitDeviceId;
     const QString activeMsg = transmitMsg;
+    if (!pendingDetectionList.isEmpty()) {
+        const auto request = QVariant::fromValue(expectedVisionRequestId);
+        VariableManager::instance().replaceRuntimeGroupScoped(ProjectName, pendingDetectionList,
+            {{"RequestId", request}, {"Status", "Error"}, {"Count", 0}, {"FrameId", 0},
+             {"Error", detail.isEmpty() ? QStringLiteral("Detection was cancelled") : detail}}, request);
+        pendingDetectionList.clear();
+    }
     QString reason = detail;
     if (result == ExecutionState::Faulted || result == ExecutionState::Failed) {
         const int sourceLine = currentGcodeEditorCursor + 1;
@@ -3080,6 +3113,54 @@ bool GcodeScript::executeCurrentStatement()
                     else
                         emit UpdateTrackingRequest(trackingId);
                     return true;
+                }
+
+                if (functionName == "detect" || functionName == "readdetection") {
+                    const auto name = [&](int parameter) {
+                        const auto value = identifierParameter(paramList.at(parameter));
+                        static const QRegularExpression valid(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]{0,47}$"));
+                        if (!valid.match(value).hasMatch())
+                            throw GScriptEvaluationError(QStringLiteral("Vision names must be simple identifiers (up to 48 characters)."));
+                        return value;
+                    };
+                    auto& vars = VariableManager::instance();
+                    if (functionName == "detect") {
+                        const auto profile = name(0);
+                        const auto group = "VisionLists." + name(1);
+                        const bool media = paramList.size() == 3 && integerParameter(paramList[2], 0, 1, "Allow test media");
+                        const quint64 request = nextVisionRequestId();
+                        if (!vars.replaceRuntimeGroupScoped(ProjectName, group,
+                            {{"RequestId", QVariant::fromValue(request)}, {"Profile", profile},
+                             {"Status", "Pending"}, {"Count", 0}, {"FrameId", 0}}))
+                            throw GScriptEvaluationError(QStringLiteral("Cannot initialize the vision output list."));
+                        pendingDetectionList = group;
+                        transmitDeviceId = QStringLiteral("visionList");
+                        transmitMsg = QStringLiteral("detect()");
+                        expectedVisionRequestId = request;
+                        ++pendingResponseToken;
+                        ++gcodeOrder;
+                        startPendingResponseTimeout(transmitDeviceId, transmitMsg, 8500);
+                        if (isSignalConnected(QMetaMethod::fromSignal(&GcodeScript::DetectRequest)))
+                            emit DetectRequest(request, profile, media);
+                        else
+                            GetDetectionList(request, 0, {{"Error", QStringLiteral("This runner has no Object Detector")}});
+                        return true;
+                    }
+                    const auto list = vars.readGroupScoped(ProjectName, "VisionLists." + name(0));
+                    const auto result = "VisionItems." + name(2);
+                    const int index = integerParameter(paramList[1], 0, std::numeric_limits<int>::max(), "Detection index");
+                    QHash<QString, QVariant> fields{{"Found", 0}};
+                    const QString prefix = QString::number(index) + '.';
+                    if (list.value("Status") == "OK" && index < list.value("Count").toInt() &&
+                        list.contains(prefix + "X") && list.contains(prefix + "Y")) {
+                        for (auto it = list.cbegin(); it != list.cend(); ++it)
+                            if (it.key().startsWith(prefix)) fields.insert(it.key().mid(prefix.size()), it.value());
+                        fields.insert("FrameId", list.value("FrameId"));
+                        fields.insert("Found", 1);
+                    }
+                    vars.replaceRuntimeGroupScoped(ProjectName, result, fields);
+                    ++gcodeOrder;
+                    return false;
                 }
 
                 // Unified handling: M98 PcaptureAndDetect / PcaptureAndDetect(0)

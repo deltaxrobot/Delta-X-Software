@@ -1,4 +1,5 @@
 #include "TrackingManager.h"
+#include "MonotonicSampleClock.h"
 #include <QMetaType>
 #include <limits>
 #include <cmath>
@@ -41,6 +42,8 @@ Tracking::Tracking(QObject *parent)
     realtimeMonitorTimer = new QTimer(this);
     realtimeMonitorTimer->setTimerType(Qt::PreciseTimer);
     connect(realtimeMonitorTimer, &QTimer::timeout, this, [this]() {
+        if (encoderPickProbe)
+            emitEncoderPickRows(encoderPickProbe->settle(monotonicSampleTimeNs()));
         publishTrackedObjectsSnapshot(false);
     });
 }
@@ -69,6 +72,12 @@ QString Tracking::GetVectorName() const
 {
     QMutexLocker locker(&dataMutex);
     return VectorName;
+}
+
+QString Tracking::GetEncoderSourceType() const
+{
+    QMutexLocker locker(&dataMutex);
+    return EncoderType;
 }
 
 QVector3D Tracking::BeltDirection() const
@@ -115,6 +124,11 @@ void Tracking::UpdateTrackedObjectsPosition(float moved)
 }
 
 void Tracking::OnReceivceEncoderPosition(float value)
+{
+    processEncoderPosition(value, monotonicSampleTimeNs());
+}
+
+void Tracking::processEncoderPosition(float value, qint64 receivedAtNs)
 {
     if (!qIsFinite(value))
         return;
@@ -168,6 +182,8 @@ void Tracking::OnReceivceEncoderPosition(float value)
     // are blocked by health status, but live tracks must not freeze and later
     // duplicate when the camera recovers.
     updatePositions(positionDelta);
+    if (encoderPickProbe)
+        emitEncoderPickRows(encoderPickProbe->addSample(receivedAtNs, value));
     tryCommitFrames();
 
     if (isVirtualEncoder)
@@ -187,12 +203,17 @@ void Tracking::OnReceivceEncoderPosition(float value)
 // Wrapper with correct spelling; delegates to existing implementation
 void Tracking::OnReceiveEncoderPosition(float value)
 {
+    OnReceiveEncoderPositionTimed(value, monotonicSampleTimeNs());
+}
+
+void Tracking::OnReceiveEncoderPositionTimed(float value, qint64 receivedAtNs)
+{
     {
         QMutexLocker locker(&dataMutex);
         if (EncoderType == QStringLiteral("Virtual Encoder") || EncoderType == cameraMotionSource())
             return;
     }
-    OnReceivceEncoderPosition(value);
+    processEncoderPosition(value, receivedAtNs);
 }
 
 void Tracking::OnEncoderUnavailable()
@@ -210,6 +231,7 @@ void Tracking::OnEncoderUnavailable()
         pendingEncoderReads.swap(cancelled);
         resetMeasuredBelt = measuredBeltEnabled;
     }
+    finishEncoderPickProbe(QStringLiteral("ENCODER_DISCONNECTED"));
     for (const auto& read : cancelled) {
         if (read.callerRequestId)
             emit CorrelatedUpdateTrackingDone(ID, read.callerRequestId,
@@ -389,7 +411,12 @@ void Tracking::SetVectorName(QString vectorName)
 void Tracking::SetLegacyDirection(QVector3D direction)
 {
     QMutexLocker locker(&dataMutex);
+    const auto before = directionLocked();
     VelocityVector = direction;
+    const bool changed = (before - directionLocked()).lengthSquared() >= 1e-12f;
+    locker.unlock();
+    if (changed)
+        finishEncoderPickProbe(QStringLiteral("BELT_DIRECTION_CHANGED"));
 }
 
 void Tracking::SetSceneDirection(QVector3D direction)
@@ -410,6 +437,7 @@ void Tracking::SetSceneDirection(QVector3D direction)
         pendingFrames.clear();
         framesRejected += invalidated.size();
     }
+    finishEncoderPickProbe(QStringLiteral("BELT_DIRECTION_CHANGED"));
     emitRejectedFrames(invalidated, QStringLiteral("Cell 3D conveyor direction changed"));
 }
 
@@ -450,6 +478,7 @@ void Tracking::ResetEncoderReference(bool sourceChanged)
         if (sourceChanged)
             cancelled.swap(pendingEncoderReads);
     }
+    finishEncoderPickProbe(QStringLiteral("ENCODER_REFERENCE_CHANGED"));
     emitRejectedFrames(invalidated, QStringLiteral("Conveyor calibration or encoder reference changed"));
     for (const auto& read : cancelled) {
         if (read.callerRequestId)
@@ -656,6 +685,7 @@ void Tracking::UpdateTrackedObjectsForFrame(QVector<ObjectInfo> detectedObjects,
             if (frame.hasDetections)
                 break;
             frame.detections = detectedObjects;
+            frame.capturedAtNs = captureNs;
             frame.hasDetections = true;
             frame.detectReadRequested = true;
             DetectedObjects = detectedObjects;
@@ -987,6 +1017,45 @@ void Tracking::PublishNow()
     publishTrackedObjectsSnapshot(true);
 }
 
+void Tracking::StartEncoderPickProbe(quint64 session, int leadMs, int maxGapMs)
+{
+    const auto type = GetEncoderSourceType();
+    if (type != "X Encoder" && type != "Sub Encoder" && type != "Virtual Encoder") {
+        emit EncoderPickProbeFinished(session, QStringLiteral("ENCODER_SOURCE_REQUIRED"));
+        return;
+    }
+    if (encoderPickProbe) {
+        emit EncoderPickProbeFinished(session, QStringLiteral("ALREADY_RECORDING"));
+        return;
+    }
+    encoderPickSession = session;
+    encoderPickProbe.emplace(monotonicSampleTimeNs(), leadMs, maxGapMs);
+}
+
+void Tracking::StopEncoderPickProbe(quint64 session)
+{
+    if (encoderPickSession == session)
+        finishEncoderPickProbe(QStringLiteral("STOPPED"));
+}
+
+void Tracking::emitEncoderPickRows(const QList<EncoderPickProbe::Row>& rows)
+{
+    for (const auto& row : rows)
+        emit EncoderPickProbeRow(encoderPickSession, encoderPickProbe->csvFields(row),
+                                 row.status, row.xyErrorMm);
+}
+
+void Tracking::finishEncoderPickProbe(const QString& reason)
+{
+    if (!encoderPickProbe)
+        return;
+    emitEncoderPickRows(encoderPickProbe->invalidate(reason));
+    encoderPickProbe.reset();
+    const auto session = encoderPickSession;
+    encoderPickSession = 0;
+    emit EncoderPickProbeFinished(session, reason);
+}
+
 void Tracking::tryCommitFrames()
 {
     while (true) {
@@ -1018,6 +1087,12 @@ void Tracking::commitDetectionFrame(PendingFrame frame)
         DetectedObjects = frame.detections;
     }
 
+    if (encoderPickProbe && frame.requestId == 0) {
+        const auto direction = BeltDirection();
+        const auto observed = frame.detections.size() == 1 ? frame.detections.constFirst().center : QVector3D();
+        emitEncoderPickRows(encoderPickProbe->observe(frame.id, frame.capturedAtNs, monotonicSampleTimeNs(),
+                          frame.detections.size(), observed.toPointF(), direction.toPointF()));
+    }
     const QVector3D offset = calculateMoved(frame.detectPosition - frame.capturePosition);
     UpdateTrackedObjectOffsets(offset);
 
@@ -1418,6 +1493,7 @@ void Tracking::updatePositions(double displacement) {
 
 void Tracking::CancelPeriodicVisionFrames()
 {
+    finishEncoderPickProbe(QStringLiteral("DETECTOR_TRACKING_STOPPED"));
     QVector<PendingFrame> canceled;
     {
         QMutexLocker locker(&dataMutex);
@@ -1445,6 +1521,7 @@ void Tracking::CancelPeriodicVisionFrames()
 
 void Tracking::ClearTrackedObjects()
 {
+    finishEncoderPickProbe(QStringLiteral("TRACKS_CLEARED"));
 //    for (int i = 0; i < TrackedObjects.count(); i++)
 //    {
 //        VariableManager::instance().removeVar((ListName + ".%1.X").arg(TrackedObjects.at(i).id));
@@ -2366,13 +2443,14 @@ void TrackingManager::OnCorrelatedUpdateTrackingDone(int trackingID, quint64 req
 
 void TrackingManager::SetEncoderPosition(int id, float value)
 {
+    const auto receivedAtNs = monotonicSampleTimeNs();
     const float calibratedValue = calibratedEncoderPosition(id, value);
     const auto source = QStringLiteral("encoder%1").arg(id);
     for (auto* tracking : Trackings) {
         if (tracking->GetEncoderName() == source) {
-            QMetaObject::invokeMethod(tracking, [tracking, source, calibratedValue] {
+            QMetaObject::invokeMethod(tracking, [tracking, source, calibratedValue, receivedAtNs] {
                 if (tracking->GetEncoderName() == source)
-                    tracking->OnReceiveEncoderPosition(calibratedValue);
+                    tracking->OnReceiveEncoderPositionTimed(calibratedValue, receivedAtNs);
             }, Qt::QueuedConnection);
         }
     }

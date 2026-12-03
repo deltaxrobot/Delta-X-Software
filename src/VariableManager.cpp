@@ -379,7 +379,8 @@ void VariableManager::writeOne(const QString& absoluteKey, const QVariant& value
     {
         QWriteLocker locker(&m_dataLock);
         m_data.insert(key, normalizedValue);
-        if (persistence == Persistence::Runtime)
+        if (persistence == Persistence::Runtime ||
+            key.section('.', 1, 1) == "VisionLists" || key.section('.', 1, 1) == "VisionItems")
             m_runtimeKeys.insert(key);
         else
             m_runtimeKeys.remove(key);
@@ -473,7 +474,8 @@ void VariableManager::updateBatchAbsolute(const QHash<QString, QVariant>& values
         QWriteLocker locker(&m_dataLock);
         for (auto it = normalized.cbegin(); it != normalized.cend(); ++it) {
             m_data.insert(it.key(), it.value());
-            if (persistence == Persistence::Runtime)
+            if (persistence == Persistence::Runtime ||
+                it.key().section('.', 1, 1) == "VisionLists" || it.key().section('.', 1, 1) == "VisionItems")
                 m_runtimeKeys.insert(it.key());
             else
                 m_runtimeKeys.remove(it.key());
@@ -493,6 +495,59 @@ void VariableManager::updateBatchScoped(const QString& scope,
     for (auto it = values.cbegin(); it != values.cend(); ++it)
         qualified.insert(scopedKey(scope, it.key()), it.value());
     updateBatchAbsolute(qualified, persistence, notify);
+}
+
+bool VariableManager::replaceRuntimeGroupScoped(const QString& scope, const QString& group,
+                                                const QHash<QString, QVariant>& fields,
+                                                const QVariant& expectedRequest)
+{
+    if (normalizeKey(scope).isEmpty() || normalizeKey(group).isEmpty()) return false;
+    const QString root = scopedKey(scope, group);
+    if (!isValidKey(root)) return false;
+    const QString prefix = root + '.';
+    QHash<QString, QVariant> values;
+    for (auto it = fields.cbegin(); it != fields.cend(); ++it) {
+        const auto key = scopedKey(root, it.key());
+        if (!key.startsWith(prefix) || !isValidKey(key)) return false;
+        values.insert(key, normalizeInputValue(it.value()));
+    }
+    QStringList removed;
+    {
+        QWriteLocker locker(&m_dataLock);
+        if (expectedRequest.isValid() &&
+            m_data.value(prefix + "RequestId").toULongLong() != expectedRequest.toULongLong())
+            return false;
+        for (auto it = m_data.begin(); it != m_data.end();) {
+            if (it.key().startsWith(prefix) && !values.contains(it.key())) {
+                removed << it.key();
+                m_runtimeKeys.remove(it.key());
+                it = m_data.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (auto it = values.cbegin(); it != values.cend(); ++it) {
+            m_data.insert(it.key(), it.value());
+            m_runtimeKeys.insert(it.key());
+        }
+    }
+    if (!removed.isEmpty()) {
+        emit varsRemoved(removed);
+        for (const auto& key : removed) emit varRemoved(key);
+    }
+    if (!values.isEmpty()) emit varsUpdated(values);
+    return true;
+}
+
+QHash<QString, QVariant> VariableManager::readGroupScoped(const QString& scope, const QString& group) const
+{
+    if (normalizeKey(scope).isEmpty() || normalizeKey(group).isEmpty()) return {};
+    const QString prefix = scopedKey(scope, group) + '.';
+    QHash<QString, QVariant> fields;
+    QReadLocker locker(&m_dataLock);
+    for (auto it = m_data.cbegin(); it != m_data.cend(); ++it)
+        if (it.key().startsWith(prefix)) fields.insert(it.key().mid(prefix.size()), it.value());
+    return fields;
 }
 
 QVariant VariableManager::getVar(const QString& absoluteKey,

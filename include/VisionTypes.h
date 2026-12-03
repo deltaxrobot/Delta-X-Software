@@ -14,6 +14,7 @@
 struct VisionFrame
 {
     static constexpr int CalibrationSnapshot = -2;
+    static constexpr int DetectionRequest = -3;
     quint64 frameId = 0;
     quint64 requestId = 0; // Nonzero for a correlated G-Script or calibration capture.
     int trackingId = 0;    // Negative for preview or calibration: no encoder snapshot.
@@ -26,6 +27,7 @@ struct VisionFrame
 
     bool feedsTracking() const { return trackingId >= 0; }
     bool isCalibrationSnapshot() const { return trackingId == CalibrationSnapshot; }
+    bool isDetectionRequest() const { return trackingId == DetectionRequest; }
 
     bool sameJob(const VisionFrame& other) const
     {

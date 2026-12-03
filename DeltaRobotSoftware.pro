@@ -79,6 +79,8 @@ RC_ICONS = delta_x_logo_96x96.ico
 
 DISTFILES += \
     $$PWD/docs/external-vision.md \
+    $$PWD/docs/detector-tools.md \
+    $$PWD/script-example/robot-workshop/04-table-color-sort.gcode \
     $$PWD/docs/gscript-design.md \
     $$PWD/docs/gscript-runtime.md \
     $$PWD/docs/multi-robot-conveyor-sorting.md \

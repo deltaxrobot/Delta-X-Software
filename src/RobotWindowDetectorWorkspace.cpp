@@ -80,6 +80,7 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     tools->addWidget(ui->pbCropTool);
     tools->addWidget(ui->pbWarpTool);
     tools->addWidget(ui->pbCalibrateImageMapping);
+    ui->pbCalibrateImageMapping->setToolTip(tr("Calibrate XY for the selected detector and camera."));
     ui->pbMappingPointTool->setStyleSheet({});
     ui->pbMappingPointTool->setAccessibleName(tr("Read XY"));
     tools->addWidget(ui->pbMappingPointTool);
@@ -308,7 +309,25 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     beltLayout->addWidget(m_beltTrackingStatus);
     connect(m_beltTrackingButton, &QPushButton::clicked, this,
             [this] { openBeltCalibration(detectorTrackingTarget()); });
-    addSection(tr("Track"), {trackingTarget, belt, ui->gbTracking});
+    auto* runtime = new QPushButton(tr("Tracking runtime…"), settings);
+    runtime->setObjectName(QStringLiteral("trackingRuntimeSettings"));
+    auto* runtimeDialog = new QDialog(this);
+    runtimeDialog->setWindowTitle(tr("Tracking Runtime Configuration"));
+    runtimeDialog->resize(700, 620);
+    auto* runtimeLayout = new QVBoxLayout(runtimeDialog);
+    auto* runtimeScroll = new QScrollArea(runtimeDialog);
+    runtimeScroll->setWidgetResizable(true);
+    runtimeScroll->setFrameShape(QFrame::NoFrame);
+    ui->gbTrackingManager->setChecked(true);
+    ui->gbTrackingManager->setCheckable(false);
+    ui->fTrackingManager->show();
+    runtimeScroll->setWidget(ui->gbTrackingManager);
+    runtimeLayout->addWidget(runtimeScroll);
+    auto* closeRuntime = new QPushButton(tr("Close"), runtimeDialog);
+    runtimeLayout->addWidget(closeRuntime, 0, Qt::AlignRight);
+    connect(runtime, &QPushButton::clicked, runtimeDialog, &QDialog::open);
+    connect(closeRuntime, &QPushButton::clicked, runtimeDialog, &QDialog::close);
+    addSection(tr("Track"), {trackingTarget, belt, runtime, ui->gbTracking});
     auto* table = ui->tvObjectTable;
     ui->verticalLayout_34->setContentsMargins(0, 0, 0, 0);
     ui->verticalLayout_34->setStretchFactor(table, 1);
@@ -695,7 +714,8 @@ void RobotWindow::updateDetectorImageTools()
         return;
     m_compactDetectorTools = compact;
     const QList<QPair<QPushButton*, QString>> labels{
-        {ui->pbFilterTool, tr("Filter")},
+        {ui->pbFilterTool, ui->cbDetectingAlgorithm->currentText() == QLatin1String(DetectorTools::Mode)
+            ? tr("Tools…") : tr("Filter")},
         {ui->pbCropTool, tr("Crop")},
         {ui->pbWarpTool, tr("Perspective…")},
         {ui->pbCalibrateImageMapping, tr("Calibrate XY…")}

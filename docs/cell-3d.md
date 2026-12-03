@@ -1,5 +1,8 @@
 # Cell 3D
 
+The Cell 3D workspace is currently hidden. Saved poses and their Tracking
+integration are preserved. The steps below apply when the workspace is enabled.
+
 Open **Workspace → Cell 3D** to lay out the devices in the current project.
 There is no second device list to configure. Add robots, conveyors, encoders,
 sliders, cameras and external devices from **Devices**. Select a registered
@@ -59,7 +62,7 @@ Models are schematic, not collision meshes, reach envelopes or measured fields o
 
 ## Tracking and camera coverage
 
-- In **Calibration → Tracking Runtime Configuration → Conveyor direction**,
+- In **Object Detector → Track → Tracking runtime… → Conveyor direction**,
   **Automatic** follows the tracking encoder's configured conveyor. With one
   conveyor and no encoder route, it uses that conveyor. With several conveyors,
   select the belt explicitly if the encoder is not linked. Select
@@ -70,9 +73,9 @@ Models are schematic, not collision meshes, reach envelopes or measured fields o
   angle. The next encoder delta moves them in the new direction. The amber
   markers show the current tracking list; orange-red markers are reserved.
 - With a processed image visible in **Object Detector**, solve the detector
-  mapping or a four-point transform in **Calibration**. **Cell 3D** shows a
+  mapping in **Calibrate XY…**. **Cell 3D** shows a
   cyan outline of the mapped image bounds. Use **Fit view → Frame vision
-  coverage** if the area is outside the current viewport. **Solve and apply**
+  coverage** if the area is outside the current viewport. **Apply mapping**
   uses the same four-point transform for detection and for the coverage outline.
   Lens calibration alone invalidates a previous planar mapping;
   solve the planar mapping again after editing lens, resize, warp or crop.

@@ -136,9 +136,17 @@ void RobotWindow::refreshDetectorControls()
          static_cast<QWidget*>(ui->leImageHeight), static_cast<QWidget*>(ui->pbWarpTool),
          static_cast<QWidget*>(ui->pbCropTool)})
         widget->setEnabled(!m_detectorTracking && cameraEditsAllowed());
+    const bool multiTool = ui->cbDetectingAlgorithm->currentText() == QLatin1String(DetectorTools::Mode);
+    ui->gbCameraObject->setVisible(!multiTool);
+    const QString filterLabel = multiTool ? tr("Tools…") : tr("Filter");
+    ui->pbFilterTool->setAccessibleName(filterLabel);
+    ui->pbFilterTool->setText(m_compactDetectorTools ? QString() : filterLabel);
+    ui->pbFilterTool->setToolTip(multiTool ? tr("Configure the tools in this detector profile.")
+                                          : tr("Box one object to sample its color and size."));
     ui->pbFilterTool->setEnabled(ready && !m_detectorTracking && cameraEditsAllowed() &&
         ui->cbDetectingAlgorithm->currentText() != QStringLiteral("External Script"));
-    ui->pbGetSizeTool->setEnabled(ready && !m_detectorTracking && cameraEditsAllowed());
+    ui->pbGetSizeTool->setVisible(!multiTool);
+    ui->pbGetSizeTool->setEnabled(ready && !multiTool && !m_detectorTracking && cameraEditsAllowed());
     ui->pbCalibrateImageMapping->setEnabled(ready && !m_detectorTracking && cameraEditsAllowed());
     const bool preview = !m_detectorTracking && CameraTimer.isActive();
     ui->pbStartAcquisition->setText(preview ? tr("Pause preview") : tr("Preview"));

@@ -3453,6 +3453,11 @@ QFrame
                                     <string>External Script</string>
                                    </property>
                                   </item>
+                                  <item>
+                                   <property name="text">
+                                    <string notr="true">Multi-Tool</string>
+                                   </property>
+                                  </item>
                                  </widget>
                                 </item>
                                 <item>
@@ -4704,6 +4709,16 @@ QFrame
                             </item>
                            </layout>
                           </item>
+                          <item alignment="Qt::AlignmentFlag::AlignLeft">
+                           <widget class="QPushButton" name="pbEncoderPickProbe">
+                            <property name="text">
+                             <string>Encoder Pick Check…</string>
+                            </property>
+                            <property name="toolTip">
+                             <string>Record pick prediction errors without moving the robot or conveyor.</string>
+                            </property>
+                           </widget>
+                          </item>
                           <item>
                            <widget class="QTableView" name="tvObjectTable">
                             <property name="minimumSize">
@@ -5169,7 +5184,7 @@ QPushButton:pressed { background-color: #D84315; }</string>
              </widget>
              <widget class="QWidget" name="tPointTool">
               <attribute name="title">
-               <string>Calibration</string>
+               <string>Geometry</string>
               </attribute>
               <layout class="QVBoxLayout" name="verticalLayout_14">
                <item>

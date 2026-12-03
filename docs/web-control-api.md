@@ -4,23 +4,27 @@
 
 1. Open a project in Delta X Software, connect the robot locally, and verify
    that the work area is clear and the cell is in **Ready**.
-2. Open **Web Control** on the desktop. To use a phone, enable **Allow phone
-   access on a trusted LAN** and restart the application. This setting is
-   separate from the external vision listener.
-3. On the same private machine network, scan the current pairing QR and open
+2. Click **Web Control** on the desktop. It starts phone access and shows a
+   QR without restarting the app. If the PC has more than one adapter, choose
+   the network your phone uses. The external vision listener is unaffected.
+3. On the same private machine network, scan the QR and open
    the link on the phone. The controls open automatically, with no key to type
    and no **Connect** button to press. **Copy pairing link** works the same
    way, including on builds without QR encoding. Confirm which robot is
-   selected before moving it. Use **New QR** on the desktop if the code
+   selected before moving it. Use **New QR** on the desktop if the QR
    expired or was already scanned. Use **Disconnect** on the phone to end
-   its session.
+   its session. **Turn off phone access** on the desktop closes phone
+   access and disconnects all paired phones for this project.
 
 | Control | Behavior |
 | --- | --- |
+| **Home robot** | Starts homing the selected robot with one tap, without a confirmation dialog. The result appears next to the button. Clear the work area first; Home moves the robot. |
 | **Step** | Makes one signed move using the previously chosen step. |
 | **Hold · 1 mm** | Makes successive 1 mm moves on X, Y or Z while held. The selected Step size is preserved. |
 | **Release** | Stops dispatching additional increments. A controller command already issued may finish before Step is available. |
 
+**Step** is the default mode. Switch to **Hold** to show the six 1 mm
+direction buttons, then back to **Step** to use the previous step size.
 The page sends a stop on release, finger leaving the button, cancellation,
 loss of focus, or page exit. The desktop also stops dispatching if no fresh
 hold heartbeat arrives for 450 ms, or after 30 seconds of a single hold. The
@@ -28,19 +32,20 @@ app keeps at most one increment in flight. Network delay, firmware motion
 and physical stopping time are separate; this is **not** a safety-rated stop.
 Keep the hardware emergency stop accessible.
 
-Web Control listens on loopback by default. LAN mode uses plain HTTP:
+Before opening Web Control, the desktop server only listens on loopback.
+Phone access listens on the selected private IPv4 interface and stays
+available after the QR dialog closes, until you turn it off or close the project.
+LAN mode uses plain HTTP:
 **do not port-forward it, put it on public/shared Wi-Fi, or expose it to the
 Internet**. The QR or its pairing link grants control to the first device
 to redeem it, so keep it private. It expires after 2 minutes and works once;
-the resulting session expires after 30 minutes or on project/application
-close. If automatic
-interface selection chooses the wrong adapter, set
-`Network/WebControlAddress` to the computer's intended LAN IP in application
-settings and restart.
+the resulting session expires after 30 minutes or when phone access ends.
+If your phone cannot reach the page, check that both devices are on the same
+private network and that the network allows devices to communicate.
 
 ## Integrate another application
 
-Use **Copy pairing link** from the project's desktop dialog.
+Use **Copy link** from the project's Web Control dialog.
 The actual port is shown in the dialog (usually 5000; another project may
 use a different port). The API does not depend on selected Qt widgets or
 the desktop robot selection.
