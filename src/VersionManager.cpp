@@ -197,8 +197,9 @@ void VersionManager::download()
             return;
         }
         m_ready = true;
-        showResult(tr("Delta X %1 is downloaded and verified. Use Help > Restart to install when the cell is idle.")
+        showResult(tr("Delta X %1 is downloaded and verified. Choose Restart to install when the cell is idle.")
                        .arg(m_package.version), m_manual);
+        emit updateReady(m_package.version);
     });
     m_action->setText(tr("Downloading Delta X %1...").arg(m_package.version));
 }

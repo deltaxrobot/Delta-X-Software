@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include "RobotWindow.h"
 #include "ImageViewer.h"
+#include "UpdateNotice.h"
 #include <QScrollBar>
 #include "ProjectManager.h"
 #include "GScriptCliBridge.h"
@@ -200,6 +201,39 @@ private slots:
         QCOMPARE(editor->toPlainText(), source);
         checkRenderedFont();
         QVERIFY(!editor->document()->isUndoAvailable());
+    }
+
+    void updateNoticeStaysUntilInstalledOrHidden()
+    {
+        UpdateNotice notice;
+        QVERIFY(notice.isHidden());
+        QSignalSpy install(&notice, &UpdateNotice::installRequested);
+        notice.showReady(QStringLiteral("2.2.1"));
+        QVERIFY(!notice.isHidden());
+        QCOMPARE(notice.version(), QStringLiteral("2.2.1"));
+        auto* text = notice.findChild<QLabel*>(QStringLiteral("updateNoticeText"));
+        QVERIFY(text && text->text().contains(QStringLiteral("2.2.1")));
+        notice.findChild<QPushButton*>(QStringLiteral("updateNoticeInstall"))->click();
+        QCOMPARE(install.count(), 1);
+        QVERIFY(!notice.isHidden());
+        notice.findChild<QToolButton*>(QStringLiteral("updateNoticeDismiss"))->click();
+        QVERIFY(notice.isHidden());
+        QCOMPARE(install.count(), 1);
+
+        // Closing with an idle cell offers the install as the default choice.
+        std::unique_ptr<QMessageBox> idle(UpdateNotice::createCloseQuestion(nullptr, QStringLiteral("2.2.1"), true));
+        auto* installButton = UpdateNotice::installButton(idle.get());
+        QVERIFY(installButton);
+        QVERIFY(idle->defaultButton() == installButton);
+        QVERIFY(idle->findChild<QPushButton*>(QStringLiteral("updateCloseOnly")));
+        QVERIFY(idle->button(QMessageBox::Cancel));
+        QVERIFY(idle->informativeText().contains(QStringLiteral("2.2.1")));
+        // With programs running or devices connected it only explains, and
+        // Close does not install.
+        std::unique_ptr<QMessageBox> busy(UpdateNotice::createCloseQuestion(nullptr, QStringLiteral("2.2.1"), false));
+        QVERIFY(!UpdateNotice::installButton(busy.get()));
+        QVERIFY(busy->defaultButton() == busy->button(QMessageBox::Cancel));
+        QVERIFY(busy->informativeText().contains(QStringLiteral("disconnect")));
     }
 
     void fittedImageSettlesWithoutScrollBars()

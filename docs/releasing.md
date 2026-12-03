@@ -51,6 +51,11 @@ The application checks stable GitHub Releases on startup and every
 six hours when automatic updates are enabled. **Help > Check for Updates**
 checks immediately. A trusted GitHub download is streamed to the cache and its
 size and SHA-256 are verified before the app offers **Restart to install**.
+A ready update stays in the status bar at the bottom of the window, with a
+**Restart to install** button, until it is installed or hidden with **×**.
+When the app is closed while an update is ready, the close question offers
+**Install and restart** if no program is running and no control device is
+connected; otherwise it explains what to stop first and offers **Close** only.
 
 Stop programs, put the physical cell in a safe state, and disconnect the
 control devices before confirming the restart. The app will not stop or

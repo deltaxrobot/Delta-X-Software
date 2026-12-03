@@ -23,8 +23,9 @@ On Windows, run the x64 setup EXE from [GitHub Releases](https://github.com/delt
 when offered. Setup installs for your Windows account without administrator
 access. The portable ZIP is also available; extract it to a writable folder.
 Starting with 2.1.1, use **Help > Check for Updates** or enable automatic
-downloads in **Help > Update Settings**. Verified updates install inside the
-app after a confirmed restart.
+downloads in **Help > Update Settings**. When a verified update is ready, a
+**Restart to install** button appears in the status bar, and closing the app
+offers to install it. Updates install only after a confirmed restart.
 
 The repository provides one entry point for Windows, Ubuntu, and macOS:
 

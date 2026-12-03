@@ -4,11 +4,14 @@
 #include "SettingsManager.h"
 #include "SettingsPanel.h"
 #include "UiTheme.h"
+#include "UpdateNotice.h"
 #include "GScriptCliBridge.h"
 #include "sdk/DeltaXVersion.h"
 #include <QStyle>
 #include <QMenuBar>
 #include <QStatusBar>
+#include <QMessageBox>
+#include <memory>
 
 
 MainWindow::MainWindow(QWidget *parent) :
@@ -54,6 +57,13 @@ MainWindow::MainWindow(QWidget *parent) :
         close();
         m_installUpdateOnClose = false;
     });
+    // A verified update stays visible in the status bar until it is installed
+    // or hidden; the timed notice alone was easy to miss.
+    m_updateNotice = new UpdateNotice(this);
+    statusBar()->addPermanentWidget(m_updateNotice);
+    connect(DeltaXVersionManager, &VersionManager::updateReady, m_updateNotice, &UpdateNotice::showReady);
+    connect(m_updateNotice, &UpdateNotice::installRequested, DeltaXVersionManager,
+            &VersionManager::restartRequested);
     syncUpdates();
 
     UiTheme::setControlRole(ui->pbStartSystem, QStringLiteral("success"));
@@ -229,23 +239,41 @@ void MainWindow::closeEvent(QCloseEvent *event)
 {
     const auto projects = SoftwareProjectManager ? SoftwareProjectManager->RobotWindows
                                                  : QList<RobotWindow*>{};
-    const auto canUpdate = [this] {
-        if (!m_installUpdateOnClose || !SoftwareProjectManager) return true;
-        for (auto* project : SoftwareProjectManager->RobotWindows) {
-            if (project && !project->canRestartForUpdate()) {
-                QMessageBox::warning(this, tr("Software Update"),
-                    tr("Stop automation and disconnect all robot, conveyor and other control devices "
-                       "from Delta X before installing the update."));
-                return false;
-            }
-        }
+    const auto idle = [&projects] {
+        for (auto* project : projects)
+            if (project && !project->canRestartForUpdate()) return false;
         return true;
     };
+    bool install = m_installUpdateOnClose;
+    bool asked = false;
+    // Closing while an update waits is the natural moment to install it: ask in
+    // the close question itself, and offer it only when the cell is idle.
+    const auto ready = DeltaXVersionManager ? DeltaXVersionManager->readyVersion() : QString();
+    if (!install && !ready.isEmpty()) {
+        std::unique_ptr<QMessageBox> question(UpdateNotice::createCloseQuestion(this, ready, idle()));
+        question->exec();
+        const auto* clicked = question->clickedButton();
+        if (!clicked || clicked == question->button(QMessageBox::Cancel)) {
+            event->ignore();
+            return;
+        }
+        install = clicked == UpdateNotice::installButton(question.get());
+        asked = true;
+    }
+    const auto canUpdate = [this, &install, &idle] {
+        if (!install || idle()) return true;
+        QMessageBox::warning(this, tr("Software Update"),
+            tr("Stop automation and disconnect all robot, conveyor and other control devices "
+               "from Delta X before installing the update."));
+        return false;
+    };
+    // An empty question skips the plain close question when it was already asked.
     if (!canUpdate() ||
         !RobotWindow::confirmCloseWithPrograms(this, projects,
-            m_installUpdateOnClose ? tr("Install software update") : tr("Close software"),
-            m_installUpdateOnClose ? tr("Close Delta X to install the verified update?")
-                                   : tr("Do you want to close the software?")) ||
+            install ? tr("Install software update") : tr("Close software"),
+            asked ? QString()
+                  : install ? tr("Close Delta X to install the verified update?")
+                            : tr("Do you want to close the software?")) ||
         !canUpdate()) {
         event->ignore();
         return;
@@ -256,7 +284,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
         if (window)
             window->flushPendingUpdates();
     VariableManager::instance().saveToQSettings();
-    if (m_installUpdateOnClose) {
+    if (install) {
         QString error;
         if (!DeltaXVersionManager->launchInstaller(&error)) {
             QMessageBox::warning(this, tr("Software Update"), error);

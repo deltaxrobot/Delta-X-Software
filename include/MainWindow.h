@@ -25,6 +25,7 @@
 #include <QFont>
 
 class SettingsPanel;
+class UpdateNotice;
 
 namespace Ui {
 class MainWindow;
@@ -118,6 +119,7 @@ private slots:
 private:
     QTimer timer1;
     bool m_installUpdateOnClose = false;
+    UpdateNotice* m_updateNotice = nullptr;
 
     void openProject(QString fullName);
 

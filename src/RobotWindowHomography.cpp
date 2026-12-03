@@ -685,7 +685,11 @@ void RobotWindow::applyGeometryMapping(HomographyEditorState* editor)
     } else {
         values.insert("PerspectiveTransform", QVariant::fromValue(editor->transform));
         const auto& t = editor->transform;
-        const cv::Mat matrix = (cv::Mat_<double>(3,3) << t.m11(),t.m21(),t.m31(), t.m12(),t.m22(),t.m32(), t.m13(),t.m23(),t.m33());
+        // Built element by element: the Mat_ comma initializer does not compile with OpenCV 5.
+        cv::Mat matrix(3, 3, CV_64F);
+        const double cells[9] = {t.m11(), t.m21(), t.m31(), t.m12(), t.m22(), t.m32(), t.m13(), t.m23(), t.m33()};
+        for (int i = 0; i < 9; ++i)
+            matrix.at<double>(i / 3, i % 3) = cells[i];
         values.insert("PerspectiveMatrix", QVariant::fromValue(matrix));
     }
     vars.updateBatchScoped(ProjectName, values);

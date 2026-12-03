@@ -5,6 +5,20 @@ semantic versioning after the first governed public release.
 
 ## Unreleased
 
+## [2.2.1] - 2026-12-03
+
+### Changed
+
+- A downloaded and verified update now stays in the status bar with a
+  **Restart to install** button until it is installed or hidden, instead of
+  a message that disappeared after 12 seconds. Closing the app while an
+  update is ready offers **Install and restart** when no program is running
+  and no control device is connected.
+
+### Fixed
+
+- The app builds again with OpenCV 5 and with Qt 6.2.
+
 ## [2.2.0] - 2026-12-03
 
 ### Changed

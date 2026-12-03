@@ -7873,7 +7873,8 @@ bool RobotWindow::confirmCloseWithPrograms(QWidget* parent, const QList<RobotWin
     }
 
     if (pending.isEmpty())
-        return QMessageBox::question(parent, title, closeQuestion, QMessageBox::Yes | QMessageBox::No,
+        return closeQuestion.isEmpty() ||
+               QMessageBox::question(parent, title, closeQuestion, QMessageBox::Yes | QMessageBox::No,
                                      QMessageBox::No) == QMessageBox::Yes;
 
     QMessageBox prompt(QMessageBox::Question, tr("Unsaved programs"), {},

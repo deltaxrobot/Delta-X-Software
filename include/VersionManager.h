@@ -22,10 +22,13 @@ public:
     ~VersionManager() override;
     void setAutomatic(bool enabled);
     bool launchInstaller(QString* error);
+    // The version that is downloaded, verified and waiting to install; empty otherwise.
+    QString readyVersion() const { return m_ready ? m_package.version : QString(); }
 
 signals:
     void restartRequested();
     void notice(const QString& message);
+    void updateReady(const QString& version);
 
 private:
     void check(bool manual);
