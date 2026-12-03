@@ -378,7 +378,7 @@ void SocketConnectionManager::disablePhoneControl()
     m_phoneWeb = {};
     for (const auto& session : sessions)
         emit controlSessionEnded(session);
-    for (auto* socket : m_phoneServer->findChildren<QTcpSocket*>(Qt::FindDirectChildrenOnly))
+    for (auto* socket : m_phoneServer->findChildren<QTcpSocket*>(QString(), Qt::FindDirectChildrenOnly))
         socket->abort();
 }
 
