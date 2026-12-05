@@ -8411,6 +8411,10 @@ void RobotWindow::changeFontSize(int)
     auto* editor = ui->pteGcodeArea;
     QFont font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
     font.setPointSizeF(baseFontSize * percentage / 100.0);
+    // Qt can repolish the editor after the Program workspace reparents it.
+    // Keep the editor size in the stylesheet as well as in the document.
+    editor->setStyleSheet(QStringLiteral("CodeEditor#pteGcodeArea { font-size: %1pt; }")
+                              .arg(font.pointSizeF()));
     editor->setFont(font);
     editor->document()->setDefaultFont(font);
     if (highlighter)

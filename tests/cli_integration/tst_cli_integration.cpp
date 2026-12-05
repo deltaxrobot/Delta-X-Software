@@ -705,6 +705,7 @@ private slots:
             teSoftwareLog = nullptr;
             QDir::setCurrent(originalDirectory);
         });
+        UiTheme::apply(*qApp, "Dark");
         RobotWindow window(nullptr, "editor_zoom_test");
         closeTestNetworkListeners(window);
         auto* editor = window.ui->pteGcodeArea;
