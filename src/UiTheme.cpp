@@ -230,6 +230,7 @@ QString successText(const ThemeTokens& token)
 
 QString buildStyleSheet(const ThemeTokens& token)
 {
+    // Keep each UTF-16 literal below the MSVC string literal limit.
     QString style = QStringLiteral(R"QSS(
 /* Delta X application theme. Keep shared widget geometry and state styling here. */
 QMainWindow, QDialog { background-color: @window; color: @text; }
@@ -295,6 +296,8 @@ QPushButton[controlRole]:disabled, QToolButton[controlRole]:disabled,
 QPushButton:default:disabled { background-color: @surface; color: @disabled; border-color: @border; }
 QPushButton[controlRole]:pressed, QToolButton[controlRole]:pressed { border-color: @text; }
 
+)QSS");
+    style += QStringLiteral(R"QSS(
 QLineEdit, QTextEdit, QPlainTextEdit, QSpinBox, QDoubleSpinBox,
 QComboBox, QDateEdit, QTimeEdit, QDateTimeEdit {
     background-color: @input;
@@ -364,6 +367,8 @@ QGroupBox::indicator:checked { background-color: @accent; border-color: @accent;
 QGroupBox[collapsibleSection="true"]::indicator { border: none; background: transparent; image: url(:/icon/theme/right-@glyph.svg); }
 QGroupBox[collapsibleSection="true"]::indicator:checked { image: url(:/icon/theme/down-@glyph.svg); }
 
+)QSS");
+    style += QStringLiteral(R"QSS(
 QTabWidget::pane { background-color: @surface; border: 1px solid @border; }
 QTabBar::tab {
     background-color: @raised; color: @muted; border: 1px solid @border;
@@ -435,6 +440,8 @@ QToolButton#phoneControlStatus:hover { background: @hover; border-color: @border
 QToolButton#phoneControlStatus:focus { border-color: @accentHover; }
 QToolButton#phoneControlStatus[phoneActive="true"] { color: @statusSuccess; border-color: @statusSuccess; font-weight: 600; }
 QFrame#webPhonePanel { background: @surface; border: 1px solid @border; border-radius: 8px; }
+)QSS");
+    style += QStringLiteral(R"QSS(
 QLabel#webPhoneHeading { font-size: 17px; font-weight: 600; }
 QLabel#webControlDevicesTitle { font-weight: 600; }
 QLabel#webControlDeviceName { font-weight: 600; }
