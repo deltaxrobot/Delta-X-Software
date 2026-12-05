@@ -16329,7 +16329,7 @@ QPushButton
                    <number>10</number>
                   </property>
                   <property name="horizontalSpacing">
-                   <number>20</number>
+                   <number>5</number>
                   </property>
                   <property name="verticalSpacing">
                    <number>10</number>

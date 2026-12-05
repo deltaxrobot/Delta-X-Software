@@ -5,7 +5,7 @@ semantic versioning after the first governed public release.
 
 ## Unreleased
 
-## [2.3.0] - 2026-12-05
+## [2.3.1] - 2026-12-05
 
 ### Added
 

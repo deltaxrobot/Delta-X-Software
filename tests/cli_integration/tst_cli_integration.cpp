@@ -175,11 +175,17 @@ private slots:
                 env.insert("DELTAX_TEST_PROJECT_DIR", dir.path());
                 env.insert("DELTAX_TEST_PROJECT_IDENTITY", identity);
                 child.setProcessEnvironment(env);
-                child.start(QCoreApplication::applicationFilePath(), {"projectStorageLifecycle"});
-                QVERIFY(child.waitForFinished(90000));
-                const auto output = child.readAllStandardOutput() + child.readAllStandardError();
+                const auto reportPath = dir.filePath(part + ".txt");
+                child.start(QCoreApplication::applicationFilePath(),
+                            {"projectStorageLifecycle", "-o", reportPath + ",txt"});
+                QVERIFY2(child.waitForStarted(), qPrintable(child.errorString()));
+                QVERIFY2(child.waitForFinished(90000), qPrintable(part + ": " + child.errorString()));
+                QFile report(reportPath);
+                const auto output = (report.open(QIODevice::ReadOnly) ? report.readAll() : QByteArray{})
+                                  + child.readAllStandardOutput() + child.readAllStandardError();
                 const int failure = output.indexOf("FAIL!");
-                const auto diagnostic = failure >= 0 ? output.mid(failure, 1800) : output.right(1800);
+                const auto diagnostic = part.toUtf8() + " exit " + QByteArray::number(child.exitCode()) + ": "
+                    + (failure >= 0 ? output.mid(failure, 1800) : output.right(1800));
                 QVERIFY2(child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0, diagnostic.constData());
             }
             return;

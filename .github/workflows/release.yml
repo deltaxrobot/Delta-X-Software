@@ -90,6 +90,15 @@ jobs:
           --build-root build-tests-release
           --opencv-dir "$env:DELTA_X_OPENCV_DIR"
 
+      - name: Preserve Windows test diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-test-diagnostics
+          path: build-tests-release/**/test-result.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Verify portable updater transactions
         run: python -m unittest discover -s tests/tooling -p test_desktop_update.py -v
 

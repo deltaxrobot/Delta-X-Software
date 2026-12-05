@@ -241,6 +241,10 @@ def find_opencv_pkgconfig(environment: dict[str, str]) -> tuple[str, str] | None
 
 
 def main() -> int:
+    # Qt diagnostics can contain Unicode even when the Windows console uses a
+    # legacy code page. Preserve the failure report and finish the other suites.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(errors="backslashreplace")
     args = parse_args()
     repo_root = Path(__file__).resolve().parents[1]
     build_root = (args.build_root or repo_root / "build-tests").resolve()
@@ -250,6 +254,9 @@ def main() -> int:
     qmake = find_qmake(args.qt_bin, environment)
     environment["PATH"] = str(qmake.parent) + os.pathsep + environment.get("PATH", "")
     environment.setdefault("QT_QPA_PLATFORM", "offscreen")
+    if os.name == "nt" and environment["QT_QPA_PLATFORM"] == "offscreen":
+        # The offscreen plugin uses a font directory instead of DirectWrite.
+        environment.setdefault("QT_QPA_FONTDIR", str(Path(os.environ["SystemRoot"]) / "Fonts"))
 
     opencv_value = args.opencv_dir
     if opencv_value is None:
