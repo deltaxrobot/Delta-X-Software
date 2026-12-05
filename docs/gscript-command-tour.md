@@ -45,8 +45,9 @@ Save any unsaved editor content first. See [CLI usage](cli.md).
 | `90-expected-assert-failure.gcode` | Assertion failure and prevention of subsequent statements | Isolated runner only; intentionally faults |
 | `91-expected-wait-timeout.gcode` | Condition timeout and prevention of subsequent statements | Isolated runner only; intentionally faults |
 
-Coverage includes all 30 registered language keywords, all 20 built-in M98
-primitive names, 16 math functions and 25 callable cloud-point functions.
+The examples exercise language keywords, built-in calls, math and cloud-point
+functions. For the signatures registered in the running application, open
+**Command signatures and installed plugins** in the programming reference.
 Aliases with underscores or numbered tracking suffixes are compatibility
 spellings, not separate capabilities. Arbitrary firmware G/M commands and
 third-party plugin commands are **not** exhaustively covered: those depend on

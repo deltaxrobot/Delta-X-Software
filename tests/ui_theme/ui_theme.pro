@@ -39,9 +39,13 @@ HEADERS += $$PWD/../../include/DrawingWidget.h \
     $$PWD/../../include/PhoneCameraDialog.h \
     $$PWD/../../include/PhoneCameraServer.h
 SOURCES += $$PWD/tst_ui_theme.cpp \
+    $$PWD/../../src/ProjectSocketStatus.cpp \
+    $$PWD/../../src/ProjectSettingsDialog.cpp \
+    $$PWD/../../src/ProgrammingReference.cpp \
+    $$PWD/../../src/FrameTransformEditor.cpp \
     $$PWD/../../src/codeeditor.cpp \
     $$PWD/../../src/GScriptVariableInspector.cpp \
-    $$PWD/../../src/DeviceInventoryRow.cpp \
+    $$PWD/../../src/DevicePillBar.cpp \
     $$PWD/../../src/ProgramStartPage.cpp \
     $$PWD/../../src/UiTheme.cpp \
     $$PWD/../../src/RobotJogControls.cpp \
@@ -51,6 +55,8 @@ SOURCES += $$PWD/tst_ui_theme.cpp \
     $$PWD/../../src/SettingsManager.cpp \
     $$PWD/../../src/ModernDialog.cpp
 HEADERS += $$PWD/../../include/UiTheme.h \
+    $$PWD/../../include/ProjectSocketStatus.h \
+    $$PWD/../../include/FrameTransformEditor.h \
     $$PWD/../../include/codeeditor.h \
     $$PWD/../../include/GScriptVariableInspector.h \
     $$PWD/../../include/ProgramStartPage.h \

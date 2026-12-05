@@ -9,15 +9,6 @@
 #include <opencv2/video/video.hpp>
 #include <opencv2/calib3d/calib3d.hpp>
 
-#include <pylon/PylonIncludes.h>
-#include <pylon/gige/BaslerGigECamera.h>
-
-#ifdef PYLON_WIN_BUILD
-#include <pylon/PylonGUI.h>
-#endif
-
-#include <MvCameraControl.h>
-
 #include "xcammanager.h"
 #include <QLabel>
 #include "ImageUnity.h"
@@ -51,6 +42,8 @@ public slots:
     void ConnectCamera(int id);
     void DisconnectCamera();
     void ShotImage();
+    void Preview();
+    void ChangeFeature(QString name, QVariant value);
     void ScanCameras();
     void GetResizeImageWidth(int width);
     void SetExposureTime(int exposureUs);
@@ -58,13 +51,16 @@ public slots:
 signals:
     void StartedCapture();
     void CapturedImage(cv::Mat mat);
-    void FinishReadingImage(QPixmap pixmap);
-    void UpdatedRatio(QString ratio);
+    void FinishReadingImage(QImage image);
+    void PreviewFailed(QString reason);
+    void FeaturesChanged(QVariantMap features);
+    void FeatureFailed(QString reason);
     void HadConnectingResult(bool);
     void HadCameraList(QStringList list);
     void CaptureFailed(QString reason);
 
 private:
+    void capture(bool preview);
     QMutex captureMutex;
 };
 

@@ -4,17 +4,30 @@
 
 1. Open a project in Delta X Software, connect the robot locally, and verify
    that the work area is clear and the cell is in **Ready**.
-2. Click **Web Control** on the desktop. It starts phone access and shows a
-   QR without restarting the app. If the PC has more than one adapter, choose
-   the network your phone uses. The external vision listener is unaffected.
+2. Select your project, then click **Phone control** in the status bar at the
+   bottom right, next to the project socket address. This opens the
+   **Phone control** dialog for the selected project.
+   If the PC has more than one adapter, choose the network your phone uses.
+   Click **Pair phone** to start phone access and show a QR. Opening the dialog
+   or selecting an adapter does not start access. Change the socket address
+   under **Project Settings → Network**. Phone pairing does not change that
+   listener.
 3. On the same private machine network, scan the QR and open
-   the link on the phone. The controls open automatically, with no key to type
-   and no **Connect** button to press. **Copy pairing link** works the same
+   the link on the phone. Select **Robot control** to jog or **Tablet feeder**
+   to practice picks. You can switch at the top of either workspace. **Copy link** works the same
    way, including on builds without QR encoding. Confirm which robot is
-   selected before moving it. Use **New QR** on the desktop if the QR
-   expired or was already scanned. Use **Disconnect** on the phone to end
-   its session. **Turn off phone access** on the desktop closes phone
+   selected before moving it. Use **Pair phone** again on the desktop if the QR
+   expired or was already scanned. Use **Tools → Disconnect** on the phone to end
+   its session. **Turn off access** on the desktop closes phone
    access and disconnects all paired phones for this project.
+4. While phone access is on, the status bar button turns green and reads
+   **Phone access on**, with the number of paired devices. If another project
+   has phone access on, the button names that project. The dialog lists each
+   paired device with its type, address and pairing time. **Disconnect** next
+   to a device ends only that device's session; it must scan a new QR to
+   control the robot again.
+5. **Open on this computer** opens Web Control in a browser on the PC itself.
+   It does not need phone access.
 
 | Control | Behavior |
 | --- | --- |
@@ -22,6 +35,8 @@
 | **Step** | Makes one signed move using the previously chosen step. |
 | **Hold · 1 mm** | Makes successive 1 mm moves on X, Y or Z while held. The selected Step size is preserved. |
 | **Release** | Stops dispatching additional increments. A controller command already issued may finish before Step is available. |
+
+The XY pad follows robot coordinates. Right is X+, up is Y+, and the separate vertical control moves Z. The center shows the linear jog increment in millimeters. Choose **Joint axes** to jog the configured W/U/V joints in degrees. Returning to **Linear axes** restores the XYZ pad. **Tools** contains Home, motion settings, I/O, device commands, and Disconnect.
 
 **Step** is the default mode. Switch to **Hold** to show the six 1 mm
 direction buttons, then back to **Step** to use the previous step size.
@@ -32,7 +47,7 @@ app keeps at most one increment in flight. Network delay, firmware motion
 and physical stopping time are separate; this is **not** a safety-rated stop.
 Keep the hardware emergency stop accessible.
 
-Before opening Web Control, the desktop server only listens on loopback.
+Before pairing a phone, the desktop Web Control server only listens on loopback.
 Phone access listens on the selected private IPv4 interface and stays
 available after the QR dialog closes, until you turn it off or close the project.
 LAN mode uses plain HTTP:
@@ -45,7 +60,7 @@ private network and that the network allows devices to communicate.
 
 ## Integrate another application
 
-Use **Copy link** from the project's Web Control dialog.
+Use **Copy link** from the project's **Phone control** dialog.
 The actual port is shown in the dialog (usually 5000; another project may
 use a different port). The API does not depend on selected Qt widgets or
 the desktop robot selection.

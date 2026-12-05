@@ -738,6 +738,40 @@ QStringList VariableManager::keys(const QString& scope, bool includeRuntime) con
     return result;
 }
 
+void VariableManager::clearRuntimeScoped(const QString& scope)
+{
+    const auto root = normalizeKey(scope);
+    if (root.isEmpty())
+        return;
+
+    QStringList removed;
+    {
+        QWriteLocker lock(&m_dataLock);
+        for (auto it = m_runtimeKeys.begin(); it != m_runtimeKeys.end();) {
+            if (!isSameOrDescendant(*it, root)) {
+                ++it;
+                continue;
+            }
+            removed.append(*it);
+            m_data.remove(*it);
+            it = m_runtimeKeys.erase(it);
+        }
+    }
+    {
+        QWriteLocker lock(&m_objectLock);
+        for (auto it = m_objectSnapshots.begin(); it != m_objectSnapshots.end();) {
+            if (isSameOrDescendant(it.key(), root))
+                it = m_objectSnapshots.erase(it);
+            else
+                ++it;
+        }
+    }
+    if (!removed.isEmpty())
+        emit varsRemoved(removed);
+    for (const auto& key : removed)
+        emit varRemoved(key);
+}
+
 void VariableManager::scheduleSave(int delayMs)
 {
     const int safeDelay = qMax(0, delayMs);
@@ -750,20 +784,29 @@ void VariableManager::scheduleSave(int delayMs)
     m_saveTimer->start(safeDelay);
 }
 
-void VariableManager::saveToQSettings()
+bool VariableManager::saveToQSettings()
 {
     if (QThread::currentThread() != thread()) {
-        QMetaObject::invokeMethod(this, &VariableManager::saveToQSettings,
-                                  Qt::QueuedConnection);
-        return;
+        bool saved = false;
+        QMetaObject::invokeMethod(this, [this, &saved] { saved = saveToQSettings(); },
+                                  Qt::BlockingQueuedConnection);
+        return saved;
+    }
+
+    m_saveTimer->stop();
+    QSettings settings(m_settings.fileName(), QSettings::IniFormat);
+    settings.sync();
+    if (settings.status() != QSettings::NoError) {
+        qWarning() << "VariableManager: Cannot read settings before saving" << settings.status();
+        return false;
     }
 
     const QHash<QString, QVariant> persistentValues = snapshot(false);
-    const QStringList oldKeys = m_settings.value(kManifestKey).toStringList();
+    const QStringList oldKeys = settings.value(kManifestKey).toStringList();
     for (const QString& oldKey : oldKeys) {
         if (!persistentValues.contains(oldKey)) {
-            m_settings.remove(oldKey);
-            m_settings.remove(kTypePrefix + oldKey);
+            settings.remove(oldKey);
+            settings.remove(kTypePrefix + oldKey);
         }
     }
 
@@ -775,18 +818,22 @@ void VariableManager::saveToQSettings()
         if (!encodeForSettings(it.value(), encoded, typeTag)) {
             qWarning() << "VariableManager: unsupported persistent type"
                        << it.key() << it.value().typeName();
+            if (oldKeys.contains(it.key()))
+                savedKeys.append(it.key());
             continue;
         }
-        if (m_settings.value(it.key()) != encoded)
-            m_settings.setValue(it.key(), encoded);
-        m_settings.setValue(kTypePrefix + it.key(), typeTag);
+        if (settings.value(it.key()) != encoded)
+            settings.setValue(it.key(), encoded);
+        settings.setValue(kTypePrefix + it.key(), typeTag);
         savedKeys.append(it.key());
     }
     savedKeys.sort();
-    m_settings.setValue(kManifestKey, savedKeys);
-    m_settings.sync();
-    if (m_settings.status() != QSettings::NoError)
-        qWarning() << "VariableManager: QSettings sync error" << m_settings.status();
+    settings.setValue(kManifestKey, savedKeys);
+    settings.sync();
+    if (settings.status() == QSettings::NoError)
+        return true;
+    qWarning() << "VariableManager: QSettings sync error" << settings.status();
+    return false;
 }
 
 void VariableManager::loadFromQSettings()

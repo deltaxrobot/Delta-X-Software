@@ -1,5 +1,6 @@
 #include "ProgramStartPage.h"
 #include "UiTheme.h"
+#include "VariableManager.h"
 #include <QFileInfo>
 #include <QLabel>
 #include <QPushButton>
@@ -36,21 +37,38 @@ ProgramStartPage::ProgramStartPage(QWidget* parent) : QWidget(parent)
     connect(blank, &QPushButton::clicked, this, &ProgramStartPage::blankRequested);
 }
 
-static QString fileKey(const QString& project)
+static QString fileKey(int worker)
 {
-    return QStringLiteral("ProgramEditor/LastFile/") + project;
+    return QStringLiteral("Program.Workers.%1.Path").arg(worker);
 }
 
-QString ProgramStartPage::lastFile(const QString& project)
+QMap<int, QString> ProgramStartPage::savedFiles(const QString& project)
 {
-    const QFileInfo file(QSettings().value(fileKey(project)).toString());
-    return file.isFile() && file.isReadable() ? file.absoluteFilePath() : QString();
+    const auto& vars = VariableManager::instance();
+    const auto prefix = VariableManager::scopedKey(project, "Program.Workers");
+    QMap<int, QString> files;
+    for (const auto& key : vars.keys(prefix, false)) {
+        const auto parts = key.mid(prefix.size() + 1).split('.');
+        bool numeric = false;
+        const int worker = parts.value(0).toInt(&numeric);
+        if (numeric && worker >= 0 && parts.size() == 2 && parts[1] == "Path")
+            files.insert(worker, vars.getVar(key).toString());
+    }
+    if (!files.contains(0)) {
+        const auto legacy = QSettings().value(QStringLiteral("ProgramEditor/LastFile/") + project).toString();
+        if (!legacy.isEmpty())
+            files.insert(0, legacy);
+    }
+    return files;
 }
 
-void ProgramStartPage::rememberFile(const QString& project, const QString& path)
+void ProgramStartPage::rememberFile(const QString& project, const QString& path, int worker)
 {
-    if (QFileInfo(path).isFile())
-        QSettings().setValue(fileKey(project), QFileInfo(path).absoluteFilePath());
+    const QFileInfo file(path);
+    if (!file.isFile())
+        return;
+    VariableManager::instance().updateVarScoped(project, fileKey(worker), file.absoluteFilePath());
+    VariableManager::instance().scheduleSave();
 }
 
 QString ProgramStartPage::exampleSource()

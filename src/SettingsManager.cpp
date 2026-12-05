@@ -5,6 +5,9 @@
 #include <QDebug>
 #include <QMessageBox>
 #include <QFile>
+#include <QFileInfo>
+#include <QSaveFile>
+#include <QTemporaryFile>
 #include <QTextStream>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -106,15 +109,18 @@ void SettingsManager::loadSettings()
 void SettingsManager::saveSettings()
 {
     try {
-        saveCategory("General");
-        saveCategory("Device");
-        saveCategory("Camera");
-        saveCategory("Editor");
-        saveCategory("Advanced");
-        saveCategory("Authority");
+        saveCategory("General", *m_settings);
+        saveCategory("Device", *m_settings);
+        saveCategory("Camera", *m_settings);
+        saveCategory("Editor", *m_settings);
+        saveCategory("Advanced", *m_settings);
+        saveCategory("Authority", *m_settings);
         
         m_settings->sync();
-        emit settingsSaved();
+        if (m_settings->status() == QSettings::NoError)
+            emit settingsSaved();
+        else
+            emit settingsError(tr("Could not write application settings."));
     }
     catch (const std::exception& e) {
         emit settingsError(QString("Failed to save settings: %1").arg(e.what()));
@@ -190,73 +196,73 @@ void SettingsManager::loadCategory(const QString& category)
     m_settings->endGroup();
 }
 
-void SettingsManager::saveCategory(const QString& category)
+void SettingsManager::saveCategory(const QString& category, QSettings& settings)
 {
-    m_settings->beginGroup(category);
+    settings.beginGroup(category);
     
     if (category == "General") {
-        m_settings->setValue("language", m_generalSettings.language);
-        m_settings->setValue("theme", m_generalSettings.theme);
-        m_settings->setValue("startupTip", m_generalSettings.startupTip);
-        m_settings->setValue("autoSaveProject", m_generalSettings.autoSaveProject);
-        m_settings->setValue("autoSaveInterval", m_generalSettings.autoSaveInterval);
-        m_settings->setValue("checkUpdates", m_generalSettings.checkUpdates);
-        m_settings->setValue("pythonPath", m_generalSettings.pythonPath);
-        m_settings->setValue("maxRecentFiles", m_generalSettings.maxRecentFiles);
+        settings.setValue("language", m_generalSettings.language);
+        settings.setValue("theme", m_generalSettings.theme);
+        settings.setValue("startupTip", m_generalSettings.startupTip);
+        settings.setValue("autoSaveProject", m_generalSettings.autoSaveProject);
+        settings.setValue("autoSaveInterval", m_generalSettings.autoSaveInterval);
+        settings.setValue("checkUpdates", m_generalSettings.checkUpdates);
+        settings.setValue("pythonPath", m_generalSettings.pythonPath);
+        settings.setValue("maxRecentFiles", m_generalSettings.maxRecentFiles);
     }
     else if (category == "Device") {
-        m_settings->setValue("defaultComPort", m_deviceSettings.defaultComPort);
-        m_settings->setValue("defaultBaudrate", m_deviceSettings.defaultBaudrate);
-        m_settings->setValue("connectionTimeout", m_deviceSettings.connectionTimeout);
-        m_settings->setValue("readTimeout", m_deviceSettings.readTimeout);
-        m_settings->setValue("autoReconnect", m_deviceSettings.autoReconnect);
-        m_settings->setValue("maxRetries", m_deviceSettings.maxRetries);
-        m_settings->setValue("enableDeviceLogging", m_deviceSettings.enableDeviceLogging);
+        settings.setValue("defaultComPort", m_deviceSettings.defaultComPort);
+        settings.setValue("defaultBaudrate", m_deviceSettings.defaultBaudrate);
+        settings.setValue("connectionTimeout", m_deviceSettings.connectionTimeout);
+        settings.setValue("readTimeout", m_deviceSettings.readTimeout);
+        settings.setValue("autoReconnect", m_deviceSettings.autoReconnect);
+        settings.setValue("maxRetries", m_deviceSettings.maxRetries);
+        settings.setValue("enableDeviceLogging", m_deviceSettings.enableDeviceLogging);
     }
     else if (category == "Camera") {
-        m_settings->setValue("defaultImageSource", m_cameraSettings.defaultImageSource);
-        m_settings->setValue("defaultWidth", m_cameraSettings.defaultWidth);
-        m_settings->setValue("defaultHeight", m_cameraSettings.defaultHeight);
-        m_settings->setValue("captureInterval", m_cameraSettings.captureInterval);
-        m_settings->setValue("defaultAlgorithm", m_cameraSettings.defaultAlgorithm);
-        m_settings->setValue("enableImageProcessing", m_cameraSettings.enableImageProcessing);
-        m_settings->setValue("imageQuality", m_cameraSettings.imageQuality);
-        m_settings->setValue("saveImagePath", m_cameraSettings.saveImagePath);
-        m_settings->setValue("enableContinuousCapture", m_cameraSettings.enableContinuousCapture);
+        settings.setValue("defaultImageSource", m_cameraSettings.defaultImageSource);
+        settings.setValue("defaultWidth", m_cameraSettings.defaultWidth);
+        settings.setValue("defaultHeight", m_cameraSettings.defaultHeight);
+        settings.setValue("captureInterval", m_cameraSettings.captureInterval);
+        settings.setValue("defaultAlgorithm", m_cameraSettings.defaultAlgorithm);
+        settings.setValue("enableImageProcessing", m_cameraSettings.enableImageProcessing);
+        settings.setValue("imageQuality", m_cameraSettings.imageQuality);
+        settings.setValue("saveImagePath", m_cameraSettings.saveImagePath);
+        settings.setValue("enableContinuousCapture", m_cameraSettings.enableContinuousCapture);
     }
     else if (category == "Editor") {
-        m_settings->setValue("font", m_editorSettings.font);
-        m_settings->setValue("syntaxHighlighting", m_editorSettings.syntaxHighlighting);
-        m_settings->setValue("lineNumbers", m_editorSettings.lineNumbers);
-        m_settings->setValue("autoIndent", m_editorSettings.autoIndent);
-        m_settings->setValue("wordWrap", m_editorSettings.wordWrap);
-        m_settings->setValue("backgroundColor", m_editorSettings.backgroundColor);
-        m_settings->setValue("textColor", m_editorSettings.textColor);
-        m_settings->setValue("keywordColor", m_editorSettings.keywordColor);
-        m_settings->setValue("commentColor", m_editorSettings.commentColor);
-        m_settings->setValue("tabSize", m_editorSettings.tabSize);
-        m_settings->setValue("spacesForTabs", m_editorSettings.spacesForTabs);
+        settings.setValue("font", m_editorSettings.font);
+        settings.setValue("syntaxHighlighting", m_editorSettings.syntaxHighlighting);
+        settings.setValue("lineNumbers", m_editorSettings.lineNumbers);
+        settings.setValue("autoIndent", m_editorSettings.autoIndent);
+        settings.setValue("wordWrap", m_editorSettings.wordWrap);
+        settings.setValue("backgroundColor", m_editorSettings.backgroundColor);
+        settings.setValue("textColor", m_editorSettings.textColor);
+        settings.setValue("keywordColor", m_editorSettings.keywordColor);
+        settings.setValue("commentColor", m_editorSettings.commentColor);
+        settings.setValue("tabSize", m_editorSettings.tabSize);
+        settings.setValue("spacesForTabs", m_editorSettings.spacesForTabs);
     }
     else if (category == "Advanced") {
-        m_settings->setValue("debugMode", m_advancedSettings.debugMode);
-        m_settings->setValue("logLevel", m_advancedSettings.logLevel);
-        m_settings->setValue("enablePerformanceMonitoring", m_advancedSettings.enablePerformanceMonitoring);
-        m_settings->setValue("maxLogFileSize", m_advancedSettings.maxLogFileSize);
-        m_settings->setValue("enableCrashReporting", m_advancedSettings.enableCrashReporting);
-        m_settings->setValue("customConfigPath", m_advancedSettings.customConfigPath);
-        m_settings->setValue("enableExperimentalFeatures", m_advancedSettings.enableExperimentalFeatures);
-        m_settings->setValue("threadPoolSize", m_advancedSettings.threadPoolSize);
+        settings.setValue("debugMode", m_advancedSettings.debugMode);
+        settings.setValue("logLevel", m_advancedSettings.logLevel);
+        settings.setValue("enablePerformanceMonitoring", m_advancedSettings.enablePerformanceMonitoring);
+        settings.setValue("maxLogFileSize", m_advancedSettings.maxLogFileSize);
+        settings.setValue("enableCrashReporting", m_advancedSettings.enableCrashReporting);
+        settings.setValue("customConfigPath", m_advancedSettings.customConfigPath);
+        settings.setValue("enableExperimentalFeatures", m_advancedSettings.enableExperimentalFeatures);
+        settings.setValue("threadPoolSize", m_advancedSettings.threadPoolSize);
     }
     else if (category == "Authority") {
-        m_settings->setValue("adminPassword", m_authoritySettings.adminPassword);
-        m_settings->setValue("operatorDisplayWidgets", m_authoritySettings.operatorDisplayWidgets);
-        m_settings->setValue("operatorDisplayVariables", m_authoritySettings.operatorDisplayVariables);
-        m_settings->setValue("operatorRobotGcodePrograms", m_authoritySettings.operatorRobotGcodePrograms);
-        m_settings->setValue("enableOperatorMode", m_authoritySettings.enableOperatorMode);
-        m_settings->setValue("sessionTimeout", m_authoritySettings.sessionTimeout);
+        settings.setValue("adminPassword", m_authoritySettings.adminPassword);
+        settings.setValue("operatorDisplayWidgets", m_authoritySettings.operatorDisplayWidgets);
+        settings.setValue("operatorDisplayVariables", m_authoritySettings.operatorDisplayVariables);
+        settings.setValue("operatorRobotGcodePrograms", m_authoritySettings.operatorRobotGcodePrograms);
+        settings.setValue("enableOperatorMode", m_authoritySettings.enableOperatorMode);
+        settings.setValue("sessionTimeout", m_authoritySettings.sessionTimeout);
     }
     
-    m_settings->endGroup();
+    settings.endGroup();
 }
 
 // Getters
@@ -350,37 +356,103 @@ void SettingsManager::resetToDefaults()
     emit settingsChanged(QStringLiteral("General"), QStringLiteral("all"));
 }
 
-void SettingsManager::backupSettings(const QString& backupPath)
+namespace {
+bool settingsFileError(QString* error, const QString& message)
 {
-    QString targetPath = backupPath.isEmpty() ? getBackupFilePath() : backupPath;
-    
-    if (QFile::exists(targetPath)) {
-        QFile::remove(targetPath);
-    }
-    
-    if (!QFile::copy(m_settingsPath, targetPath)) {
-        emit settingsError("Failed to backup settings");
-    }
+    if (error)
+        *error = message;
+    return false;
+}
 }
 
-void SettingsManager::restoreSettings(const QString& backupPath)
+bool SettingsManager::backupSettings(const QString& backupPath, QString* error)
 {
-    QString sourcePath = backupPath.isEmpty() ? getBackupFilePath() : backupPath;
-    
-    if (!QFile::exists(sourcePath)) {
-        emit settingsError("Backup file not found");
-        return;
+    const QString target = backupPath.isEmpty() ? getBackupFilePath() : backupPath;
+    if (QFileInfo(target) == QFileInfo(m_settingsPath))
+        return settingsFileError(error, tr("Choose a different file for the backup."));
+
+    QTemporaryFile staging;
+    if (!staging.open())
+        return settingsFileError(error, staging.errorString());
+    staging.close();
+    QSettings backup(staging.fileName(), QSettings::IniFormat);
+    for (const auto& category : getSettingsCategories())
+        saveCategory(category, backup);
+    backup.sync();
+    if (backup.status() != QSettings::NoError)
+        return settingsFileError(error, tr("Could not prepare the settings backup."));
+
+    // Reopen by path because QSettings replaces the staging file on sync.
+    QFile source(staging.fileName());
+    if (!source.open(QIODevice::ReadOnly))
+        return settingsFileError(error, source.errorString());
+    const auto bytes = source.readAll();
+    if (source.error() != QFile::NoError)
+        return settingsFileError(error, source.errorString());
+    QSaveFile destination(target);
+    if (!destination.open(QIODevice::WriteOnly) || destination.write(bytes) != bytes.size() ||
+        !destination.commit())
+        return settingsFileError(error, destination.errorString());
+    return true;
+}
+
+bool SettingsManager::restoreSettings(const QString& backupPath, QString* error)
+{
+    const QString path = backupPath.isEmpty() ? getBackupFilePath() : backupPath;
+    const QFileInfo source(path);
+    if (!source.isFile() || !source.isReadable())
+        return settingsFileError(error, tr("The backup file cannot be read."));
+    if (source == QFileInfo(m_settingsPath))
+        return settingsFileError(error, tr("Choose a saved backup file."));
+
+    QSettings backup(path, QSettings::IniFormat);
+    const auto keys = backup.allKeys();
+    if (backup.status() != QSettings::NoError)
+        return settingsFileError(error, tr("The backup file is invalid."));
+
+    QTemporaryFile schemaFile;
+    if (!schemaFile.open())
+        return settingsFileError(error, schemaFile.errorString());
+    schemaFile.close();
+    QSettings schema(schemaFile.fileName(), QSettings::IniFormat);
+    for (const auto& category : getSettingsCategories())
+        saveCategory(category, schema);
+
+    QHash<QString, QVariant> incoming;
+    for (const auto& key : keys) {
+        if (schema.contains(key))
+            incoming.insert(key, backup.value(key));
     }
-    
-    if (QFile::exists(m_settingsPath)) {
-        QFile::remove(m_settingsPath);
+    if (incoming.isEmpty())
+        return settingsFileError(error, tr("The file contains no application settings."));
+
+    // Preferences and project data share an INI file. Merge only the
+    // recognized preference keys and let QSettings commit atomically.
+    QSettings destination(m_settingsPath, QSettings::IniFormat);
+    destination.sync();
+    if (destination.status() != QSettings::NoError)
+        return settingsFileError(error, tr("Could not read the current settings."));
+    QHash<QString, QVariant> previous;
+    for (auto it = incoming.cbegin(); it != incoming.cend(); ++it) {
+        previous.insert(it.key(), destination.value(it.key()));
+        destination.setValue(it.key(), it.value());
     }
-    
-    if (QFile::copy(sourcePath, m_settingsPath)) {
-        loadSettings();
-    } else {
-        emit settingsError("Failed to restore settings");
+    destination.sync();
+    if (destination.status() != QSettings::NoError) {
+        // Remove the failed transaction from QSettings' shared pending state
+        // before a later save can retry it.
+        for (auto it = previous.cbegin(); it != previous.cend(); ++it) {
+            if (it.value().isValid())
+                destination.setValue(it.key(), it.value());
+            else
+                destination.remove(it.key());
+        }
+        return settingsFileError(error, tr("Could not write application settings."));
     }
+
+    m_settings->sync();
+    loadSettings();
+    return true;
 }
 
 QStringList SettingsManager::getSettingsCategories() const

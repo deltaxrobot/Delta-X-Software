@@ -238,7 +238,6 @@ QLabel { color: @text; background: transparent; }
 QLabel:disabled { color: @disabled; }
 QLabel[robotHint="true"] { color: @muted; }
 QLabel[robotSectionTitle="true"] { font-weight: 600; font-size: 13px; }
-QLabel#deviceOverviewHeading { font-weight: 600; font-size: 18px; }
 QWidget#detectorToolbar { background-color: @surface; border: 1px solid @border; border-radius: 6px; }
 QPushButton#visionStep { background-color: @surface; border: 1px solid @border; border-radius: 6px; padding: 0; min-height: 44px; }
 QPushButton#visionStep[compact="true"] { min-height: 28px; }
@@ -373,6 +372,21 @@ QTabBar::tab {
 QTabBar::tab:hover { background-color: @hover; color: @text; }
 QTabBar::tab:selected { background-color: @accent; color: @selectionText; border-color: @accent; }
 QTabBar::tab:disabled { color: @disabled; }
+QWidget#deviceSelectorBar { background: @surface; }
+QTabBar#devicePills::tab {
+    background: @surface; color: @text; border: 1px solid @border;
+    border-radius: 13px; padding: 0 9px; min-height: 26px; margin: 0 3px 0 0;
+}
+QTabBar#devicePills::tab:hover { background: @hover; border-color: @borderStrong; }
+QTabBar#devicePills::tab:selected { background: @raised; color: @text; border: 2px solid @accent; padding: 0 8px; min-height: 24px; }
+QTabBar#devicePills QToolButton { background: @surface; border: none; padding: 0; min-width: 0; }
+QToolButton#addDevicePill {
+    background: @raised; color: @text; border: 1px solid @borderStrong;
+    border-radius: 13px; padding: 0; min-width: 26px; max-width: 26px;
+    min-height: 26px; max-height: 26px; font-size: 18px;
+}
+QToolButton#addDevicePill:hover { border-color: @accent; }
+QToolButton#addDevicePill::menu-indicator { image: none; width: 0; }
 
 QTreeView, QTableView, QListView, QListWidget, QTableWidget, QTreeWidget {
     background-color: @surface; alternate-background-color: @raised; color: @text;
@@ -411,6 +425,23 @@ QSplitter#splitter_2::handle:horizontal { background-color: @surface; }
 QSplitter#splitter_2::handle:horizontal:hover { background-color: @border; }
 QToolButton#deviceDockToggle { padding: 0; background-color: @raised; border-color: @borderStrong; }
 QToolButton#deviceDockToggle:hover, QToolButton#deviceDockToggle:focus { border-color: @accent; }
+QTabWidget#robotControlTabs QTabBar::tab { padding-left: 8px; padding-right: 8px; }
+QToolButton#phoneControlStatus {
+    qproperty-icon: url(:/icon/theme/web-control-@glyph.svg);
+    background: transparent; border: 1px solid transparent; border-radius: 5px;
+    padding: 1px 8px; min-height: 22px;
+}
+QToolButton#phoneControlStatus:hover { background: @hover; border-color: @borderStrong; }
+QToolButton#phoneControlStatus:focus { border-color: @accentHover; }
+QToolButton#phoneControlStatus[phoneActive="true"] { color: @statusSuccess; border-color: @statusSuccess; font-weight: 600; }
+QFrame#webPhonePanel { background: @surface; border: 1px solid @border; border-radius: 8px; }
+QLabel#webPhoneHeading { font-size: 17px; font-weight: 600; }
+QLabel#webControlDevicesTitle { font-weight: 600; }
+QLabel#webControlDeviceName { font-weight: 600; }
+QLabel#webControlDeviceDetail { color: @muted; }
+QPushButton#webControlOpenDesktop { background: transparent; border: none; color: @accent; padding: 4px 0; }
+QPushButton#webControlOpenDesktop:hover { color: @accentHover; text-decoration: underline; }
+QLabel#webControlPairState { color: @muted; }
 QProgressBar { background-color: @input; color: @text; border: 1px solid @border; border-radius: 4px; text-align: center; min-height: 18px; }
 QProgressBar::chunk { background-color: @accent; border-radius: 3px; }
 QSlider::groove:horizontal { background: @border; height: 5px; border-radius: 2px; }

@@ -188,8 +188,9 @@ install(FILES script-example/cli-smoke.gcode
     DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware/examples")
 install(DIRECTORY script-example/gscript-command-tour/
     DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware/examples/gscript-command-tour")
-install(FILES script-example/robot-workshop/04-table-color-sort.gcode
-    DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware/examples/robot-workshop")
+install(DIRECTORY script-example/robot-workshop/
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware/examples/robot-workshop"
+    FILES_MATCHING PATTERN "*.gcode")
 install(DIRECTORY script-example/drawing/
     DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware/examples/drawing")
 install(DIRECTORY script-example/block-programming/
@@ -214,8 +215,14 @@ if(WIN32 AND OpenCV_LIB_PATH)
     endif()
 endif()
 
+if(APPLE)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(ARAVIS QUIET IMPORTED_TARGET "aravis-0.8>=0.8.25")
+    endif()
+endif()
 option(DELTA_X_BUILD_INDUSTRIAL_CAMERA_PLUGIN
-    "Build the optional Basler/Hikrobot industrial camera plugin" OFF)
+    "Build the optional Basler/Hikrobot industrial camera plugin" "${ARAVIS_FOUND}")
 option(DELTA_X_ALLOW_LEGACY_VENDOR_SDKS
     "Allow camera plugin builds against quarantined vendored SDK snapshots" OFF)
 option(DELTA_X_BUILD_REFERENCE_PLUGIN
@@ -232,9 +239,8 @@ if(DELTA_X_BUILD_REFERENCE_PLUGIN)
 endif()
 
 if(DELTA_X_BUILD_INDUSTRIAL_CAMERA_PLUGIN)
-    if(NOT WIN32)
-        message(FATAL_ERROR
-            "The industrial camera plugin currently supports Windows SDKs only")
+    if(NOT (WIN32 OR APPLE))
+        message(FATAL_ERROR "The industrial camera plugin supports Windows and macOS")
     endif()
     add_subdirectory(plugin/IndustrialCamera)
 endif()

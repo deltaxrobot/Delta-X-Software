@@ -6,7 +6,7 @@
 
 class QWidget;
 
-// Owns a foreground-only Windows raw mouse registration for the held gesture.
+// Owns a foreground-only Windows raw mouse registration for an active mouse control session.
 class RelativeMouseCapture : public QObject, public QAbstractNativeEventFilter
 {
     Q_OBJECT

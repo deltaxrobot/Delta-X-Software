@@ -55,6 +55,8 @@ private slots:
     void webControlPairsOnceAndRevokesSession();
     void webControlReassemblesBodyAndReturnsServiceResult();
     void webControlPhoneListenerIsExplicitAndIsolated();
+    void webControlListsAndDisconnectsPhones();
+    void feederServesTabletAssetsWithoutPairing();
 };
 
 namespace {
@@ -122,6 +124,49 @@ void SocketVisionProtocolTest::webControlRejectsUnpairedAndCrossOriginRequests()
     QCOMPARE(service.count(), 0);
 }
 
+void SocketVisionProtocolTest::feederServesTabletAssetsWithoutPairing()
+{
+    SocketConnectionManager manager("127.0.0.1", 0, nullptr, 0);
+    QVERIFY(manager.WebServer->isListening());
+    QSignalSpy requests(&manager, &SocketConnectionManager::controlRequest);
+    const auto get = [&](const QByteArray& path) {
+        return webExchange(manager, "GET " + path + " HTTP/1.1\r\nHost: " +
+                           manager.controlUrl().authority().toLatin1() + "\r\n\r\n");
+    };
+    const auto chooser = get("/");
+    QVERIFY(chooser.startsWith("HTTP/1.1 200"));
+    QVERIFY(chooser.contains("id=\"robot-tool\""));
+    QVERIFY(chooser.contains("id=\"feeder-tool\""));
+    QVERIFY(!chooser.contains("Set-Cookie:"));
+    const auto redirect = get("/feeder");
+    QVERIFY(redirect.startsWith("HTTP/1.1 308"));
+    QVERIFY(redirect.contains("Location: /feeder/"));
+    const auto page = get("/feeder/");
+    QVERIFY(page.startsWith("HTTP/1.1 200"));
+    QVERIFY(page.contains("Content-Type: text/html"));
+    QVERIFY(page.contains("Content-Security-Policy: default-src 'none'"));
+    QVERIFY(page.contains("Feeder tray"));
+    QVERIFY(!page.contains("Set-Cookie:"));
+    const auto script = get("/feeder/feeder.js");
+    QVERIFY(script.startsWith("HTTP/1.1 200"));
+    QVERIFY(script.contains("Content-Type: application/javascript"));
+    QVERIFY(script.contains("function partAt"));
+    const auto style = get("/feeder/feeder.css");
+    QVERIFY(style.startsWith("HTTP/1.1 200"));
+    QVERIFY(style.contains("Content-Type: text/css"));
+    for (const QByteArray& path : {QByteArray("/feeder/feeder-physics.mjs"),
+                                  QByteArray("/feeder/feeder-view.mjs"),
+                                  QByteArray("/feeder/vendor/cannon-es-0.20.0.mjs")}) {
+        const auto dependency = get(path);
+        QVERIFY(dependency.startsWith("HTTP/1.1 200"));
+        QVERIFY(dependency.contains("Content-Type: application/javascript"));
+    }
+    QVERIFY(get("/feeder/vendor/Cannon-LICENSE.txt").startsWith("HTTP/1.1 200"));
+    QVERIFY(get("/feeder/missing.js").startsWith("HTTP/1.1 404"));
+    QVERIFY(webExchange(manager, webRequest(manager, "control", "{}")).startsWith("HTTP/1.1 401"));
+    QCOMPARE(requests.count(), 0);
+}
+
 void SocketVisionProtocolTest::webControlPairsOnceAndRevokesSession()
 {
     SocketConnectionManager manager("127.0.0.1", 0, nullptr, 0);
@@ -179,6 +224,9 @@ void SocketVisionProtocolTest::webControlPhoneListenerIsExplicitAndIsolated()
     SocketConnectionManager manager("127.0.0.1", 0, nullptr, 0);
     const QUrl local = manager.controlUrl();
     QVERIFY(!local.isEmpty());
+    QVERIFY(!manager.phoneControlActive());
+    QVERIFY(!manager.issueControlPairingLink().isEmpty());
+    QVERIFY(!manager.phoneControlActive());
     QVERIFY(manager.issueControlPairingLink(true).isEmpty());
     QVERIFY(manager.enablePhoneControl(QHostAddress(QHostAddress::AnyIPv4)).isEmpty());
     QVERIFY(manager.enablePhoneControl(QHostAddress("203.0.113.10")).isEmpty());
@@ -197,9 +245,15 @@ void SocketVisionProtocolTest::webControlPhoneListenerIsExplicitAndIsolated()
     QSignalSpy requests(&manager, &SocketConnectionManager::controlRequest);
     const auto phone = manager.enablePhoneControl(address);
     QVERIFY(!phone.isEmpty());
+    QVERIFY(manager.phoneControlActive());
     QCOMPARE(QHostAddress(phone.host()), address);
     QCOMPARE(manager.controlUrl(), local);
     QCOMPARE(manager.enablePhoneControl(address), phone);
+    const auto feeder = webExchange(phone, "GET /feeder/ HTTP/1.1\r\nHost: " +
+                                    phone.authority().toLatin1() + "\r\n\r\n");
+    QVERIFY(feeder.startsWith("HTTP/1.1 200"));
+    QVERIFY(feeder.contains("Feeder tray"));
+    QVERIFY(!feeder.contains("Set-Cookie:"));
     const auto phoneCode = pairingBody(manager, true);
     const auto desktopCode = pairingBody(manager);
     QVERIFY(webExchange(phone, webRequest(phone, "pair", desktopCode)).startsWith("HTTP/1.1 401"));
@@ -216,11 +270,73 @@ void SocketVisionProtocolTest::webControlPhoneListenerIsExplicitAndIsolated()
     QCOMPARE(requests.count(), 0);
 
     manager.disablePhoneControl();
+    QVERIFY(!manager.phoneControlActive());
     QVERIFY(manager.issueControlPairingLink(true).isEmpty());
     QCOMPARE(ended.count(), 1);
     QCOMPARE(manager.controlUrl(), local);
     QVERIFY(webExchange(local, webRequest(local, "session/end", "{}", desktopCookie)).contains("Max-Age=0"));
     QCOMPARE(ended.count(), 2);
+}
+
+void SocketVisionProtocolTest::webControlListsAndDisconnectsPhones()
+{
+    SocketConnectionManager manager("127.0.0.1", 0, nullptr, 0);
+    QHostAddress address;
+    for (const auto& localAddress : QNetworkInterface::allAddresses()) {
+        if (SocketConnectionManager::isPrivateWebAddress(localAddress)) {
+            address = localAddress;
+            break;
+        }
+    }
+    if (address.isNull())
+        QSKIP("No private IPv4 address available for a LAN listener");
+
+    QSignalSpy changed(&manager, &SocketConnectionManager::phoneControlChanged);
+    QSignalSpy ended(&manager, &SocketConnectionManager::controlSessionEnded);
+    const auto phone = manager.enablePhoneControl(address);
+    QVERIFY(!phone.isEmpty());
+    QCOMPARE(changed.count(), 1);
+    QCOMPARE(changed.last().at(0).toBool(), true);
+    QVERIFY(changed.last().at(1).toJsonArray().isEmpty());
+
+    const auto pairAs = [&](const QByteArray& agent) {
+        auto request = webRequest(phone, "pair", pairingBody(manager, true));
+        request.replace("\r\nContent-Type:", "\r\nUser-Agent: " + agent + "\r\nContent-Type:");
+        return sessionCookie(webExchange(phone, request));
+    };
+    const auto first = pairAs("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)");
+    const auto second = pairAs("Mozilla/5.0 (Linux; Android 15; Pixel 9)");
+    QVERIFY(!first.isEmpty() && !second.isEmpty());
+    QCOMPARE(changed.count(), 3);
+    const auto devices = manager.phoneControlDevices();
+    QCOMPARE(devices, changed.last().at(1).toJsonArray());
+    QCOMPARE(devices.size(), 2);
+    QCOMPARE(devices.at(0).toObject().value("name").toString(), QString("iPhone"));
+    QCOMPARE(devices.at(1).toObject().value("name").toString(), QString("Android"));
+    QCOMPARE(devices.at(0).toObject().value("address").toString(), address.toString());
+    QVERIFY(QDateTime::fromString(devices.at(0).toObject().value("paired").toString(), Qt::ISODate).isValid());
+    const auto firstId = devices.at(0).toObject().value("id").toString();
+    QVERIFY(!first.contains(firstId.toLatin1() + ';'));
+
+    QVERIFY(!manager.endPhoneSession("unknown"));
+    QVERIFY(manager.endPhoneSession(firstId));
+    QVERIFY(!manager.endPhoneSession(firstId));
+    QCOMPARE(ended.count(), 1);
+    QCOMPARE(changed.count(), 4);
+    QCOMPARE(manager.phoneControlDevices().size(), 1);
+    QCOMPARE(manager.phoneControlDevices().at(0).toObject().value("name").toString(), QString("Android"));
+    QVERIFY(webExchange(phone, webRequest(phone, "control", R"({"op":"status"})", first))
+                .startsWith("HTTP/1.1 401"));
+    QVERIFY(manager.phoneControlActive());
+
+    QVERIFY(webExchange(phone, webRequest(phone, "session/end", "{}", second)).contains("Max-Age=0"));
+    QCOMPARE(changed.count(), 5);
+    QVERIFY(changed.last().at(1).toJsonArray().isEmpty());
+    manager.disablePhoneControl();
+    QCOMPARE(changed.count(), 6);
+    QCOMPARE(changed.last().at(0).toBool(), false);
+    manager.disablePhoneControl();
+    QCOMPARE(changed.count(), 6);
 }
 
 void SocketVisionProtocolTest::splitPrefixAndPayloadAreReassembled()

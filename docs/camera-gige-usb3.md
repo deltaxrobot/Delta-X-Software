@@ -6,8 +6,8 @@
 |---|---|---|
 | UVC USB/USB3 webcam | `Webcam` | None |
 | Phone browser over Wi-Fi | `Phone Camera` | Trusted HTTPS; [setup guide](phone-camera.md) |
-| Hikrobot GigE Vision | `Industrial Camera` | Hikrobot MVS |
-| Hikrobot USB3 Vision | `Industrial Camera` | Hikrobot MVS |
+| Hikrobot GigE Vision | `Industrial Camera` | Windows: Hikrobot MVS. macOS: Aravis 0.8 |
+| Hikrobot USB3 Vision | `Industrial Camera` | Windows: Hikrobot MVS |
 | Basler GigE Vision | `Industrial Camera` | Basler pylon |
 | Basler USB3 Vision | `Industrial Camera` | Basler pylon |
 
@@ -92,13 +92,12 @@ unavailable, close other apps using the camera and click **Refresh**.
 
 ## Using a GigE/USB3 Vision camera
 
-1. Install the official runtime: MVS for Hikrobot or pylon for Basler.
+1. On Windows install MVS for Hikrobot or pylon for Basler. On macOS use a build with the Aravis GigE plugin and grant Delta X Software Local Network access when prompted. Connect the powered camera and Mac to the same Ethernet subnet.
 2. Restart Delta X Software.
-3. Open **Devices → Add device → GigE / USB3 Vision camera** and review each backend status.
-4. Click Refresh. Entries identify the vendor, model, transport and serial
-   number. GigE entries also show their current IP address.
-5. Connect and test Single Shot. Then select that camera in the **Vision** toolbar
-   and use the detector's acquisition controls.
+3. For a saved camera, select its pill in **Devices**. For a new camera, select **+ → GigE / USB3 Vision camera**, then choose its serial number from the discovery list.
+4. Click **Connect**. Live images appear below the button. **Pause** holds a frame, **Snapshot** saves the displayed frame as PNG, and **Expand** opens a larger view.
+5. The caption reports the displayed image dimensions and measured preview FPS. Set the desired **Preview rate** in **Advanced**. Available **Image settings** depend on the connected camera and driver.
+6. Select **Use in Vision** to assign the camera to the current detector and open its workspace.
 
 ## Calibration and Cell 3D
 

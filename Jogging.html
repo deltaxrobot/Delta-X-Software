@@ -2,14 +2,14 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Delta X Web Control</title>
 <style>
 :root{
-    color-scheme:dark;font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;
-    --bg:#101620;--card:#1a2432;--input:#131d2a;--line:#40526a;
-    --fg:#f4f7fb;--muted:#afbed0;--blue:#83d2ff;--blue-bg:#162f43;
-    --green:#93e8b7;--green-bg:#173a2d;--warn:#ffd38c;--error:#ffb5b5;
+    color-scheme:light;font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;
+    --bg:#eeefec;--card:#fcfcf9;--input:#f5f6f2;--line:#bbc6c0;
+    --fg:#19282b;--muted:#485852;--blue:#145c63;--blue-bg:#ddebe6;
+    --green:#245835;--green-bg:#dfedcf;--warn:#744310;--error:#962e25;
     background:var(--bg);color:var(--fg);font-variant-numeric:tabular-nums
 }
 *{box-sizing:border-box}
@@ -17,10 +17,7 @@ body{margin:0}
 main{max-width:520px;margin:auto;padding:max(16px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left))}
 header,.status-row,.section-title{display:flex;justify-content:space-between;align-items:center;gap:8px}
 header{margin:4px 0 16px}
-.brand{display:flex;align-items:center;gap:10px}
-.brand-mark{display:grid;place-items:center;width:38px;height:38px;border:1px solid #477097;border-radius:10px;background:var(--blue-bg);color:var(--blue);font-weight:750;font-size:24px}
 h1{font-size:20px;line-height:1.15;margin:0}
-.brand small{color:var(--muted)}
 h2{margin:0;font-size:18px}
 h3{margin:0;font-size:14px}
 p{margin:8px 0 0}
@@ -30,7 +27,7 @@ p{margin:8px 0 0}
 label,.label{font-weight:650}
 .pill{display:inline-flex;align-items:center;gap:5px;min-height:25px;padding:3px 8px;border-radius:99px;background:var(--input);color:var(--muted);font-size:12px;font-weight:650;line-height:1.15}
 .pill.good{background:var(--green-bg);color:var(--green)}
-.pill.warn{background:#382d21;color:var(--warn)}
+.pill.warn{background:#fce6bf;color:var(--warn)}
 input,select,button{font:inherit;color:var(--fg);background:var(--input);border:1px solid var(--line);border-radius:8px;padding:7px 9px;min-height:45px}
 button{cursor:pointer;font-weight:650}
 button:disabled{cursor:default;opacity:.52}
@@ -41,99 +38,321 @@ input,select{min-width:0;flex:1}
 #signout{font-size:13px}
 .feedback{border-left:3px solid var(--line);border-radius:4px;padding:7px 9px;margin:0 0 12px;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
 .feedback.error{color:var(--error);border-color:var(--error)}
-.home-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:10px}
-.home-row .feedback{flex:1;min-width:140px;margin:0}
-.jog-modes{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--input);padding:4px;border:1px solid var(--line);border-radius:11px;margin-top:10px}
-.jog-modes button{border-color:transparent;min-height:44px;background:transparent;color:var(--muted)}
-.jog-modes button[aria-pressed=true]{background:#24445e;color:#f6fbff;border-color:#5a89ad}
-.mode-hint{min-height:20px;color:var(--muted);font-size:13px;margin-top:7px}
-.grid{display:grid;grid-template-columns:24px repeat(2,minmax(0,1fr));gap:8px;align-items:center;margin-top:8px}
-.grid > button{min-height:56px;font-size:21px;padding-inline:0}
-.grid > .label{align-self:center;color:var(--muted);font-size:14px;text-align:center}
-.hold{background:var(--blue-bg);border-color:#4a7395;touch-action:none;user-select:none;-webkit-touch-callout:none;color:var(--blue)}
-.hold.engaged{background:var(--blue);border-color:var(--blue);color:#0b2031;box-shadow:0 0 0 2px #2775a5}
-.step:not(:disabled):active{background:#294058}
-.rotary{margin-top:10px;display:flex;gap:7px;flex-wrap:wrap}
-.preset-title{border-top:1px solid var(--line);margin-top:12px;padding-top:10px}
-.presets{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:9px}
-@media(min-width:425px){.presets{grid-template-columns:repeat(7,minmax(0,1fr))}}
-.preset{font-size:14px;padding-inline:3px}
-.preset[aria-pressed=true]{background:var(--blue-bg);border-color:var(--blue);color:var(--blue)}
 small{color:var(--muted);font-size:12px}
 summary{padding:4px;cursor:pointer;font-weight:650}
 details:not([open]){padding-block:10px}
 [hidden]{display:none!important}
+
+main {max-width:96rem;padding:clamp(8px,1.5vw,20px) max(clamp(10px,2vw,28px),env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(clamp(10px,2vw,28px),env(safe-area-inset-left));padding-top:max(8px,env(safe-area-inset-top))}
+.shell-head {margin:0;min-height:48px}
+.shell-head h1 {letter-spacing:-.055em;font-size:1.4rem}
+.shell-head h1 span {border-left:1px solid var(--line);padding-left:.6em;margin-left:.35em;font-size:.75em;font-weight:500;letter-spacing:-.025em}
+.tools {display:flex;gap:4px;margin:0 0 .65rem}
+.tools button {display:flex;align-items:center;justify-content:center;gap:.55rem;background:transparent;color:var(--muted);border:1px solid transparent;min-height:44px}
+.tools button[aria-pressed=true] {color:white;background:var(--fg)}
+.tools svg {width:29px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round}
+.tools small {display:none}
+[data-view=choose] {max-width:58rem}
+[data-view=choose] .tools {margin:clamp(1.25rem,8vh,5rem) auto;gap:1rem}
+[data-view=choose] .tools button {flex:1;display:grid;justify-content:stretch;text-align:left;align-content:space-between;gap:2rem;background:var(--card);color:var(--fg);border:1px solid var(--line);padding:clamp(1.2rem,3vw,2rem);min-height:11rem;font-size:clamp(1.3rem,3vw,1.8rem);letter-spacing:-.035em}
+[data-view=choose] .tools button:first-child {background:var(--fg);color:white}
+[data-view=choose] .tools svg {width:66px;height:50px}
+[data-view=choose] .tools small {display:block;margin-top:.2rem;color:inherit;letter-spacing:normal;font-size:.88rem;font-weight:400}
+#robot-workspace {max-width:58rem;margin:auto}
+#feeder-loading {padding:1rem}
+main:not([data-view=robot]) #signout {display:none}
+#signout {font-size:.8rem;background:transparent}
+@media(min-width:680px){
+    main:not([data-view=choose]) {display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;column-gap:1.2rem}
+    main:not([data-view=choose]) .tools {grid-column:2;grid-row:1;justify-content:flex-end;margin:0}
+    main:not([data-view=choose]) #robot-workspace,main:not([data-view=choose]) #feeder-workspace {grid-column:1/-1;width:100%;margin-top:.4rem}
+    .shell-head {gap:1rem}
+
+}
+@media(max-width:540px){
+    [data-view=choose] .tools {flex-direction:column;margin-top:1rem}
+    [data-view=choose] .tools button {min-height:9rem;gap:1rem}
+    .tools button {flex:1}
+}
+#console[data-view="feeder"]:has(#feeder-host[data-landscape-tray]) {display:block;padding:0}
+#console[data-view="feeder"]:has(#feeder-host[data-landscape-tray]) > :is(.shell-head,.tools) {display:none}
+#console[data-view="feeder"]:has(#feeder-host[data-landscape-tray]) #feeder-workspace {margin:0}
+/* Manual control uses one instrument face in either orientation. */
+:root:has(#console[data-view="robot"]) {
+    --bg:#f6f4ee; --fg:#211f1b; --muted:#615e56; --line:#c8c4b9;
+    --card:#fcfbf7; --input:#fcfbf7; --blue:#9c301b;
+}
+#console[data-view="robot"] {
+    display:grid; grid-template-columns:1fr auto; gap:0;
+    max-width:60rem; padding-inline:max(1rem,env(safe-area-inset-left)) max(1rem,env(safe-area-inset-right));
+}
+#console[data-view="robot"] .shell-head {min-height:50px; margin:0}
+#console[data-view="robot"] .tools {grid-area:1/2; margin:0; align-items:center}
+#console[data-view="robot"] #robot-tool {display:none}
+#console[data-view="robot"] #feeder-tool {color:var(--fg); font-weight:500; font-size:.85rem; padding-inline:.5rem 0}
+#console[data-view="robot"] #feeder-tool svg {width:23px}
+#console[data-view="robot"] #robot-workspace {grid-column:1/-1; width:100%; margin:0}
+#robot-workspace {
+    --ink:#211f1b; --rule:#99968c; --face:#fcfbf7; --accent:#b63219; --pale:#ece9df;
+    --mono:ui-monospace,"SFMono-Regular",Consolas,monospace;
+}
+#panel {display:grid; align-items:start}
+.device-strip {
+    display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
+    padding:.85rem 0 1rem; gap:.12rem .65rem; border-block:1px solid var(--ink);
+}
+.device-strip #robot {
+    grid-area:1/1; width:auto; max-width:100%; justify-self:start;
+    margin:0; padding:0 1.4rem 0 0; border:0; border-radius:0;
+    font-size:clamp(1.7rem,7vw,2.8rem); line-height:1.1; letter-spacing:-.045em; font-weight:630;
+    appearance:none; background:linear-gradient(45deg,transparent 50%,currentColor 50%) right 6px center/6px 6px no-repeat,
+    linear-gradient(135deg,currentColor 50%,transparent 50%) right center/6px 6px no-repeat;
+}
+.device-state {grid-area:2/1; display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; color:var(--muted); font-size:.8rem}
+#robot-status.good::before {content:""; display:inline-block; width:7px; height:7px; margin-right:.4rem; background:#326a43}
+#cell-status::before {content:"/"; color:var(--rule); margin-right:.5rem}
+#cell-status.warn {color:#865121}
+#robot-status.warn {color:#865121; font-weight:600}
+#robot-status.warn::before {content:""; display:inline-block; width:5px; height:5px; margin-right:.4rem; border:1px solid currentColor}
+#open-tools {grid-area:1/2/3/3; display:flex; align-items:center; gap:.4rem; border-color:var(--line); border-radius:4px; background:none}
+#open-tools svg {width:18px; fill:none; stroke:currentColor; stroke-width:1.6}
+.motion {
+    display:grid; grid-template-columns:minmax(0,1fr); gap:.8rem;
+    padding:clamp(.75rem,2.7vh,1.8rem) 0 1rem;
+}
+.deck-head {margin:0; display:block}
+.bank-switch {display:flex; align-items:center; gap:1rem}
+.bank-switch button {
+    padding:.2rem 0; border:0; border-radius:0; min-height:44px; color:var(--muted); background:none;
+    font-size:1.05rem; font-weight:520; border-bottom:2px solid transparent;
+}
+.bank-switch button[aria-pressed="true"] {color:var(--ink); border-color:var(--ink); font-weight:650}
+.bank-switch button:disabled {opacity:1}
+.jog-blocked {
+    margin:.5rem 0 0; padding:.55rem .75rem; border:1px solid #865121; border-left-width:4px;
+    background:#f8ecd9; color:#5c3810; font-size:.9rem; font-weight:600; line-height:1.35;
+}
+#panel[data-blocked="true"] :is(.pendant,.rotary) {opacity:.55}
+#panel[data-blocked="true"] :is(.jog-modes button,.preset)[aria-pressed="true"] {background:var(--pale);color:var(--muted)}
+.pendant,.rotary {
+    --pad-height:clamp(10rem, min(76vw,40dvh),28rem);
+    height:var(--pad-height);
+}
+.pendant {display:grid; grid-template-columns:minmax(0,1fr) minmax(3.5rem,18%); gap:clamp(.5rem,2vw,1rem)}
+.xy-pad,.z-rail {position:relative; isolation:isolate; border:1px solid var(--ink); background:var(--face)}
+.xy-pad {display:grid; place-items:center}
+.pendant button {
+    position:absolute; padding:0; min-height:44px; min-width:44px; display:flex;
+    align-items:center; justify-content:center; gap:.28rem; flex-direction:column;
+    border:0; border-radius:0; background:transparent; color:var(--ink);
+    font:560 1rem/1 var(--mono); user-select:none; -webkit-user-select:none; -webkit-touch-callout:none;
+    touch-action:manipulation;
+}
+.pendant .hold {touch-action:none}
+.pendant button::before {font:400 clamp(1.3rem,4vw,1.75rem)/1 system-ui}
+[data-direction="Y+"]::before,[data-direction="Z+"]::before {content:"↑"}
+[data-direction="Y-"]::before,[data-direction="Z-"]::before {content:"↓"}
+[data-direction="X-"]::before {content:"←"}
+[data-direction="X+"]::before {content:"→"}
+.xy-pad button[data-direction^="Y"] {width:100%;height:50%;left:0}
+.xy-pad button[data-direction^="X"] {height:100%;width:50%;top:0}
+.xy-pad [data-direction="Y+"] {top:0;clip-path:polygon(0 0,100% 0,50% 100%);padding-bottom:4%}
+.xy-pad [data-direction="Y-"] {bottom:0;clip-path:polygon(50% 0,100% 100%,0 100%);padding-top:4%}
+.xy-pad [data-direction="X-"] {left:0;clip-path:polygon(0 0,100% 50%,0 100%);padding-right:4%}
+.xy-pad [data-direction="X+"] {right:0;clip-path:polygon(100% 0,100% 100%,0 50%);padding-left:4%}
+.pad-guides {z-index:1;position:absolute; inset:0; width:100%; height:100%; pointer-events:none; fill:none; stroke:var(--line); stroke-width:1}
+.xy-pad [data-direction^="X"]:enabled:not(:active):not(.engaged):not(:focus-visible) {background:#f0ede4}
+.pad-readout {
+    z-index:2; display:grid; place-content:center; justify-items:center; width:28%; height:28%;
+    background:var(--ink); color:var(--face); line-height:1;
+}
+.pad-readout strong {font:500 clamp(1.2rem,6vw,2.3rem)/1 var(--mono); letter-spacing:-.07em}
+.pad-readout small {color:#e2ded1; font:.75rem/1.4 var(--mono)}
+.z-rail {display:grid;place-items:center; background:var(--pale)}
+.z-rail span {z-index:1; font:.68rem var(--mono); background:var(--pale); padding:.12rem .3rem}
+.z-rail button {width:100%; height:50%; left:0}
+.z-rail [data-direction="Z+"] {top:0;border-bottom:1px solid var(--rule)}
+.z-rail [data-direction="Z-"] {bottom:0}
+.pendant button:enabled:active,.pendant button.engaged,.pendant button:focus-visible {background:var(--accent);color:white;outline:0}
+.pendant button:disabled {opacity:.45}
+.jog-modes,.presets,.rotary {display:grid; gap:1px; background:var(--rule); border:1px solid var(--rule)}
+.jog-modes {grid-template-columns:repeat(2,minmax(0,1fr))}
+.jog-modes:has(#mode-hold[hidden]) {grid-template-columns:1fr}
+.jog-modes button,.preset,.rotary button {
+    border:0; border-radius:0; min-height:44px; padding:.3rem; background:var(--face); color:var(--ink);
+}
+.jog-modes button[aria-pressed="true"],.preset[aria-pressed="true"],.rotary button:enabled:active {background:var(--accent);color:white}
+.rotary {grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:1fr}
+.rotary button {font:550 1.4rem var(--mono)}
+.mode-hint {color:var(--muted);margin:-.4rem 0 0;font-size:.8rem}
+.preset-title {display:flex;justify-content:space-between;align-items:baseline;margin-bottom:.45rem}
+.preset-title h3 {font-size:.92rem; font-weight:600}
+.preset-title small {color:var(--muted);font-size:.8rem;font-weight:400}
+.presets {grid-template-columns:repeat(7,minmax(0,1fr))}
+.preset {font:520 .89rem var(--mono);padding-inline:0}
+.preset[data-large] {color:#865121; box-shadow:inset 0 3px 0 #d9a35f}
+.preset[data-large][aria-pressed="true"] {background:#865121;color:white;box-shadow:none}
+.mode-hint.large {color:#865121;font-weight:600}
+.sr-only {position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.service-tools {
+    width:min(28rem,100%); max-width:100%; max-height:85dvh; margin:auto auto 0;
+    color:var(--ink); background:var(--bg); border:1px solid var(--ink); border-radius:12px 12px 0 0;
+    padding:1rem 1rem max(1rem,env(safe-area-inset-bottom)); overscroll-behavior:contain;
+}
+.service-tools::backdrop {background:rgb(25 24 21 / .44)}
+.service-tools header {margin:0 0 1rem}
+.service-tools header h2 {font-size:1.5rem;letter-spacing:-.04em}
+.service-tools button,.service-tools input,.service-tools select {border-radius:4px}
+.service-tools details {border:0;border-top:1px solid var(--line);border-radius:0;margin:0;padding:.25rem 0;background:none}
+.service-tools details[open] {padding-bottom:.8rem}
+.service-tools summary {padding:.7rem 0;min-height:44px}
+.home-row {display:flex;align-items:center;gap:.6rem;margin-bottom:1rem}
+.home-row .feedback {margin:0}
+#robot-workspace #signout {margin-top:.5rem}
+#messages {margin:0 0 .6rem}
+#motion-form #parameter {flex:1 1 12.5rem}
+#motion-form #parameter-value {flex:1 1 6rem}
+@media(max-width:359px){.presets{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media (orientation:landscape) and (min-width:32rem) {
+    #panel {grid-template-columns:minmax(10rem,1fr) minmax(0,2fr);gap:.4rem clamp(1rem,3vw,2.5rem);border-top:1px solid var(--ink)}
+    .device-strip {grid-column:1;grid-row:1;grid-template-columns:1fr;border:0;padding:.6rem 0;gap:.5rem}
+    #open-tools {grid-area:3/1;justify-self:start}
+    .motion {grid-column:2;grid-row:1/3;grid-template-columns:minmax(12rem,1.5fr) minmax(8.4rem,1fr);gap:.65rem .9rem}
+    .deck-head {grid-area:1/1/2/3}
+    .pendant,.rotary {grid-area:2/1/5/2;--pad-height:clamp(10rem,44dvh,19rem)}
+    .jog-modes {grid-area:2/2}
+    .mode-hint {grid-area:3/2}
+    #step-settings {grid-area:4/2}
+    .presets {grid-template-columns:repeat(3,minmax(0,1fr))}
+    .presets .preset:last-child {grid-column:1/-1}
+    .pad-readout strong {font-size:clamp(1.05rem,4.7dvh,1.75rem)}
+    .pad-readout small {font-size:.65rem}
+    .xy-pad [data-direction="Y+"] {padding-bottom:min(2rem,6dvh)}
+    .xy-pad [data-direction="Y-"] {padding-top:min(2rem,6dvh)}
+    #messages {grid-column:1}
+    .service-tools {margin:auto;max-height:90dvh;border-radius:8px}
+}
+@media (orientation:landscape) and (min-height:40rem) {
+    .pendant,.rotary {--pad-height:clamp(10rem,min(55dvh,30vw),28rem)}
+}
+@media (min-width:40rem) and (orientation:portrait) {
+    .pad-readout strong {font-size:2.6rem}
+    .pendant button {font-size:1.15rem}
+}
+@media (orientation:landscape) and (max-width:46rem) {
+    #panel {grid-template-columns:minmax(7rem,.65fr) minmax(0,2fr);column-gap:.75rem}
+    .device-strip #robot {font-size:1.45rem}
+    .motion {gap:.35rem .55rem;padding-block:.25rem}
+    .device-state {gap:.35rem}
+}
 </style>
 </head>
 <body>
-<main>
-<header>
-    <div class="brand"><span class="brand-mark" aria-hidden="true">&Delta;</span><div><h1>Delta X</h1><small>Web Control</small></div></div>
-    <button id="signout" hidden>Disconnect</button>
+<main id="console" data-view="choose">
+<header class="shell-head">
+    <h1>Delta X <span>Web Control</span></h1>
 </header>
+<nav class="tools" aria-label="Workspace">
+    <button id="robot-tool" type="button" aria-pressed="false" aria-controls="robot-workspace">
+        <svg viewBox="0 0 64 48" aria-hidden="true"><path d="M7 7h50v6H7zM12 14l10 16 8 9m22-25L42 30l-8 9M19 14l7 15 5 9m14-24-7 15-5 9M27 39h10v4H27z"/></svg>
+        <span>Robot control<small>Jog axes and operate devices</small></span>
+    </button>
+    <button id="feeder-tool" type="button" aria-pressed="false" aria-controls="feeder-workspace">
+        <svg viewBox="0 0 64 48" aria-hidden="true"><path d="m5 26 13-16h40L47 29H5v6h42l11-19v-6M13 39h26m-22 4h17"/><path d="m19 20 4-5h7l-4 5zm14 3 4-5h7l-4 5z"/></svg>
+        <span>Tablet feeder<small>Shake parts and pick by touch</small></span>
+    </button>
+</nav>
+<section id="feeder-workspace" aria-label="Tablet feeder" hidden>
+    <div id="feeder-loading" role="status">Loading tray…</div>
+    <button type="button" id="retry-feeder" hidden>Try again</button>
+    <div id="feeder-host"></div>
+</section>
+<div id="robot-workspace" hidden>
 <section class="card pair-card" id="pair" hidden>
     <h2>Pair this phone</h2>
-    <p>Scan the QR in Delta X Software → Web Control.</p>
+    <p>Scan the QR in Delta X Software → Phone control.</p>
     <p><small>Use the same Wi-Fi as the computer.</small></p>
 </section>
 <div id="pair-message" class="feedback" role="status" aria-live="polite" hidden></div>
 <div id="panel" hidden>
-    <section class="card">
-        <div class="status-row"><label for="robot">Robot</label><span id="robot-status" class="pill"></span></div>
+    <section class="device-strip" aria-label="Selected robot">
+        <label class="sr-only" for="robot">Selected robot</label>
         <select id="robot"></select>
+        <div class="device-state"><span id="robot-status"></span><span id="cell-status"></span></div>
+        <button id="open-tools" type="button" aria-haspopup="dialog" aria-controls="robot-tools">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h7m4 0h7M3 17h11m4 0h3"/><circle cx="12" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></svg>Tools
+        </button>
+    </section>
+    <section class="motion" aria-labelledby="jog-heading">
+        <header class="deck-head">
+            <h2 id="jog-heading" class="sr-only">Manual jog</h2>
+            <div class="bank-switch" role="group" aria-label="Jog axes">
+                <button id="bank-linear" type="button" aria-pressed="true">Linear axes</button>
+                <button id="bank-rotary" type="button" aria-pressed="false" hidden>Joint axes</button>
+            </div>
+            <p class="jog-blocked" id="jog-blocked" role="status" aria-live="polite" hidden></p>
+        </header>
+        <div class="grid pendant" id="directions" role="group" aria-label="XYZ movement" aria-describedby="mode-hint">
+            <div class="xy-pad" id="xy-pad">
+                <svg class="pad-guides" aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none"><path d="M0 0 100 100M0 100 100 0" vector-effect="non-scaling-stroke"/></svg>
+                <div class="pad-readout" aria-label="Jog increment in millimeters"><strong id="jog-increment">—</strong><small>mm</small></div>
+            </div>
+            <div class="z-rail" id="z-rail"><span aria-hidden="true">Z axis</span></div>
+        </div>
+        <div class="rotary" id="rotary" role="group" aria-label="Rotary step controls" hidden></div>
+            <div class="jog-modes" role="group" aria-label="Jog mode">
+                <button type="button" id="mode-step" aria-pressed="true">Step</button>
+                <button type="button" id="mode-hold" aria-pressed="false">Hold</button>
+            </div>
+        <p class="mode-hint" id="mode-hint">Tap an axis to step.</p>
+        <div id="step-settings">
+            <div class="preset-title"><h3>Step size <small id="step-unit">(mm)</small></h3><span class="sr-only" id="step-info"></span></div>
+            <div class="presets" id="presets" role="group" aria-label="Step size in millimeters"></div>
+        </div>
+    </section>
+    <div id="messages" class="feedback" role="status" aria-live="polite" hidden></div>
+    <dialog class="service-tools" id="robot-tools" aria-labelledby="tools-title">
+        <header><h2 id="tools-title">Robot tools</h2><button id="close-tools" type="button" autofocus>Done</button></header>
         <div class="home-row">
             <button type="button" id="home" disabled aria-describedby="home-status">Home robot</button>
             <div id="home-status" class="feedback" role="status" aria-live="polite" hidden></div>
         </div>
-    </section>
-    <section class="card">
-        <div class="section-title"><h2>Move robot</h2><span id="cell-status" class="pill"></span></div>
-        <div class="jog-modes" role="group" aria-label="Jog mode">
-            <button type="button" id="mode-step" aria-pressed="true">Step</button>
-            <button type="button" id="mode-hold" aria-pressed="false">Hold</button>
-        </div>
-        <p class="mode-hint" id="mode-hint">Tap once to move by the selected step.</p>
-        <div class="grid" id="directions" aria-label="XYZ movement"></div>
-        <div class="rotary" id="rotary" aria-label="Rotary step controls"></div>
-        <div id="step-settings">
-            <div class="status-row preset-title"><h3>Step size</h3><small id="step-info"></small></div>
-            <div class="presets" id="presets" aria-label="Step size in millimeters"></div>
-        </div>
-    </section>
-    <div id="messages" class="feedback" role="status" aria-live="polite" hidden></div>
-    <details>
-        <summary>Motion settings and I/O</summary>
-        <form id="motion-form">
-            <label for="parameter">Setting</label>
-            <select id="parameter">
-                <option value="G01 F">Feed rate (mm/s)</option>
-                <option value="M205 S">Start speed (mm/s)</option>
-                <option value="M204 A">Acceleration (mm/s²)</option>
-                <option value="G01 J">Jerk (mm/s³)</option>
-            </select>
-            <input id="parameter-value" type="number" min="0" step="any" aria-label="Setting value" required>
-            <button data-robot-command type="submit">Apply</button>
-        </form>
-        <form id="input-form">
-            <label for="input-pin">Input</label>
-            <input id="input-pin" placeholder="I0" pattern="[IA][0-9]{1,2}" maxlength="3" required>
-            <button data-robot-command type="submit">Read</button>
-        </form>
-        <form id="output-form">
-            <label for="output-pin">Output</label>
-            <input id="output-pin" placeholder="D0" pattern="[DR][0-9]{1,2}" maxlength="3" required>
-            <button data-robot-command type="submit" value="M03">On</button>
-            <button data-robot-command type="submit" value="M05">Off</button>
-        </form>
-    </details>
-    <details>
-        <summary>Device command</summary>
-        <form id="command-form">
-            <label for="target">Device</label><select id="target"></select>
-            <input id="command" aria-label="One G-code command" placeholder="G-code" maxlength="79" required>
-            <button type="submit">Send</button>
-        </form>
-    </details>
+        <details>
+            <summary>Motion settings and I/O</summary>
+            <form id="motion-form">
+                <label for="parameter">Setting</label>
+                <select id="parameter">
+                    <option value="G01 F">Feed rate (mm/s)</option>
+                    <option value="M205 S">Start speed (mm/s)</option>
+                    <option value="M204 A">Acceleration (mm/s²)</option>
+                    <option value="G01 J">Jerk (mm/s³)</option>
+                </select>
+                <input id="parameter-value" type="number" min="0" step="any" aria-label="Setting value" required>
+                <button data-robot-command type="submit">Apply</button>
+            </form>
+            <form id="input-form">
+                <label for="input-pin">Input</label>
+                <input id="input-pin" placeholder="I0" pattern="[IA][0-9]{1,2}" maxlength="3" required>
+                <button data-robot-command type="submit">Read</button>
+            </form>
+            <form id="output-form">
+                <label for="output-pin">Output</label>
+                <input id="output-pin" placeholder="D0" pattern="[DR][0-9]{1,2}" maxlength="3" required>
+                <button data-robot-command type="submit" value="M03">On</button>
+                <button data-robot-command type="submit" value="M05">Off</button>
+            </form>
+        </details>
+        <details>
+            <summary>Device command</summary>
+            <form id="command-form">
+                <label for="target">Device</label><select id="target"></select>
+                <input id="command" aria-label="One G-code command" placeholder="G-code" maxlength="79" required>
+                <button type="submit">Send</button>
+            </form>
+        </details>
+        <button id="signout" hidden>Disconnect</button>
+    </dialog>
+</div>
 </div>
 </main>
 <script>
@@ -144,7 +363,9 @@ const robot = byId("robot"), target = byId("target");
 let sessionActive = false, status = null, active = null, pending = "", holdDisplay = false, reading = false;
 let homeResult = null;
 let jogMode = "step";
+let jogBank = "linear";
 let pollTimer = 0;
+let checkingRobot = false;
 const stepPresetValues = [0.1, 0.5, 1, 5, 10, 50, 100];
 function feedback(region, text, error = false) {
     if (region.textContent !== text) region.textContent = text;
@@ -181,6 +402,16 @@ async function post(path, body, opts = {}) {
     }
 }
 const api = (op, args = {}, opts = {}) => post("control", {op, ...args}, opts);
+const deviceName = id => id.replace(/^robot(\d+)$/, (_, n) => "Robot " + (Number(n) + 1));
+// Why the jog controls are unavailable, in words the operator can act on.
+function jogBlockedReason(devices, current) {
+    if (!status) return "";
+    if (!current) return devices.some(d => d.id.startsWith("robot") && d.connected)
+        ? "Select a robot to jog." : "No robot is online. Connect one in Delta X Software.";
+    if (!current.connected) return deviceName(current.id) + " is offline. Connect it in Delta X Software.";
+    if (status.cell !== "Ready") return `Jogging needs Ready. The cell is ${status.cell}. Clear it in Delta X Software.`;
+    return "";
+}
 function fillSelect(element, entries) {
     const before = element.value;
     const signature = JSON.stringify(entries.map(({id, connected}) => [id, connected]));
@@ -188,13 +419,13 @@ function fillSelect(element, entries) {
     element.dataset.devices = signature;
     const blank = document.createElement("option");
     blank.value = "";
-    blank.textContent = "Select device";
+    blank.textContent = element === robot ? "Select robot" : "Select device";
     element.replaceChildren(blank, ...entries.map(device => {
         const option = document.createElement("option");
         option.value = device.id;
         option.disabled = !device.connected;
-        const display = device.id.replace(/^robot(\d+)$/, (_, n) => "Robot " + (Number(n) + 1));
-        option.textContent = display + (device.connected ? "" : " · Offline");
+        // Offline shows once, in the state line below, not in the selected name.
+        option.textContent = deviceName(device.id);
         return option;
     }));
     if (before && entries.some(device => device.id === before)) element.value = before;
@@ -209,19 +440,38 @@ function render() {
     fillSelect(target, devices);
     const current = devices.find(device => device.id === robot.value);
     const available = current?.connected && status?.cell === "Ready";
-    const busy = !!(active || pending || status?.jogBusy);
+    const busy = !!(checkingRobot || active || pending || status?.jogBusy);
     const robotStatus = byId("robot-status"), cellStatus = byId("cell-status");
-    robotStatus.textContent = !status ? "Unavailable" : current?.connected ? "● Connected" :
-        current ? "○ Offline" : "Select robot";
+    robotStatus.textContent = !status ? "Unavailable" : current?.connected ? "Connected" :
+        current ? "Offline" : devices.some(d => d.id.startsWith("robot") && d.connected) ? "Select a robot to jog" : "No robot online";
     robotStatus.classList.toggle("good", !!current?.connected && !!status);
-    cellStatus.textContent = active ? "Hold active" : pending === "home" ? "Homing" :
+    robotStatus.classList.toggle("warn", !!status && !!current && !current.connected);
+    const jogBlocked = checkingRobot ? "" : jogBlockedReason(devices, current);
+    feedback(byId("jog-blocked"), jogBlocked);
+    panel.dataset.blocked = jogBlocked ? "true" : "false";
+    cellStatus.textContent = checkingRobot ? "Updating…" : active ? "Hold active" : pending === "home" ? "Homing" :
         pending ? "Command active" : status?.jogBusy ? "Finishing move" :
         status?.cell === "Ready" ? "Ready" : (status?.cell || "No connection");
+    cellStatus.hidden = !current?.connected && status?.cell === "Ready";
     cellStatus.classList.toggle("good", !!available && !busy);
     cellStatus.classList.toggle("warn", !!status && (!available || !!busy));
+    const hasJoints = /[WUV]/.test(current?.rotaryAxes || "");
+    if (!hasJoints) jogBank = "linear";
+    const jointView = jogBank === "rotary";
+    byId("directions").hidden = jointView;
+    byId("rotary").hidden = !jointView;
+    byId("bank-rotary").hidden = !hasJoints;
+    for (const bank of ["linear", "rotary"]) {
+        const tab = byId("bank-" + bank);
+        tab.disabled = busy || !hasJoints;
+        tab.setAttribute("aria-pressed", String(bank === jogBank));
+    }
+    byId("mode-hold").hidden = jointView;
+    byId("step-unit").textContent = jointView ? "(deg)" : "(mm)";
+    byId("presets").setAttribute("aria-label", jointView ? "Joint step in degrees" : "Linear step in millimeters");
     for (const button of document.querySelectorAll(".grid button,.preset,.rotary button")) {
-        if (button.dataset.mode) button.hidden = button.dataset.mode !== jogMode;
-        if (button.dataset.axis) button.hidden = jogMode !== "step" || !current?.rotaryAxes?.includes(button.dataset.axis);
+        if (button.dataset.mode) button.hidden = jointView || button.dataset.mode !== jogMode;
+        if (button.dataset.axis) button.hidden = !jointView || jogMode !== "step" || !current?.rotaryAxes?.includes(button.dataset.axis);
         button.disabled = !available || button.hidden || (busy && button !== active?.button);
     }
     for (const mode of ["step", "hold"]) {
@@ -230,15 +480,21 @@ function render() {
         button.disabled = busy;
     }
     byId("step-settings").hidden = jogMode !== "step";
-    byId("mode-hint").textContent = jogMode === "hold"
-        ? "Press and hold for repeated 1 mm moves. Release to stop."
-        : "Tap once to move by the selected step.";
+    const unit = jointView ? "deg" : "mm";
+    const largeStep = jogMode === "step" && current?.step >= 50;
+    const hint = byId("mode-hint");
+    hint.hidden = !!jogBlocked;
+    hint.classList.toggle("large", largeStep);
+    hint.textContent = jogMode === "hold"
+        ? "Hold an axis to jog in 1 mm steps. Release to stop."
+        : largeStep ? `Large step: each tap moves ${Number(current.step.toPrecision(6))} ${unit}. Check that the path is clear.`
+        : "Tap an axis to step.";
     const home = byId("home");
     home.disabled = !available || busy;
     home.textContent = pending === "home" ? "Homing…" : "Home robot";
     const blocked = !status ? "No connection to Delta X Software." : !current ? "Select a connected robot." :
         !current.connected ? "The selected robot is offline." : status.cell !== "Ready" ?
-        `Homing requires Ready. Cell: ${status.cell}.` : busy ? "Wait for the current operation to finish." : "";
+        `Homing requires Ready. Cell: ${status.cell}.` : "";
     const homeFeedback = pending === "home" ? {text: "Waiting for the robot…"} :
         !blocked && homeResult && homeResult.device === current?.id ? homeResult : {text: blocked};
     feedback(byId("home-status"), homeFeedback.text, homeFeedback.error);
@@ -248,30 +504,42 @@ function render() {
     robot.disabled = !!active || pending;
     const normal = current?.step;
     const shown = holdDisplay ? 1 : normal;
+    byId("jog-increment").textContent = jogMode === "hold" ? "1" : normal == null ? "—" : Number(normal.toPrecision(6));
     for (const preset of document.querySelectorAll(".preset"))
         preset.setAttribute("aria-pressed", Math.abs(Number(preset.dataset.step) - shown) < .00001);
     byId("step-info").textContent = holdDisplay ? "Hold step: 1 mm" :
-        normal == null ? "No robot selected" : Number(normal.toPrecision(6)) + " mm";
+        normal == null ? "No robot selected" : Number(normal.toPrecision(6)) + (jointView ? " deg" : " mm");
 }
+const toolsSheet = byId("robot-tools");
+byId("open-tools").addEventListener("click", () => {
+    if (active) endHold();
+    toolsSheet.insertBefore(messages, byId("signout"));
+    toolsSheet.showModal();
+});
+byId("close-tools").addEventListener("click", () => toolsSheet.close());
+toolsSheet.addEventListener("close", () => toolsSheet.before(messages));
 function showPair(text = "", error = false) {
+    if (toolsSheet.open) toolsSheet.close();
     sessionActive = false;
     clearInterval(pollTimer);
     status = null;
     holdDisplay = false;
     homeResult = null;
     jogMode = "step";
+    jogBank = "linear";
     byId("pair").hidden = false;
     byId("signout").hidden = true;
     panel.hidden = true;
     message(text, error);
 }
 async function refresh() {
-    if (!sessionActive || active || pending || reading) return;
+    if (workspace !== "robot" || !sessionActive || active || pending || reading) return;
     reading = true;
     try {
         const next = await api("status");
-        if (!sessionActive || active || pending) return;
+        if (workspace !== "robot" || !sessionActive || active || pending) return;
         const wasOffline = !status;
+        checkingRobot = false;
         status = next;
         render();
         if (wasOffline) message("");
@@ -281,16 +549,18 @@ async function refresh() {
             showPair("Session expired. Scan a new QR.", true);
             return;
         }
+        checkingRobot = false;
         status = null;
         render();
         message(e.message || "Connection lost.", true);
     } finally { reading = false; }
 }
-async function openSession(code) {
-    if (code !== null) message("Pairing…");
+async function openSession() {
     try {
-        if (code !== null) await post("pair", {code});
+        const pairingError = await pairingResult;
+        if (pairingError) throw pairingError;
         status = await api("status");
+        checkingRobot = false;
         sessionActive = true;
         byId("pair").hidden = true;
         byId("signout").hidden = false;
@@ -300,7 +570,7 @@ async function openSession(code) {
         clearInterval(pollTimer);
         pollTimer = setInterval(refresh, 1000);
     } catch (e) {
-        const unpaired = code === null && e.code === "session_required";
+        const unpaired = e.code === "session_required";
         showPair(unpaired ? "" : e.message || "Could not connect. Scan a new QR.", !unpaired);
     }
 }
@@ -312,6 +582,15 @@ byId("signout").addEventListener("click", () => {
 });
 robot.addEventListener("change", () => { robot.dataset.initialized = "1"; holdDisplay = false; homeResult = null; render(); });
 target.addEventListener("change", () => { target.dataset.initialized = "1"; render(); });
+for (const bank of ["linear", "rotary"]) byId("bank-" + bank).addEventListener("click", () => {
+    if (byId("bank-" + bank).disabled) return;
+    jogBank = bank;
+    if (bank === "rotary") {
+        jogMode = "step";
+        holdDisplay = false;
+    }
+    render();
+});
 for (const mode of ["step", "hold"]) byId("mode-" + mode).addEventListener("click", () => {
     if (active || pending || status?.jogBusy) return;
     jogMode = mode;
@@ -415,16 +694,14 @@ async function beginHold(button, direction, pointer) {
 }
 
 for (const axis of "XYZ") {
-    const title = document.createElement("span");
-    title.className = "label";
-    title.textContent = axis;
-    byId("directions").append(title);
+    const pad = byId(axis === "Z" ? "z-rail" : "xy-pad");
     for (const mode of ["step", "hold"]) for (const sign of ["-", "+"]) {
         const button = document.createElement("button");
         const direction = axis + sign;
         button.type = "button";
         button.className = mode;
         button.dataset.mode = mode;
+        button.dataset.direction = direction;
         button.hidden = jogMode !== mode;
         button.textContent = axis + (sign === "-" ? "−" : "+");
         button.setAttribute("aria-label", (mode === "hold" ? "Hold to move " : "Step ") + button.textContent);
@@ -441,9 +718,7 @@ for (const axis of "XYZ") {
                 button.addEventListener(event, e => { if (active?.pointer === e.pointerId) endHold(); });
             button.addEventListener("pointermove", e => {
                 if (active?.pointer !== e.pointerId) return;
-                const bounds = button.getBoundingClientRect();
-                if (e.clientX < bounds.left || e.clientX > bounds.right ||
-                    e.clientY < bounds.top || e.clientY > bounds.bottom) endHold();
+                if (document.elementFromPoint(e.clientX, e.clientY) !== button) endHold();
             });
             button.addEventListener("keydown", e => {
                 if (e.code !== "Space" || e.repeat) return;
@@ -455,7 +730,7 @@ for (const axis of "XYZ") {
             });
             button.addEventListener("blur", () => { if (active?.pointer === "key") endHold(); });
         }
-        byId("directions").append(button);
+        pad.append(button);
     }
 }
 for (const mm of stepPresetValues) {
@@ -463,6 +738,10 @@ for (const mm of stepPresetValues) {
     button.type = "button";
     button.className = "preset";
     button.dataset.step = mm;
+    if (mm >= 50) {
+        button.dataset.large = "";
+        button.title = "Large step";
+    }
     button.textContent = mm;
     button.addEventListener("click", () => activity("step.set", {device: robot.value, mm}));
     byId("presets").append(button);
@@ -506,7 +785,73 @@ byId("output-form").addEventListener("submit", e => {
 // The one-use QR code stays out of the page GET and the browser history.
 const pairingCode = new URLSearchParams(location.hash.slice(1)).get("pair");
 if (location.hash) history.replaceState(null, "", location.pathname + location.search);
-openSession(pairingCode);
+// Redeem at scan time so the operator can use the feeder first.
+const pairingResult = pairingCode === null ? Promise.resolve(null) :
+    post("pair", {code: pairingCode}).then(() => null, error => error);
+let workspace = "choose";
+let feederController;
+let feederLoad;
+let connecting = false;
+
+async function loadFeeder() {
+    const host = byId("feeder-host");
+    const root = host.shadowRoot || host.attachShadow({mode: "open"});
+    const loading = byId("feeder-loading");
+    loading.textContent = "Loading tray…";
+    byId("retry-feeder").hidden = true;
+    try {
+        const [page, module] = await Promise.all([fetch("/feeder/"), import("/feeder/feeder.js")]);
+        if (!page.ok) throw new Error("Tray unavailable");
+        const doc = new DOMParser().parseFromString(await page.text(), "text/html");
+        const tray = document.importNode(doc.querySelector("main.feeder"), true);
+        tray.classList.add("embedded");
+        tray.querySelector(".tray-head").append(tray.querySelector("#focus-mode"));
+        const style = document.createElement("link");
+        style.rel = "stylesheet";
+        style.href = "/feeder/feeder.css";
+        const styled = new Promise((resolve, reject) => { style.onload = resolve; style.onerror = reject; });
+        root.replaceChildren(style, tray);
+        await styled;
+        feederController = module.mountFeeder(root, {openRobot: async () => {
+            await chooseWorkspace("robot");
+            if (workspace === "robot") (panel.hidden ? byId("feeder-tool") : robot).focus();
+        }});
+        loading.hidden = true;
+    } catch {
+        root.replaceChildren();
+        loading.textContent = "Could not load the feeder.";
+        byId("retry-feeder").hidden = false;
+    }
+}
+
+async function chooseWorkspace(next) {
+    if (workspace !== next) {
+        if (workspace === "robot") {
+            endHold();
+            checkingRobot = true;
+            if (sessionActive) render();
+        }
+        if (workspace === "feeder") feederController?.pause();
+        workspace = next;
+        byId("console").dataset.view = next;
+        for (const tool of ["robot", "feeder"]) {
+            byId(tool + "-workspace").hidden = tool !== next;
+            byId(tool + "-tool").setAttribute("aria-pressed", String(tool === next));
+        }
+    }
+    if (next === "feeder") {
+        if (!feederLoad) feederLoad = loadFeeder();
+    } else if (sessionActive) {
+        refresh();
+    } else if (!connecting) {
+        connecting = true;
+        message("Connecting…");
+        try { await openSession(); } finally { connecting = false; }
+    }
+}
+byId("robot-tool").addEventListener("click", () => chooseWorkspace("robot"));
+byId("feeder-tool").addEventListener("click", () => chooseWorkspace("feeder"));
+byId("retry-feeder").addEventListener("click", () => { feederLoad = loadFeeder(); });
 </script>
 </body>
 </html>

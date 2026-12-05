@@ -5,12 +5,17 @@
 #include "SettingsPanel.h"
 #include "UiTheme.h"
 #include "UpdateNotice.h"
+#include "ProjectSocketStatus.h"
+#include <QTabBar>
+#include <QToolButton>
 #include "GScriptCliBridge.h"
 #include "sdk/DeltaXVersion.h"
 #include <QStyle>
 #include <QMenuBar>
+#include <QMenu>
 #include <QStatusBar>
 #include <QMessageBox>
+#include <QPointer>
 #include <memory>
 
 
@@ -123,9 +128,6 @@ void MainWindow::InitVariables()
     QElapsedTimer time;
     qint64 start = time.elapsed();
 
-    connect(&timer1, &QTimer::timeout, this, &MainWindow::SaveProjectToFile);
-//    timer1.start(5000);
-
     SetLoadingIconRun(true);
 
     // ----- Init Pointer -----
@@ -173,33 +175,43 @@ void MainWindow::InitVariables()
     SoftwareProjectManager->InitTabManager(ui->twProjectManager);
     SoftwareProjectManager->InitAddNewTab(ui->tabAddNewButton);
     SoftwareProjectManager->IsNewTabSlotOutside = true;
+    m_socketStatus = new ProjectSocketStatus;
+    statusBar()->addPermanentWidget(m_socketStatus);
+    connect(m_socketStatus, &ProjectSocketStatus::phoneControlRequested, this, [this] {
+        if (auto* project = selectedProject())
+            emit project->webControlRequested();
+    });
+    m_projectSettings = new QToolButton(ui->twProjectManager);
+    m_projectSettings->setObjectName("projectSettings");
+    m_projectSettings->setAccessibleName(tr("Project Settings"));
+    m_projectSettings->setToolTip(m_projectSettings->accessibleName());
+    m_projectSettings->setIcon(QIcon(":/icon/settings_64px.png"));
+    m_projectSettings->setIconSize(QSize(16, 16));
+    m_projectSettings->setProperty("iconOnly", true);
+    m_projectSettings->setFixedSize(32, 30);
+    m_projectSettings->setAutoRaise(true);
+    ui->twProjectManager->setCornerWidget(m_projectSettings, Qt::TopRightCorner);
+    ui->twProjectManager->tabBar()->setUsesScrollButtons(true);
+    connect(ui->twProjectManager, &QTabWidget::currentChanged, this, &MainWindow::refreshProjectControls);
+    connect(m_projectSettings, &QToolButton::clicked, this, [this] {
+        if (auto* project = selectedProject())
+            emit project->projectSettingsRequested(ui->twProjectManager->tabText(ui->twProjectManager->currentIndex()));
+    });
+    refreshProjectControls();
 
     SoftwareManager::GetInstance()->SoftwareProjectManager = SoftwareProjectManager;
 
-    connect(SoftwareProjectManager, SIGNAL(NewTab_Signal(int)), SLOT(AddNewProjectAndRobot(int)));
-
-    QString projectPrefix = "project";
-    for (int i = 0; i < 10; i++)
-    {
-        QString projectName = projectPrefix + QString::number(i);
-
-        if (VariableManager::instance().containsSubKey(projectName) == true)
-        {
-            RobotWindow* robotWindow = AddNewProjectAndRobot(i);
-        }
-        else
-        {
-            break;
-        }
-    }    
+    connect(SoftwareProjectManager, &ProjectManager::NewTab_Signal, this, [this] {
+        openProject(ProjectManager::nextProjectId());
+    });
+    for (const auto& id : ProjectManager::savedProjectIds()) {
+        if (!VariableManager::instance().getVarScoped(id, "Project.Closed", false).toBool())
+            openProject(id);
+    }
 
     InitProjectUX();
     QTimer::singleShot(0, this, [this] {
-        auto* project = qobject_cast<QStackedWidget*>(ui->twProjectManager->currentWidget());
-        if (project) {
-            if (auto* window = qobject_cast<RobotWindow*>(project->currentWidget()))
-                window->restoreLastUsbCamera();
-        }
+        if (auto* project = selectedProject()) project->restoreLastUsbCamera();
     });
 
     //------------- Init Widgets -----------
@@ -283,7 +295,12 @@ void MainWindow::closeEvent(QCloseEvent *event)
     for (auto* window : projects)
         if (window)
             window->flushPendingUpdates();
-    VariableManager::instance().saveToQSettings();
+    if (!VariableManager::instance().saveToQSettings()) {
+        QMessageBox::warning(this, tr("Could not save projects"),
+                             tr("Check the settings folder and try closing Delta X again."));
+        event->ignore();
+        return;
+    }
     if (install) {
         QString error;
         if (!DeltaXVersionManager->launchInstaller(&error)) {
@@ -298,8 +315,24 @@ void MainWindow::closeEvent(QCloseEvent *event)
 
 void MainWindow::InitProjectUX()
 {
-//    connect(ui->tbOpenProject, SIGNAL(clicked()), this, SLOT(OpenProjectFromFile()));
-    connect(ui->tbSaveProject, SIGNAL(clicked()), this, SLOT(SaveProjectToFile()));
+    auto* openMenu = new QMenu(ui->tbOpenProject);
+    ui->tbOpenProject->setMenu(openMenu);
+    ui->tbOpenProject->setPopupMode(QToolButton::InstantPopup);
+    ui->tbOpenProject->setText(tr("Open project"));
+    ui->tbOpenProject->setAccessibleName(tr("Open project"));
+    ui->tbOpenProject->setToolTip(tr("Open a saved project"));
+    connect(openMenu, &QMenu::aboutToShow, this, [this, openMenu] {
+        openMenu->clear();
+        openMenu->addAction(tr("New project"), this, [this] { openProject(ProjectManager::nextProjectId()); });
+        const auto ids = ProjectManager::savedProjectIds();
+        if (!ids.isEmpty())
+            openMenu->addSeparator();
+        for (const auto& id : ids) {
+            auto* action = openMenu->addAction(ProjectManager::displayName(id), this, [this, id] { openProject(id); });
+            action->setData(id);
+        }
+    });
+    connect(ui->tbSaveProject, &QToolButton::clicked, this, &MainWindow::SaveProjectToFile);
 }
 
 void MainWindow::InitVisible()
@@ -311,7 +344,7 @@ void MainWindow::InitVisible()
     ui->tbMarket->setVisible(false);
     ui->tbAuthority->setVisible(false);
     ui->tbSaveProject->setVisible(true);
-    ui->tbOpenProject->setVisible(false);
+    ui->tbOpenProject->setVisible(true);
 
     // ----- Load custom UI ----
 //    QSettings settings("customUI.ini", QSettings::IniFormat);
@@ -427,55 +460,67 @@ void MainWindow::LoadOperatorSettings()
     }
 }
 
-QStackedWidget* MainWindow::CreateNewProject(int index)
+RobotWindow* MainWindow::selectedProject() const
 {
-    QStackedWidget* stack = new QStackedWidget();
-    int projectTabID = ui->twProjectManager->count() - 1;
-    QString projectName = QString("project") + QString::number(projectTabID);
-    SoftwareProjectManager->AddNewTab(stack, projectTabID, projectName);
-
-    return stack;
+    const auto* page = qobject_cast<QStackedWidget*>(ui->twProjectManager->currentWidget());
+    return page ? qobject_cast<RobotWindow*>(page->currentWidget()) : nullptr;
 }
 
-RobotWindow *MainWindow::AddNewProjectAndRobot(int index)
+void MainWindow::refreshProjectControls()
 {
-    QStackedWidget *stack = CreateNewProject(index);
-
-    RobotWindow* robotWindow = new RobotWindow(this, SoftwareProjectManager->GetProjectName(index));
-    SoftwareProjectManager->RobotWindows.append(robotWindow);
-
-    robotWindow->SetMainStackedWidgetAndPages(ui->stackedWidget, ui->page, ui->pFullTabDisplay, ui->layoutFullTabDisplay);
-    robotWindow->SetSubStackedWidget(ui->swPageStack);
-
-    stack->addWidget(robotWindow);
-    stack->setCurrentWidget(robotWindow);
-
-    return robotWindow;
+    const auto* project = selectedProject();
+    m_socketStatus->setEndpoint(project ? project->serverEndpoint() : QString());
+    QStringList otherPhoneProjects;
+    for (int i = 0; i < ui->twProjectManager->count(); ++i) {
+        const auto* page = qobject_cast<QStackedWidget*>(ui->twProjectManager->widget(i));
+        const auto* other = page ? qobject_cast<RobotWindow*>(page->currentWidget()) : nullptr;
+        if (other && other != project && other->phoneControlActive())
+            otherPhoneProjects.append(ui->twProjectManager->tabText(i));
+    }
+    m_socketStatus->setPhoneControl(project && project->phoneControlActive(),
+                                    project ? project->phoneControlDeviceCount() : 0, otherPhoneProjects);
+    m_socketStatus->setVisible(project != nullptr);
+    m_projectSettings->setVisible(project != nullptr);
 }
 
-void MainWindow::OpenProjectFromFile()
+RobotWindow* MainWindow::openProject(const QString& id)
 {
-//    QDir dir = QCoreApplication::applicationDirPath() + "/project/";
-//    if (!dir.exists())
-//        dir.mkpath(".");
+    if (auto* project = SoftwareProjectManager->GetProject(id)) {
+        ui->twProjectManager->setCurrentWidget(project->parentWidget());
+        return project;
+    }
 
-//    QString fileName = QFileDialog::getOpenFileName(this,
-//        tr("Open Delta X Project"), dir.path(), tr("Project File (*.prx)"));
-
-//    if (fileName.isEmpty())
-//        return;
-
-//    openProject(fileName);
+    auto& vars = VariableManager::instance();
+    const auto name = ProjectManager::displayName(id);
+    const bool known = vars.containsFullKeyScoped(id, "Project.DisplayName");
+    const bool wasClosed = vars.getVarScoped(id, "Project.Closed", false).toBool();
+    if (!known || wasClosed) {
+        vars.updateBatchScoped(id, {{"Project.DisplayName", name}, {"Project.Closed", false}});
+        vars.scheduleSave();
+    }
+    auto* stack = new QStackedWidget;
+    auto* project = new RobotWindow(stack, id);
+    project->SetMainStackedWidgetAndPages(ui->stackedWidget, ui->page, ui->pFullTabDisplay, ui->layoutFullTabDisplay);
+    project->SetSubStackedWidget(ui->swPageStack);
+    stack->addWidget(project);
+    SoftwareProjectManager->addProjectTab(stack, name, project);
+    connect(project, &RobotWindow::phoneControlStateChanged, this, &MainWindow::refreshProjectControls);
+    refreshProjectControls();
+    SoftwareLog(tr("Open project: %1").arg(name));
+    return project;
 }
 
 void MainWindow::SaveProjectToFile()
 {
-    if (SoftwareManager::GetInstance()->RunningScriptCount() > 0)
+    QPointer<RobotWindow> project = selectedProject();
+    if (!project || !RobotWindow::confirmCloseWithPrograms(this, {project.data()}, {}, {}, true) || !project)
         return;
-
-    VariableManager::instance().scheduleSave(750);
-
-    SaveOperatorSettings();
+    project->flushPendingUpdates();
+    if (VariableManager::instance().saveToQSettings())
+        statusBar()->showMessage(tr("Project saved"), 4000);
+    else
+        QMessageBox::warning(this, tr("Could not save project"),
+                             tr("Check the settings folder and try again."));
 }
 
 void MainWindow::SelectedTab(QAbstractButton *tabButton)
@@ -790,19 +835,6 @@ void MainWindow::on_pbStopSystem_clicked()
 
 //    SoftwareAuthority->robotManager->Stop();
 }
-
-void MainWindow::openProject(QString fullName)
-{
-    QSettings* settings = new QSettings(fullName, QSettings::IniFormat);
-
-    SoftwareLog(QString("Load project: ") + fullName);
-
-    int robotNumber = settings->value("Project/RobotNumber").toInt();
-    int tabID = ui->twProjectManager->count() - 1; // x
-    RobotWindow* robotWindow = AddNewProjectAndRobot(tabID);
-//    robotWindow->LoadSettings(settings);
-}
-
 
 void MainWindow::on_pbAddOperatorGcodeProgram_clicked()
 {

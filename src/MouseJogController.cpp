@@ -20,15 +20,16 @@ MouseJogController::MouseJogController(DeviceCommandBroker* broker, QString devi
             [this](quint64, const QString& owner, const QString& deviceId,
                    const QString&, DeviceCommandBroker::Origin) {
         if (m_leased && deviceId == m_device && owner != m_owner)
-            fail(tr("Another command interrupted mouse control. Close and reopen to resume."));
+            fail(tr("Another command interrupted mouse control. Click to try again."));
     });
 }
 MouseJogController::~MouseJogController() { shutdown(); }
 
 bool MouseJogController::start()
 {
-    if (m_leased || m_stream || !m_broker->acquireManualControl(m_owner, m_device)) {
-        emit statusChanged(tr("Robot is busy, the stream needs recovery, or the cell is not Ready."));
+    if (m_leased || m_stream) return false;
+    if (!m_broker->acquireManualControl(m_owner, m_device)) {
+        fail(tr("Robot unavailable. Check the connection and cell state, then retry."));
         return false;
     }
     m_leased = true;
@@ -58,9 +59,10 @@ void MouseJogController::response(const QString& text)
             }
         }
         m_position = m_target = position;
-        // The stream retains this lease through a closing dialog's braking tail.
+        // The stream retains this lease through a closing session's braking tail.
         m_leased = false;
         m_stream = new GcodeMotionStream(m_broker, m_owner, m_device, position);
+        connect(m_stream, &QObject::destroyed, this, &MouseJogController::settled);
         m_stream->setSpeed(int(m_speed));
         connect(m_stream, &GcodeMotionStream::progress, this,
             [this](QVector3D completed, QVector3D target, int pending, double seconds) {
@@ -72,7 +74,7 @@ void MouseJogController::response(const QString& text)
         connect(m_stream, &GcodeMotionStream::failed, this, &MouseJogController::fail);
         emit remainingDistanceChanged(0);
         m_ready = true;
-        emit statusChanged(tr("Ready. Hold the left button inside the pad to move."));
+        emit prepared();
         return;
     }
     if (text.trimmed().compare(QStringLiteral("Ok"), Qt::CaseInsensitive) != 0) {
@@ -127,16 +129,18 @@ void MouseJogController::tick()
 }
 void MouseJogController::fail(const QString& reason)
 {
-    shutdown();
     emit statusChanged(reason);
+    emit failed(reason);
+    shutdown();
 }
 void MouseJogController::shutdown()
 {
     m_ready = m_held = false;
     m_timer.stop();
     if (m_stream) {
-        m_stream->close();
+        auto stream = m_stream;
         m_stream = nullptr;
+        stream->close();
     }
     if (m_leased) {
         m_leased = false;

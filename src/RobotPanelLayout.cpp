@@ -116,29 +116,18 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     ui.robotTitile->hide();
     ui.frame_23->hide();
     auto* connectionRow = new QHBoxLayout;
-    auto* selectedLabel = new QLabel(text("Robot"));
-    selectedLabel->setObjectName(QStringLiteral("activeRobotName"));
-    selectedLabel->setBuddy(ui.cbSelectedRobot);
-    connectionRow->addWidget(selectedLabel);
-    ui.cbSelectedRobot->setMinimumWidth(110);
-    ui.cbSelectedRobot->setMaximumWidth(QWIDGETSIZE_MAX);
-    connectionRow->addWidget(ui.cbSelectedRobot, 1);
-    ui.tbAutoScanRobot->setText(text("Auto scan"));
+    connection->setContentsMargins(6, 2, 6, 2);
+    connection->setSpacing(2);
+    ui.frame_12->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    ui.lbComName->setFont(ui.tRobot->font());
+    connectionRow->addWidget(ui.lbComName, 1);
+    ui.cbSelectedRobot->hide(); // The project device pills select the robot.
+    ui.tbAutoScanRobot->setText(text("Auto"));
     ui.tbAutoScanRobot->setToolButtonStyle(Qt::ToolButtonTextOnly);
     ui.tbAutoScanRobot->setToolTip(text("Automatically scan serial ports for this robot"));
+    connectionRow->addWidget(ui.tbAutoScanRobot);
     connectionRow->addWidget(ui.pbConnectRobot);
     connection->addLayout(connectionRow);
-    auto* connectionInfo = new QHBoxLayout;
-    connectionInfo->addWidget(ui.tbAutoScanRobot);
-    connectionInfo->addWidget(new QLabel(text("Port")));
-    ui.lbComName->setFont(ui.tRobot->font());
-    ui.lbComName->setMinimumWidth(0);
-    connectionInfo->addWidget(ui.lbComName);
-    connectionInfo->addStretch();
-    connectionInfo->addWidget(new QLabel(text("Baud")));
-    ui.lbBaudrate->setFont(ui.tRobot->font());
-    connectionInfo->addWidget(ui.lbBaudrate);
-    connection->addLayout(connectionInfo);
     root->addWidget(ui.frame_12);
 
     auto* tabs = new QTabWidget(ui.tRobot);
@@ -200,10 +189,6 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     ui.tbRequestPosition->setToolTip(text("Read the current position from the robot controller"));
     positionActions->addWidget(ui.pbHome);
     positionActions->addWidget(ui.tbDisableRobot);
-    auto* mouseControl = new QPushButton(text("Mouse control"), ui.frame_28);
-    mouseControl->setObjectName(QStringLiteral("pbMouseRobotControl"));
-    mouseControl->setToolTip(text("Hold and drag for X/Y; mouse wheel for Z"));
-    positionActions->addWidget(mouseControl);
     positionActions->addStretch();
     positionActions->addWidget(ui.tbRequestPosition);
     positionActions->addWidget(ui.tbCopyRobotPosition);
@@ -213,9 +198,6 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     auto* jogging = resetPanel(ui.frame_30);
     jogging->setContentsMargins(6, 8, 6, 8);
     ui.robotTitile_4->hide();
-    auto* jogTitle = new QLabel(text("Move robot"));
-    jogTitle->setProperty("robotSectionTitle", true);
-    jogging->addWidget(jogTitle);
     const QList<QPair<QToolButton*, QString>> jogCaptions = {
         {ui.tbStepXMinus, "X −"}, {ui.tbStepXPlus, "X +"},
         {ui.tbStepYPlus, "Y +"}, {ui.tbStepYMinus, "Y −"},
@@ -327,7 +309,23 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     speedRow->addWidget(ui.leVelocity, 1);
     speedRow->addWidget(new QLabel(text("mm/s")));
     jogging->addLayout(speedRow);
+    auto* mode = new QTabBar;
+    mode->setObjectName(QStringLiteral("robotInputMode"));
+    mode->setExpanding(false);
+    mode->addTab(text("Jog"));
+    mode->addTab(text("Mouse"));
+    controlLayout->addWidget(mode);
     controlLayout->addWidget(ui.frame_30);
+    auto* mouseHost = new QWidget;
+    mouseHost->setObjectName(QStringLiteral("mouseControlHost"));
+    auto* mouseLayout = new QVBoxLayout(mouseHost);
+    mouseLayout->setContentsMargins(0, 0, 0, 0);
+    controlLayout->addWidget(mouseHost);
+    mouseHost->hide();
+    QObject::connect(mode, &QTabBar::currentChanged, mouseHost, [mouseHost, jog = ui.frame_30](int index) {
+        jog->setVisible(index == 0);
+        mouseHost->setVisible(index == 1);
+    });
     controlLayout->addStretch();
 
     ioLayout->addWidget(ui.frame_34);

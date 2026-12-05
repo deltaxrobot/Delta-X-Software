@@ -9,7 +9,11 @@
 #include <limits>
 #include <cmath>
 #include "MouseJogController.h"
-#include "MouseJogDialog.h"
+#include "MouseJogPanel.h"
+#include <QPushButton>
+#include <QTabWidget>
+#include <QTabBar>
+#include <QVBoxLayout>
 #include "GcodeMotionPlanner.h"
 
 using namespace GcodeMotion;
@@ -532,147 +536,147 @@ private slots:
         QVERIFY(broker.Submit("safety", "robot1", "M112", DeviceCommandBroker::Origin::Safety, false));
         QVERIFY(!control.ready());
     }
-    void dialogMouseWheelFocusAndEsc() {
+    void panelStopsAndRestarts_data() {
+        QTest::addColumn<QString>("method");
+        for (const char* method : {"escape", "second-click", "other-button", "tab-click", "tab-change", "deactivate", "leave-window", "disconnect"})
+            QTest::newRow(method) << QString::fromLatin1(method);
+    }
+    void panelStopsAndRestarts() {
+        QFETCH(QString, method);
+        const auto originalCursor = QCursor::pos();
+        const auto restoreCursor = qScopeGuard([originalCursor] { QCursor::setPos(originalCursor); });
         DeviceCommandBroker broker;
         RobotEmulator robot(broker);
-        MouseJogDialog dialog(&broker, "robot1");
-        QVERIFY(!dialog.findChild<QCheckBox*>("mouseJogContinuous")->isChecked());
-        dialog.show();
-        QTRY_VERIFY(broker.hasActiveCommand("robot1"));
+        QTabWidget tabs;
+        auto* page = new QWidget;
+        auto* layout = new QVBoxLayout(page);
+        auto* panel = new MouseJogPanel(&broker);
+        auto* other = new QPushButton("Outside pad");
+        layout->addWidget(panel);
+        layout->addWidget(other);
+        tabs.addTab(page, "Manual");
+        tabs.addTab(new QWidget, "Setup");
+        tabs.resize(420, 300);
+        tabs.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&tabs));
+        tabs.raise();
+        tabs.activateWindow();
+        QTRY_VERIFY(tabs.isActiveWindow());
+        panel->setRobot("robot1", true);
+        QSignalSpy sent(&broker, &DeviceCommandBroker::DispatchCommand);
+        QSignalSpy otherClicks(other, &QPushButton::clicked);
+        auto* pad = panel->findChild<QPushButton*>("mouseJogPad");
+        QVERIFY(pad && pad->isVisible());
+        QCOMPARE(sent.size(), 0);
+        const QPoint origin = pad->mapToGlobal(pad->rect().center());
+        QCursor::setPos(origin);
+        QTRY_COMPARE(QCursor::pos(), origin);
+        QTest::mouseClick(pad, Qt::LeftButton);
+        QCOMPARE(sent.size(), 1);
         broker.HandleDeviceResponse("robot1", "Ok");
         broker.HandleDeviceResponse("robot1", "Ok");
         broker.HandleDeviceResponse("robot1", "10,20,-300");
-        auto* pad = dialog.findChild<QLabel*>("mouseJogPad");
-        QVERIFY(pad);
-        QTest::mousePress(pad, Qt::LeftButton, Qt::NoModifier, QPoint(60, 80));
-        QMouseEvent move(QEvent::MouseMove, QPointF(70, 60), QPointF(70, 60), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-        QApplication::sendEvent(pad, &move);
-        // A wheel event need not repeat the left-button state.
-        QWheelEvent wheel(QPointF(70, 60), QPointF(70, 60), QPoint(), QPoint(0, 120), Qt::NoButton,
-                          Qt::NoModifier, Qt::NoScrollPhase, false);
-        QApplication::sendEvent(pad, &wheel);
+        QVERIFY(pad->text().contains("Following"));
+        const auto pos = other->rect().center();
+        const auto global = other->mapToGlobal(pos);
+        QVERIFY(!pad->rect().contains(pad->mapFromGlobal(global)));
+        QCursor::setPos(global);
+        QTRY_COMPARE(QCursor::pos(), global);
+        QWheelEvent wheel(pos, global, {}, QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(other, &wheel);
         QTRY_VERIFY(!robot.commands.isEmpty());
-        QVERIFY(value(robot.commands.first(), 'X') > 10);
-        QVERIFY(value(robot.commands.first(), 'Y') > 20);
-        QVERIFY(value(robot.commands.first(), 'Z') > -300);
-        QEvent deactivate(QEvent::WindowDeactivate);
-        QApplication::sendEvent(&dialog, &deactivate);
-        QTRY_COMPARE_WITH_TIMEOUT(broker.pendingCommandCount("robot1"), 0, 2000);
-        QTest::keyClick(&dialog, Qt::Key_Escape);
-        QVERIFY(!dialog.isVisible());
+        QVERIFY(value(robot.commands.first(), 'Y') < 20);
+        QCOMPARE(value(robot.commands.first(), 'Z'), -300.0);
+
+        if (method == "escape") QTest::keyClick(other, Qt::Key_Escape);
+        if (method == "second-click") QTest::mouseClick(pad, Qt::LeftButton);
+        if (method == "other-button") QTest::mouseClick(other, Qt::LeftButton);
+        if (method == "tab-click") {
+            QTest::mouseClick(tabs.tabBar(), Qt::LeftButton, Qt::NoModifier, tabs.tabBar()->tabRect(1).center());
+            QCOMPARE(tabs.currentIndex(), 1);
+        }
+        if (method == "tab-change") tabs.setCurrentIndex(1);
+        if (method == "deactivate") {
+            QEvent deactivate(QEvent::WindowDeactivate);
+            QApplication::sendEvent(&tabs, &deactivate);
+        }
+        if (method == "leave-window") {
+            QCursor::setPos(tabs.mapToGlobal(QPoint(-10, -10)));
+            QTRY_VERIFY(!pad->text().contains("Following"));
+        }
+        if (method == "disconnect") panel->setRobot("robot1", false);
+        QCOMPARE(otherClicks.size(), 0);
+        QVERIFY(!pad->text().contains("Following"));
         QTRY_VERIFY(broker.findChildren<GcodeMotionStream*>().isEmpty());
         QVERIFY(broker.acquireManualControl("other", "robot1"));
-    }
-    void immediateCloseDoesNotAcquireRobot() {
-        DeviceCommandBroker broker;
-        QSignalSpy sent(&broker, &DeviceCommandBroker::DispatchCommand);
-        MouseJogDialog dialog(&broker, "robot1");
-        dialog.show();
-        dialog.reject();
-        QTest::qWait(20);
-        QCOMPARE(sent.count(), 0);
-    }
-    void continuousCaptureExceedsPadAndPlanningHorizon() {
-        DeviceCommandBroker broker;
-        RobotEmulator robot(broker);
-        auto* capture = new FakeMouseCapture;
-        MouseJogDialog dialog(&broker, "robot1", nullptr, capture);
-        dialog.findChild<QCheckBox*>("mouseJogContinuous")->setChecked(true);
-        dialog.show();
-        QTRY_VERIFY(broker.hasActiveCommand("robot1"));
+        broker.releaseManualControl("other", "robot1");
+        const auto stopped = sent.size();
+        tabs.setCurrentIndex(0);
+        panel->setRobot("robot1", true);
+        QTest::mouseMove(other);
+        QTest::qWait(35);
+        QCOMPARE(sent.size(), stopped);
+        QVERIFY(pad->isEnabled());
+        QTest::mouseClick(pad, Qt::LeftButton);
+        QCOMPARE(sent.size(), stopped + 1);
+        // Cancel during the handshake. A late response cannot reactivate input.
+        QTest::keyClick(other, Qt::Key_Escape);
+        broker.HandleDeviceResponse("robot1", "Ok");
+        QCOMPARE(sent.size(), stopped + 1);
+        QVERIFY(!QWidget::mouseGrabber());
+        QCursor::setPos(origin);
+        QTest::mouseClick(pad, Qt::LeftButton);
         broker.HandleDeviceResponse("robot1", "Ok");
         broker.HandleDeviceResponse("robot1", "Ok");
-        broker.HandleDeviceResponse("robot1", "10,20,-300");
-        auto* pad = dialog.findChild<QLabel*>("mouseJogPad");
-        QVERIFY(dialog.findChild<QCheckBox*>("mouseJogContinuous")->isChecked());
-        QVERIFY(dialog.findChild<QDoubleSpinBox*>("mouseJogSensitivity")->suffix().contains("count"));
-        QTest::mousePress(pad, Qt::LeftButton, Qt::NoModifier, QPoint(60, 80));
-        QVERIFY(capture->active());
-        QEvent leave(QEvent::Leave);
-        QApplication::sendEvent(pad, &leave);
-        QVERIFY(capture->active());
-        QMouseEvent legacy(QEvent::MouseMove, QPointF(999, 999), QPointF(999, 999),
-                           Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-        QApplication::sendEvent(pad, &legacy);
-        // Four long strokes, without releasing or returning the cursor to the pad.
-        for (int i = 0; i < 4; ++i) capture->move(QPoint(200, 0));
-        QTRY_VERIFY2_WITH_TIMEOUT((robot.position - QVector3D(130, 20, -300)).length() < 0.01f,
-            qPrintable(QString("x=%1; %2; %3").arg(robot.position.x()).arg(dialog.findChild<QLabel*>("mouseJogStatus")->text()).arg(robot.commands.mid(qMax(0, robot.commands.size() - 6)).join("; "))), 8000);
-        QVERIFY(capture->active());
-        QVERIFY(robot.finite);
-        QVERIFY(robot.maxDepth <= 2);
-        QTest::mouseRelease(pad, Qt::LeftButton, Qt::NoModifier, QPoint(60, 80));
-        QVERIFY(!capture->active());
-        const auto sent = robot.commands.size();
-        capture->move(QPoint(200, 0));
-        QTest::qWait(50);
-        QCOMPARE(robot.commands.size(), sent);
-        dialog.reject();
+        broker.HandleDeviceResponse("robot1", "15,20,-300");
+        QVERIFY(pad->text().contains("Following"));
+        QTest::keyClick(pad, Qt::Key_Escape);
+        QTRY_VERIFY(broker.findChildren<GcodeMotionStream*>().isEmpty());
     }
-    void continuousCaptureStopsOnDeactivateAndEsc() {
+    void rawCaptureFailureCanRetry() {
         DeviceCommandBroker broker;
         RobotEmulator robot(broker);
         auto* capture = new FakeMouseCapture;
-        MouseJogDialog dialog(&broker, "robot1", nullptr, capture);
-        dialog.findChild<QCheckBox*>("mouseJogContinuous")->setChecked(true);
-        dialog.show();
-        QTRY_VERIFY(broker.hasActiveCommand("robot1"));
+        capture->canStart = false;
+        MouseJogPanel panel(&broker, nullptr, capture);
+        panel.setRobot("robot1", true);
+        panel.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&panel));
+        for (auto* box : panel.findChildren<QCheckBox*>()) box->setChecked(true);
+        auto* pad = panel.findChild<QPushButton*>("mouseJogPad");
+        QTest::mouseClick(pad, Qt::LeftButton);
         broker.HandleDeviceResponse("robot1", "Ok");
         broker.HandleDeviceResponse("robot1", "Ok");
         broker.HandleDeviceResponse("robot1", "10,20,-300");
-        auto* pad = dialog.findChild<QLabel*>("mouseJogPad");
-        QTest::mousePress(pad, Qt::LeftButton, Qt::NoModifier, QPoint(60, 80));
-        QVERIFY(capture->active());
-        QEvent deactivate(QEvent::WindowDeactivate);
-        QApplication::sendEvent(&dialog, &deactivate);
+        QTRY_VERIFY(broker.findChildren<GcodeMotionStream*>().isEmpty());
         QVERIFY(!capture->active());
-        capture->move(QPoint(100, 0));
-        QTest::qWait(40);
         QVERIFY(robot.commands.isEmpty());
-        QTest::mouseRelease(pad, Qt::LeftButton);
-        QTest::mousePress(pad, Qt::LeftButton, Qt::NoModifier, QPoint(60, 80));
-        QVERIFY(capture->active());
-        QTest::keyClick(&dialog, Qt::Key_Escape);
-        QVERIFY(!capture->active());
-        QVERIFY(!dialog.isVisible());
+        QVERIFY(pad->isEnabled());
+        QVERIFY(panel.findChild<QLabel*>("mouseJogStatus")->text().contains("retry"));
     }
-    void rawBurstsKeepTheirDisplacementAndReleaseDiscardsPendingInput() {
+    void rawInputAndStop() {
         DeviceCommandBroker broker;
         RobotEmulator robot(broker);
         auto* capture = new FakeMouseCapture;
-        MouseJogDialog dialog(&broker, "robot1", nullptr, capture);
-        dialog.findChild<QCheckBox*>("mouseJogContinuous")->setChecked(true);
-        dialog.show();
-        QTRY_VERIFY(broker.hasActiveCommand("robot1"));
+        MouseJogPanel panel(&broker, nullptr, capture);
+        panel.setRobot("robot1", true);
+        panel.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&panel));
+        for (auto* box : panel.findChildren<QCheckBox*>()) box->setChecked(true);
+        auto* pad = panel.findChild<QPushButton*>("mouseJogPad");
+        QTest::mouseClick(pad, Qt::LeftButton);
         broker.HandleDeviceResponse("robot1", "Ok");
         broker.HandleDeviceResponse("robot1", "Ok");
         broker.HandleDeviceResponse("robot1", "10,20,-300");
-        auto* pad = dialog.findChild<QLabel*>("mouseJogPad");
-        QVERIFY(pad);
-
-        QTest::mousePress(pad, Qt::LeftButton, Qt::NoModifier, QPoint(60, 80));
-        for (int i = 0; i < 2000; ++i) capture->move(QPoint(1, 0));
-        QTest::mouseRelease(pad, Qt::LeftButton, Qt::NoModifier, QPoint(60, 80));
-        QTest::qWait(40);
-        QVERIFY(robot.commands.isEmpty());
-
-        QTest::mousePress(pad, Qt::LeftButton, Qt::NoModifier, QPoint(60, 80));
-        QMouseEvent legacy(QEvent::MouseMove, QPointF(90, 70), QPointF(90, 70),
-                           Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-        QApplication::sendEvent(pad, &legacy);
         QVERIFY(capture->active());
-        for (int i = 0; i < 1000; ++i) {
-            capture->move(QPoint(1, -1));
-            capture->move(QPoint(-1, 1));
-        }
-        for (int i = 0; i < 60; ++i) capture->move(QPoint(1, 0));
+        for (int i = 0; i < 60; ++i) capture->move({1, 0});
         capture->scroll(120);
-        QWheelEvent legacyWheel(QPointF(90, 70), QPointF(90, 70), QPoint(), QPoint(0, 120),
-                                Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
-        QApplication::sendEvent(pad, &legacyWheel);
         QTRY_VERIFY_WITH_TIMEOUT((robot.position - QVector3D(19, 20, -299)).length() < 0.01f, 4000);
-        QTest::keyClick(&dialog, Qt::Key_Escape);
+        for (int i = 0; i < 2000; ++i) capture->move({1, 0});
+        QTest::keyClick(pad, Qt::Key_Escape);
         QVERIFY(!capture->active());
+        QTRY_VERIFY(broker.findChildren<GcodeMotionStream*>().isEmpty());
+        QVERIFY((robot.position - QVector3D(19, 20, -299)).length() < 0.01f);
     }
     void nativeWindowsCaptureDoesNotLockTheCursor() {
 #ifdef Q_OS_WIN
@@ -693,49 +697,14 @@ private slots:
         QVERIFY(GetClipCursor(&after));
         QVERIFY(EqualRect(&before, &after));
         QVERIFY(QWidget::mouseGrabber() != &pad);
-        QTRY_COMPARE_WITH_TIMEOUT(released.size(), 1, 1000);
+        QTest::qWait(80);
+        QCOMPARE(released.size(), 0);
+        QVERIFY(capture.active());
+        capture.stop();
         QVERIFY(!capture.active());
 #else
         QSKIP("Windows only.");
 #endif
-    }
-    void continuousCaptureFailureRequiresFreshPressInPadMode_data() {
-        QTest::addColumn<bool>("captureStarts");
-        QTest::newRow("registration-fails") << false;
-        QTest::newRow("no-raw-input") << true;
-    }
-    void continuousCaptureFailureRequiresFreshPressInPadMode() {
-        QFETCH(bool, captureStarts);
-        DeviceCommandBroker broker;
-        RobotEmulator robot(broker);
-        auto* capture = new FakeMouseCapture;
-        capture->canStart = captureStarts;
-        MouseJogDialog dialog(&broker, "robot1", nullptr, capture);
-        auto* continuous = dialog.findChild<QCheckBox*>("mouseJogContinuous");
-        continuous->setChecked(true);
-        dialog.show();
-        QTRY_VERIFY(broker.hasActiveCommand("robot1"));
-        broker.HandleDeviceResponse("robot1", "Ok");
-        broker.HandleDeviceResponse("robot1", "Ok");
-        broker.HandleDeviceResponse("robot1", "10,20,-300");
-        auto* pad = dialog.findChild<QLabel*>("mouseJogPad");
-        QTest::mousePress(pad, Qt::LeftButton, Qt::NoModifier, QPoint(60, 80));
-        QMouseEvent move(QEvent::MouseMove, QPointF(80, 80), QPointF(80, 80), Qt::NoButton,
-                         Qt::LeftButton, Qt::NoModifier);
-        QApplication::sendEvent(pad, &move);
-        QTRY_VERIFY_WITH_TIMEOUT(!continuous->isChecked(), 1000);
-        QVERIFY(!capture->active());
-        QVERIFY(robot.commands.isEmpty());
-        QVERIFY(dialog.findChild<QLabel*>("mouseJogStatus")->text().contains("Pad mode selected"));
-        QApplication::sendEvent(pad, &move);
-        QTest::qWait(30);
-        QVERIFY(robot.commands.isEmpty());
-        QTest::mouseRelease(pad, Qt::LeftButton, Qt::NoModifier, QPoint(80, 80));
-        QTest::mousePress(pad, Qt::LeftButton, Qt::NoModifier, QPoint(60, 80));
-        QApplication::sendEvent(pad, &move);
-        QTRY_VERIFY_WITH_TIMEOUT((robot.position - QVector3D(13, 20, -300)).length() < 0.01f, 3000);
-        QTest::mouseRelease(pad, Qt::LeftButton, Qt::NoModifier, QPoint(80, 80));
-        dialog.reject();
     }
 };
 QTEST_MAIN(MouseJogTest)

@@ -1,3 +1,4 @@
+#include "UiTheme.h"
 #include <QtTest>
 #include <QTemporaryDir>
 #include <QLocalSocket>
@@ -12,6 +13,12 @@
 #include <QTabBar>
 #include <stdexcept>
 #include "RobotWindow.h"
+#include "MainWindow.h"
+#include "SettingsManager.h"
+#include <QInputDialog>
+#include <QMenu>
+#include <QStandardPaths>
+#include <QToolButton>
 #include "ImageViewer.h"
 #include "UpdateNotice.h"
 #include <QScrollBar>
@@ -58,10 +65,554 @@ static void closeTestNetworkListeners(RobotWindow& window)
     }, Qt::BlockingQueuedConnection);
 }
 
+// Each TCP peer acts as one robot. Holding its acknowledgement gives the test
+// precise control of which move is in flight when the operator switches tabs.
+static void verifyProjectRunStop(QTabWidget* tabs, RobotWindow* a, RobotWindow* b,
+                                 int tabA, int tabB, ProjectManager* cliProjects)
+{
+    QTcpServer controllerA, controllerB;
+    QVERIFY(controllerA.listen(QHostAddress::LocalHost));
+    QVERIFY(controllerB.listen(QHostAddress::LocalHost));
+    const auto connectRobot = [](RobotWindow* project, int id, QTcpServer& controller, QTcpSocket*& peer) {
+        project->ui->cbSelectedRobot->setCurrentIndex(id);
+        const QString device = QString("robot%1").arg(id);
+        emit project->ChangeDeviceState(device, true, QString("127.0.0.1:%1").arg(controller.serverPort()), 115200);
+        QTRY_VERIFY(controller.hasPendingConnections());
+        peer = controller.nextPendingConnection();
+        QTRY_VERIFY(peer->canReadLine());
+        QCOMPARE(peer->readLine().trimmed(), QByteArray("Position"));
+        peer->write("0,0,-300\n");
+        QTRY_COMPARE(project->ui->leZ->text().toDouble(), -300.0);
+    };
+    QTcpSocket *peerA = nullptr, *peerB = nullptr;
+    connectRobot(a, 0, controllerA, peerA);
+    connectRobot(b, 1, controllerB, peerB);
+    QVERIFY(!QTest::currentTestFailed());
+    b->ui->cbSelectedRobot->setCurrentIndex(0); // Inspect a different device from B's saved target.
+    b->ui->cbProgramThreadID->setCurrentIndex(0);
+    auto* runA = a->ui->pbExecuteGcodes;
+    auto* runB = b->ui->pbExecuteGcodes;
+    QCOMPARE(runA->text(), QString("Run"));
+    QCOMPARE(runB->text(), QString("Run"));
+    QVERIFY(!a->GcodeScripts.first()->IsRunning() && !b->GcodeScripts.first()->IsRunning());
+    QVERIFY(!peerA->canReadLine() && !peerB->canReadLine());
+
+    tabs->setCurrentIndex(tabB);
+    runB->click();
+    QTRY_VERIFY(peerB->canReadLine());
+    QCOMPARE(peerB->readLine().trimmed(), QByteArray("G01 X21"));
+    tabs->setCurrentIndex(tabA);
+    QCOMPARE(runA->text(), QString("Run"));
+    runA->click();
+    QTRY_VERIFY(peerA->canReadLine());
+    QCOMPARE(peerA->readLine().trimmed(), QByteArray("G01 X11"));
+    tabs->setCurrentIndex(tabB);
+    QCOMPARE(runB->text(), QString("Stop"));
+    runB->click();
+    // Flush the queued stop before returning the simulated motion-complete reply.
+    QVERIFY(QMetaObject::invokeMethod(b->GcodeScripts.first(), [] {}, Qt::BlockingQueuedConnection));
+    peerB->write("Ok\n");
+    QTRY_COMPARE(runB->text(), QString("Run"));
+    QVERIFY(!b->GcodeScripts.first()->IsRunning());
+    QCOMPARE(runA->text(), QString("Stop"));
+    QVERIFY(a->GcodeScripts.first()->IsRunning());
+    peerA->write("Ok\n");
+    QTRY_VERIFY(peerA->canReadLine());
+    QCOMPARE(peerA->readLine().trimmed(), QByteArray("G01 X12"));
+    peerA->write("Ok\n");
+    QTRY_COMPARE(runA->text(), QString("Run"));
+    QVERIFY(!peerB->canReadLine()); // B's second move was never sent.
+
+    if (cliProjects) {
+        tabs->setCurrentIndex(tabA);
+        const QString endpoint = "deltax-route-" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        GScriptCliBridge bridge(cliProjects, nullptr, endpoint);
+        QLocalSocket cli;
+        cli.connectToServer(endpoint);
+        QVERIFY(cli.waitForConnected(1000));
+        cli.write(CliProtocol::encode({{"version", 1}, {"command", "run"}, {"project", b->ProjectName},
+                                       {"thread", 0}, {"source", "G01 X31"}}));
+        QTRY_VERIFY(cli.canReadLine());
+        QCOMPARE(QJsonDocument::fromJson(cli.readLine()).object().value("event").toString(), QString("accepted"));
+        QTRY_VERIFY(peerB->canReadLine());
+        QCOMPARE(peerB->readLine().trimmed(), QByteArray("G01 X31"));
+        peerB->write("Ok\n");
+        QTRY_COMPARE(runB->text(), QString("Run"));
+        QTRY_COMPARE(cli.state(), QLocalSocket::UnconnectedState);
+        QJsonObject last;
+        while (cli.canReadLine())
+            last = QJsonDocument::fromJson(cli.readLine()).object();
+        QCOMPARE(last.value("event").toString(), QString("finished"));
+        QVERIFY(last.value("success").toBool());
+    }
+}
+
 class CliIntegrationTest : public QObject
 {
     Q_OBJECT
 private slots:
+    void projectStorageLifecycle()
+    {
+        const QString phase = qEnvironmentVariable("DELTAX_TEST_PROJECT_PHASE");
+        if (phase.isEmpty()) {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            const auto identity = QStringLiteral("DeltaXStorageTest-") + QUuid::createUuid().toString(QUuid::WithoutBraces);
+            QStandardPaths::setTestModeEnabled(true);
+            const auto originalName = QCoreApplication::applicationName();
+            QCoreApplication::setApplicationName(identity);
+            const auto testData = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+            QCoreApplication::setApplicationName(originalName);
+            const auto cleanup = qScopeGuard([testData, identity] {
+                if (QFileInfo(testData).fileName() == identity)
+                    QDir(testData).removeRecursively();
+                QStandardPaths::setTestModeEnabled(false);
+            });
+            for (const auto& part : {QString("create"), QString("reopen")}) {
+                QProcess child;
+                auto env = QProcessEnvironment::systemEnvironment();
+                env.insert("DELTAX_TEST_PROJECT_PHASE", part);
+                env.insert("DELTAX_TEST_PROJECT_DIR", dir.path());
+                env.insert("DELTAX_TEST_PROJECT_IDENTITY", identity);
+                child.setProcessEnvironment(env);
+                child.start(QCoreApplication::applicationFilePath(), {"projectStorageLifecycle"});
+                QVERIFY(child.waitForFinished(90000));
+                const auto output = child.readAllStandardOutput() + child.readAllStandardError();
+                const int failure = output.indexOf("FAIL!");
+                const auto diagnostic = failure >= 0 ? output.mid(failure, 1800) : output.right(1800);
+                QVERIFY2(child.exitStatus() == QProcess::NormalExit && child.exitCode() == 0, diagnostic.constData());
+            }
+            return;
+        }
+
+        const QString testDir = qEnvironmentVariable("DELTAX_TEST_PROJECT_DIR");
+        const auto identity = qEnvironmentVariable("DELTAX_TEST_PROJECT_IDENTITY");
+        QVERIFY(identity.startsWith("DeltaXStorageTest-"));
+        QVERIFY(QFileInfo(testDir).isDir());
+        QStandardPaths::setTestModeEnabled(true);
+        QCoreApplication::setApplicationName(identity);
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, testDir);
+        auto& settings = SettingsManager::instance();
+        auto preferences = settings.getGeneralSettings();
+        preferences.checkUpdates = false;
+        preferences.theme = "Dark";
+        settings.setGeneralSettings(preferences);
+
+        MainWindow window;
+        window.show();
+        auto* tabs = window.findChild<QTabWidget*>("twProjectManager");
+        auto* open = window.findChild<QToolButton*>("tbOpenProject");
+        auto* save = window.findChild<QToolButton*>("tbSaveProject");
+        QVERIFY(tabs && open && open->menu() && save);
+        auto& vars = VariableManager::instance();
+        const auto current = [tabs] {
+            auto* stack = qobject_cast<QStackedWidget*>(tabs->currentWidget());
+            return stack ? qobject_cast<RobotWindow*>(stack->currentWidget()) : nullptr;
+        };
+        const auto source = [](int index) {
+            QString script = QString("#Test.Project = %1\n").arg(100 + index);
+            if (index < 2)
+                script += QString("G01 X%1\nG01 X%2\n").arg(index * 10 + 11).arg(index * 10 + 12);
+            return script;
+        };
+        const auto mapping = [](int index) { return QTransform::fromTranslate(11 * index, -7 * index); };
+        const auto filePath = [testDir](int index) {
+            return QDir(testDir).filePath(QString("job-%1.gscript").arg(index));
+        };
+        const auto name = [](int index) { return QString(QChar('A' + index)); };
+        const auto names = [tabs] {
+            QStringList result;
+            for (int i = 0; i < tabs->count() - 1; ++i)
+                result.append(tabs->tabText(i));
+            return result;
+        };
+        const auto create = [&](int index) {
+            const auto add = tabs->tabBar()->tabRect(tabs->count() - 1).center();
+            QTest::mouseClick(tabs->tabBar(), Qt::LeftButton, Qt::NoModifier, add);
+            auto* project = current();
+            QVERIFY(project);
+            QCOMPARE(project->ProjectName, QString("project%1").arg(index));
+            QTimer::singleShot(0, &window, [label = name(index)] {
+                auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+                if (dialog) {
+                    dialog->setTextValue(label);
+                    dialog->accept();
+                }
+            });
+            QVERIFY(QMetaObject::invokeMethod(tabs->tabBar(), "tabBarDoubleClicked", Qt::DirectConnection,
+                                              Q_ARG(int, tabs->currentIndex())));
+            QCOMPARE(tabs->tabText(tabs->currentIndex()), name(index));
+            if (index < 2) {
+                if (index == 1) {
+                    auto* addDevice = project->findChild<QToolButton*>("addDevicePill");
+                    QVERIFY(addDevice && addDevice->menu());
+                    QAction* addRobot = nullptr;
+                    for (auto* action : addDevice->menu()->actions())
+                        if (action->text() == "Robot") addRobot = action;
+                    QVERIFY(addRobot);
+                    addRobot->trigger();
+                }
+                auto* target = project->findChild<QComboBox*>("programDefaultRobot");
+                QVERIFY(target);
+                const int item = target->findData(QString("robot%1").arg(index));
+                QVERIFY(item >= 0);
+                target->setCurrentIndex(item);
+                emit target->activated(item);
+            }
+            QFile file(filePath(index));
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+            QVERIFY(file.write("; original\n") > 0);
+            file.close();
+            QVERIFY(QMetaObject::invokeMethod(project, "LoadGcode", Qt::DirectConnection,
+                                              Q_ARG(QString, filePath(index))));
+            auto* editor = project->findChild<QTextEdit*>("pteGcodeArea");
+            QVERIFY(editor);
+            editor->setPlainText(source(index));
+            vars.updateVarScoped(project->ProjectName, "Cell.Vision.detect0.camera0.Mapping", mapping(index));
+            vars.updateBatchScoped(project->ProjectName, {
+                {"Cell.Vision.detect0.camera0.MappingValid", true},
+                {"Cell.Vision.detect0.camera0.MappingKind", "similarity"},
+                {"Cell.Vision.detect0.camera0.Size", QVariantList{640, 480}}
+            });
+            save->click();
+            QCOMPARE(window.statusBar()->currentMessage(), QString("Project saved"));
+            if (index != 1)
+                return;
+            const auto workerFile = QDir(testDir).filePath("job-1-worker-2.gscript");
+            QFile extra(workerFile);
+            QVERIFY(extra.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+            QVERIFY(extra.write("#Test.SecondWorker = 42\n") > 0);
+            extra.close();
+            auto* workers = project->findChild<QComboBox*>("cbProgramThreadID");
+            QVERIFY(workers);
+            workers->setCurrentIndex(1);
+            QCOMPARE(project->GcodeScripts.size(), 2);
+            QVERIFY(QMetaObject::invokeMethod(project, "LoadGcode", Qt::DirectConnection, Q_ARG(QString, workerFile)));
+            save->click();
+            QCOMPARE(project->GcodeScripts.at(1)->GetProgramPath(), workerFile);
+        };
+
+        const auto exerciseRunStop = [&](bool afterRestart) {
+            const int tabA = names().indexOf("A");
+            const int tabB = names().indexOf("B");
+            tabs->setCurrentIndex(tabA);
+            auto* a = current();
+            tabs->setCurrentIndex(tabB);
+            auto* b = current();
+            QVERIFY(a && b);
+            verifyProjectRunStop(tabs, a, b, tabA, tabB, afterRestart ? window.SoftwareProjectManager : nullptr);
+        };
+        if (phase == "create") {
+            QCOMPARE(names(), QStringList{});
+            create(0);
+            create(1);
+            create(2);
+            exerciseRunStop(false);
+            QVERIFY(!QTest::currentTestFailed());
+            vars.updateVarScoped("project1", "Test.Runtime", 1, VariableManager::Persistence::Runtime);
+            vars.updateVarScoped("project2", "Test.Runtime", 2, VariableManager::Persistence::Runtime);
+            QVERIFY(QMetaObject::invokeMethod(tabs, "tabCloseRequested", Qt::DirectConnection, Q_ARG(int, 1)));
+            QCOMPARE(names(), (QStringList{"A", "C"}));
+            QVERIFY(!vars.getVarScoped("project1", "Test.Runtime").isValid());
+            QCOMPARE(vars.getVarScoped("project2", "Test.Runtime").toInt(), 2);
+            create(3);
+            QCOMPARE(names(), (QStringList{"A", "C", "D"}));
+            QTimer::singleShot(0, &window, [&window] {
+                for (auto* prompt : window.findChildren<QMessageBox*>())
+                    if (prompt->isVisible() && prompt->button(QMessageBox::Yes))
+                        prompt->button(QMessageBox::Yes)->click();
+            });
+            QVERIFY(window.close());
+            return;
+        }
+
+        QCOMPARE(phase, QString("reopen"));
+        QCOMPARE(names(), (QStringList{"A", "C", "D"}));
+        QVERIFY(QMetaObject::invokeMethod(open->menu(), "aboutToShow", Qt::DirectConnection));
+        QAction* closed = nullptr;
+        for (auto* action : open->menu()->actions())
+            if (action->data().toString() == "project1")
+                closed = action;
+        QVERIFY(closed);
+        QCOMPARE(closed->text(), QString("B"));
+        closed->trigger();
+        QCOMPARE(names(), (QStringList{"A", "C", "D", "B"}));
+
+        QString error;
+        const auto backup = QDir(testDir).filePath("preferences.ini");
+        QVERIFY2(settings.backupSettings(backup, &error), qPrintable(error));
+        QVERIFY(!settings.backupSettings(QDir(backup).filePath("impossible.ini"), &error));
+        const auto invalid = QDir(testDir).filePath("broken.ini");
+        QFile broken(invalid);
+        QVERIFY(broken.open(QIODevice::WriteOnly));
+        QVERIFY(broken.write("[General\n") > 0);
+        broken.close();
+        QFile live(vars.getSettings()->fileName());
+        QVERIFY(live.open(QIODevice::ReadOnly));
+        const auto before = live.readAll();
+        live.close();
+        QVERIFY(!settings.restoreSettings(invalid, &error));
+        QVERIFY(live.open(QIODevice::ReadOnly));
+        QCOMPARE(live.readAll(), before);
+        live.close();
+        QSettings backupFile(backup, QSettings::IniFormat);
+        QVERIFY(!backupFile.contains("project1.Cell.Vision.detect0.camera0.Mapping"));
+        const auto legacy = QDir(testDir).filePath("legacy.json");
+        QSettings legacyFile(legacy, QSettings::IniFormat);
+        legacyFile.setValue("General/theme", "Light");
+        legacyFile.setValue("project1.Cell.Vision.detect0.camera0.MappingValid", false);
+        legacyFile.sync();
+        QVERIFY2(settings.restoreSettings(legacy, &error), qPrintable(error));
+        QCOMPARE(settings.getGeneralSettings().theme, QString("Light"));
+        QVERIFY2(settings.restoreSettings(backup, &error), qPrintable(error));
+        QCOMPARE(settings.getGeneralSettings().theme, preferences.theme);
+
+        for (int index = 0; index < 4; ++index) {
+            tabs->setCurrentIndex(names().indexOf(name(index)));
+            auto* project = current();
+            QVERIFY(project);
+            QCOMPARE(project->ProjectName, QString("project%1").arg(index));
+            for (auto* worker : project->GcodeScripts)
+                QVERIFY(!worker->IsRunning());
+            if (index < 2) {
+                auto* target = project->findChild<QComboBox*>("programDefaultRobot");
+                QVERIFY(target);
+                QCOMPARE(target->currentData().toString(), QString("robot%1").arg(index));
+            }
+            QCOMPARE(project->GcodeScripts.first()->GetProgramPath(), filePath(index));
+            auto* editor = project->findChild<QTextEdit*>("pteGcodeArea");
+            QVERIFY(editor);
+            QCOMPARE(editor->toPlainText(), source(index));
+            if (index == 1) {
+                QCOMPARE(project->GcodeScripts.size(), 2);
+                QCOMPARE(project->GcodeScripts.at(1)->GetGcodeScript(), QString("#Test.SecondWorker = 42\n"));
+                QCOMPARE(project->GcodeScripts.at(1)->GetProgramPath(), QDir(testDir).filePath("job-1-worker-2.gscript"));
+            }
+            QCOMPARE(vars.getVarScoped(project->ProjectName, "Cell.Vision.detect0.camera0.Mapping").value<QTransform>(), mapping(index));
+            QVERIFY(vars.getVarScoped(project->ProjectName, "Cell.Vision.detect0.camera0.MappingValid").toBool());
+        }
+        QSettings disk(vars.getSettings()->fileName(), QSettings::IniFormat);
+        QVERIFY(disk.contains("project1.Cell.Vision.detect0.camera0.Mapping"));
+        exerciseRunStop(true);
+    }
+
+    void devicePillsSwitchControls()
+    {
+        QTemporaryDir settings;
+        QVERIFY(settings.isValid());
+        const auto previous = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(settings.path()));
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        QTextEdit log;
+        teSoftwareLog = &log;
+        const auto restore = qScopeGuard([&] {
+            teSoftwareLog = nullptr;
+            QDir::setCurrent(previous);
+        });
+        const QString project = "device_pill_test";
+        VariableManager::instance().updateVarScoped(project, "Devices.Inventory",
+                                                    QStringList{"robot0", "conveyor0"});
+        const QString camera = CellScene::rememberCamera(project, "webcam:fixture", "Fixture");
+        RobotWindow window(nullptr, project);
+        closeTestNetworkListeners(window);
+        window.resize(1550, 900);
+        window.show();
+        auto* pills = window.findChild<QTabBar*>("devicePills");
+        auto* add = window.findChild<QToolButton*>("addDevicePill");
+        auto* cameraPage = window.findChild<QWidget*>("cameraDevicePage");
+        QVERIFY(pills && add && cameraPage);
+        QTRY_VERIFY(pills->isVisible() && add->isVisible());
+        for (const QString& id : QStringList{"robot0", "conveyor0", camera, "robot0"}) {
+            int index = 0;
+            while (index < pills->count() && pills->tabData(index).toString() != id)
+                ++index;
+            QVERIFY(index < pills->count());
+            pills->setFocus();
+            while (pills->currentIndex() < index - 1)
+                QTest::keyClick(pills, Qt::Key_Right);
+            while (pills->currentIndex() > index + 1)
+                QTest::keyClick(pills, Qt::Key_Left);
+            if (pills->visibleRegion().contains(pills->tabRect(index).center()) &&
+                !pills->childAt(pills->tabRect(index).center()))
+                QTest::mouseClick(pills, Qt::LeftButton, Qt::NoModifier, pills->tabRect(index).center());
+            else
+                QTest::keyClick(pills, pills->currentIndex() < index ? Qt::Key_Right : Qt::Key_Left);
+            QCOMPARE(pills->tabData(pills->currentIndex()).toString(), id);
+            QCOMPARE(cameraPage->isVisible(), id == camera);
+            if (id == "robot0") QCOMPARE(window.ui->twDevices->currentWidget(), window.ui->tRobot);
+            if (id == "conveyor0") QVERIFY(window.ui->pbConveyorConnect->isVisible());
+            QVERIFY(add->isVisible());
+        }
+    }
+
+    void deviceControlsFitDock()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString previous = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(dir.path()));
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir.path());
+        QTextEdit log;
+        teSoftwareLog = &log;
+        const auto restore = qScopeGuard([&] { teSoftwareLog = nullptr; QDir::setCurrent(previous); });
+        const QString project = "device_layout";
+        const QStringList devices{"robot0", "conveyor0", "encoder0", "slider0", "device0"};
+        VariableManager::instance().updateVarScoped(project, "Devices.Inventory", devices);
+        VariableManager::instance().updateBatchScoped(project, {
+            {"encoder0.COM.Name", QStringLiteral("/dev/cu.fixture-encoder")},
+            {"encoder0.COM.Baudrate", 57600},
+            {"slider0.COM.Name", QStringLiteral("tcp://127.0.0.1:9900")}
+        });
+        CellScene::rememberCamera(project, "phone:station", "Phone camera");
+        CellScene::rememberCamera(project, "webcam:fixture", "USB camera");
+        const QString plugin = qEnvironmentVariable("DELTA_X_INDUSTRIAL_PLUGIN");
+        if (!plugin.isEmpty()) {
+            QSettings().setValue("PluginSystem/AdditionalDirectories", QStringList{QFileInfo(plugin).absolutePath()});
+            CellScene::rememberCamera(project, "industrial:Fixture", "Fixture");
+        }
+        UiTheme::apply(*qApp, "Dark");
+        RobotWindow window(nullptr, project);
+        closeTestNetworkListeners(window);
+        auto& ui = *window.ui;
+        auto* dock = ui.DeviceTabManagerWidget;
+        auto* pills = dock->findChild<QTabBar*>("devicePills");
+        auto* robotTabs = ui.tRobot->findChild<QTabWidget*>("robotControlTabs");
+        QVERIFY(pills && robotTabs);
+        window.resize(1550, 620);
+        window.show();
+        QStringList pillIds;
+        for (int i = 0; i < pills->count(); ++i) pillIds << pills->tabData(i).toString();
+        for (const auto& id : devices + QStringList{"camera0", "camera1"}) QVERIFY(pillIds.contains(id));
+        if (!plugin.isEmpty()) QVERIFY(pillIds.contains("camera2"));
+        QStringList issues;
+        auto check = [&](const QString& mode) {
+            QTest::qWait(15);
+            for (auto* scroll : dock->findChildren<QScrollArea*>()) {
+                if (!scroll->isVisible()) continue;
+                if (scroll->horizontalScrollBar()->maximum() > 0)
+                    issues << mode + QString(" needs %1 px horizontal scroll (%2)").arg(scroll->horizontalScrollBar()->maximum()).arg(scroll->objectName());
+            }
+            for (auto* w : dock->findChildren<QWidget*>()) {
+                if (!w->isVisible() || w->objectName().isEmpty() || w->objectName().startsWith("qt_") ||
+                    (!qobject_cast<QAbstractButton*>(w) && !qobject_cast<QComboBox*>(w) &&
+                     !qobject_cast<QLineEdit*>(w) && !qobject_cast<QAbstractSpinBox*>(w))) continue;
+                // A scrolled page may put a control below the fold, but it must
+                // be possible to see its entire rectangle by scrolling to it.
+                for (auto* p = w->parentWidget(); p && p != dock; p = p->parentWidget())
+                    if (auto* scroller = qobject_cast<QScrollArea*>(p)) {
+                        const auto corner = w->mapTo(scroller->widget(), QPoint());
+                        scroller->ensureVisible(corner.x(), corner.y(), 1, 1);
+                        scroller->ensureVisible(corner.x() + w->width() - 1, corner.y() + w->height() - 1, 1, 1);
+                    }
+                QRect bounds = w->rect();
+                for (auto* p = w->parentWidget(); p; p = p->parentWidget()) {
+                    bounds = bounds.intersected(QRect(w->mapFrom(p, QPoint()), p->size()));
+                    if (p == dock) break;
+                }
+                if (bounds.width() + 1 < w->width() || bounds.height() + 1 < w->height())
+                    issues << mode + " clips " + w->objectName() + QString(" (%1 × %2 of %3 × %4)").arg(bounds.width()).arg(bounds.height()).arg(w->width()).arg(w->height());
+            }
+        };
+        for (int width : {420, 500, 640}) {
+            dock->setFixedWidth(width);
+            QCoreApplication::processEvents();
+            QCOMPARE(dock->width(), width);
+            for (int i = 0; i < pills->count(); ++i) {
+                pills->setCurrentIndex(i);
+                const auto id = pills->tabData(i).toString();
+                const QString label = QString::number(width) + " " + id;
+                const auto typeIndex = devices.indexOf(id);
+                if (typeIndex >= 0) {
+                    QCoreApplication::processEvents();
+                    const QList<QWidget*> headers{ui.frame_12, ui.frame_38, ui.frame_40, ui.frame_45, ui.frame_49};
+                    const auto* header = headers.at(typeIndex);
+                    if (header->isVisible()) {
+                        QVERIFY2(header->height() <= 44, qPrintable(label + " connection header is too tall"));
+                    }
+                }
+                if (id == "encoder0") {
+                    QVERIFY(ui.lbEncoderCOMname->text().contains("57600"));
+                    QVERIFY(ui.lbEncoderCOMname->toolTip().contains("/dev/cu.fixture-encoder"));
+                }
+                if (id == "slider0") {
+                    QVERIFY(ui.lbSliderCOMName->text().contains("127.0.0.1:9900"));
+                    QVERIFY(!ui.lbSliderCOMName->text().contains("baud"));
+                }
+                if (id == "robot0") {
+                    for (int n = 0; n < robotTabs->count(); ++n) {
+                        robotTabs->setCurrentIndex(n);
+                        check(label + " " + robotTabs->tabText(n));
+                    }
+                } else if (id == "conveyor0" || id == "encoder0") {
+                    auto* types = id == "conveyor0" ? ui.cbConveyorType : ui.cbEncoderType;
+                    for (int n = 0; n < types->count(); ++n) {
+                        types->setCurrentIndex(n);
+                        const auto type = label + " " + types->currentText();
+                        if (id == "conveyor0" && ui.cbConveyorMode->isVisible()) {
+                            for (int mode = 0; mode < ui.cbConveyorMode->count(); ++mode) {
+                                ui.cbConveyorMode->setCurrentIndex(mode);
+                                check(type + " " + ui.cbConveyorMode->currentText());
+                            }
+                        } else check(type);
+                    }
+                } else check(label);
+            }
+        }
+        issues.removeDuplicates();
+        QVERIFY2(issues.isEmpty(), qPrintable(issues.join("\n")));
+    }
+
+    void industrialCameraPageInTwoProjects()
+    {
+        const QString plugin = qEnvironmentVariable("DELTA_X_INDUSTRIAL_PLUGIN");
+        if (plugin.isEmpty())
+            QSKIP("Set DELTA_X_INDUSTRIAL_PLUGIN to exercise the camera module");
+        QVERIFY(QFileInfo::exists(plugin));
+        QTemporaryDir settings;
+        QVERIFY(settings.isValid());
+        const QString previousDirectory = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(settings.path()));
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        QSettings().setValue("PluginSystem/AdditionalDirectories",
+                             QStringList{QFileInfo(plugin).absolutePath()});
+        QTextEdit log;
+        teSoftwareLog = &log;
+        const auto restore = qScopeGuard([&] {
+            teSoftwareLog = nullptr;
+            QDir::setCurrent(previousDirectory);
+        });
+        auto first = std::make_unique<RobotWindow>(nullptr, "camera_panel_one");
+        closeTestNetworkListeners(*first);
+        RobotWindow second(nullptr, "camera_panel_two");
+        closeTestNetworkListeners(second);
+        for (auto* window : {first.get(), &second}) {
+            const auto actions = window->findChildren<QAction*>();
+            const auto action = std::find_if(actions.begin(), actions.end(), [](QAction* item) {
+                return item->text() == QStringLiteral("GigE / USB3 Vision camera");
+            });
+            QVERIFY(action != actions.end());
+            window->resize(1440, 850);
+            window->show();
+            (*action)->trigger();
+            QCoreApplication::processEvents();
+            auto* refresh = window->findChild<QPushButton*>("pbRefresh");
+            QVERIFY(refresh && refresh->isVisible());
+            auto* page = window->findChild<QWidget*>("cameraDevicePage");
+            QVERIFY(page && page->isAncestorOf(refresh));
+            QCOMPARE(page->findChildren<QScrollArea*>().size(), 1);
+        }
+        first.reset();
+        auto* refresh = second.findChild<QPushButton*>("pbRefresh");
+        QVERIFY(refresh && refresh->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(refresh->isEnabled(), 10000);
+        refresh->click();
+        QTRY_VERIFY_WITH_TIMEOUT(refresh->isEnabled(), 10000);
+    }
+
     void robotRecoveryReopensTransportAndVerifiesPosition()
     {
         QTemporaryDir settings;
@@ -722,16 +1273,14 @@ private slots:
         QCOMPARE(window.ui->leCaptureInterval->text(), QStringLiteral("50"));
         QCOMPARE(window.ui->leImageWidth->text(), QStringLiteral("320"));
         QCOMPARE(window.ui->leImageHeight->text(), QStringLiteral("240"));
-        auto* inventory = window.findChild<QTreeWidget*>("projectDeviceList");
+        auto* inventory = window.findChild<QTabBar*>("devicePills");
         QVERIFY(inventory);
-        QTreeWidgetItem* savedCamera = nullptr;
-        for (int row = 0; row < inventory->topLevelItemCount(); ++row) {
-            auto* item = inventory->topLevelItem(row);
-            if (item->data(0, Qt::UserRole).toString() == cameraId)
-                savedCamera = item;
-        }
-        QVERIFY(savedCamera);
-        emit inventory->itemClicked(savedCamera, 0);
+        int savedCamera = -1;
+        for (int i = 0; i < inventory->count(); ++i)
+            if (inventory->tabData(i).toString() == cameraId)
+                savedCamera = i;
+        QVERIFY(savedCamera >= 0);
+        inventory->setCurrentIndex(savedCamera);
         QCOMPARE(window.findChild<QSpinBox*>("cameraCaptureWidth")->value(), 1280);
         QCOMPARE(window.findChild<QSpinBox*>("cameraCaptureHeight")->value(), 720);
         QCOMPARE(window.findChild<QDoubleSpinBox*>("cameraCaptureFps")->value(), 20.0);

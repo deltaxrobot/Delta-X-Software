@@ -6,6 +6,7 @@
 #include "../../sdk/DeltaXPluginV2.h"
 #include "../../sdk/DeltaXPanelProvider.h"
 #include "../../sdk/DeltaXCommandProvider.h"
+#include <QPointer>
 #include <QThread>
 #include <QSettings>
 
@@ -20,6 +21,7 @@ class IndustrialCameraPlugin : public DeltaXPlugin,
                  DeltaXCommandProvider)
 
 public:
+    Q_INVOKABLE IndustrialCameraPlugin() = default;
     ~IndustrialCameraPlugin();
     QWidget* GetUI();
     QString GetName();
@@ -48,7 +50,7 @@ public slots:
     void StopCapture();
     bool SelectCameraByName(QString name);
 private:
-    Form* pluginForm = nullptr;  // Initialize to prevent undefined behavior
+    QPointer<Form> pluginForm;
 
     QString pluginName = "industrialcamera";
     QString pluginTitle = "Industrial Camera";

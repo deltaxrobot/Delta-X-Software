@@ -1,5 +1,5 @@
 #include "CellScene.h"
-#include "DeviceInventoryRow.h"
+#include <QTabBar>
 #include "ImageViewer.h"
 #include "RobotWindow.h"
 #include "UiTheme.h"
@@ -289,18 +289,16 @@ void CellSceneSmoke::removeOfflineDevicesFromProject()
         RobotWindow w(nullptr, project);
         w.resize(1300, 800);
         w.show();
-        auto* list = control<QTreeWidget>(w, "projectDeviceList");
+        auto* list = control<QTabBar>(w, "devicePills");
         auto* source = control<QComboBox>(w, "detectorCamera");
-        QTRY_COMPARE(list->topLevelItemCount(), 2);
+        QTRY_COMPARE(list->count(), 2);
         QCOMPARE(source->currentData().toString(), QString("camera0"));
         const auto openMenu = [&](const QString& id) -> QAction* {
-            for (int i = 0; i < list->topLevelItemCount(); ++i) {
-                auto* row = list->topLevelItem(i);
-                if (row->data(0, Qt::UserRole).toString() != id)
+            for (int i = 0; i < list->count(); ++i) {
+                if (list->tabData(i).toString() != id)
                     continue;
-                list->setCurrentItem(row);
-                const QPoint center = DeviceInventoryRow::menuRect(list->visualItemRect(row)).center();
-                QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier, center);
+                list->setCurrentIndex(i);
+                QTest::keyClick(list, Qt::Key_F10, Qt::ShiftModifier);
                 for (auto* menu : list->findChildren<QMenu*>("deviceRowMenu"))
                     if (menu->isVisible())
                         return menu->findChild<QAction*>("removeProjectDevice");
@@ -324,7 +322,7 @@ void CellSceneSmoke::removeOfflineDevicesFromProject()
         answer(false);
         remove->trigger();
         if (menu) menu->hide();
-        QCOMPARE(list->topLevelItemCount(), 2);
+        QCOMPARE(list->count(), 2);
 
         QVERIFY(QMetaObject::invokeMethod(&w, "industrialSceneConnection", Q_ARG(bool, true),
                                           Q_ARG(QString, QString("Fixture"))));
@@ -339,7 +337,7 @@ void CellSceneSmoke::removeOfflineDevicesFromProject()
         answer(true);
         remove->trigger();
         if (menu) menu->hide();
-        QCOMPARE(list->topLevelItemCount(), 1);
+        QCOMPARE(list->count(), 1);
         QCOMPARE(source->findData("camera0"), -1);
         QVERIFY(source->currentData().toString().isEmpty());
 
@@ -349,16 +347,16 @@ void CellSceneSmoke::removeOfflineDevicesFromProject()
         answer(true);
         remove->trigger();
         if (menu) menu->hide();
-        QCOMPARE(list->topLevelItemCount(), 0);
+        QCOMPARE(list->count(), 0);
         QCOMPARE(vars.getVarScoped(project, "Devices.RemovedSerial").toStringList(), QStringList{"robot0"});
         QVERIFY(vars.getVarScoped(project, "Devices.Inventory").toStringList().isEmpty());
     }
     {
         RobotWindow reopened(nullptr, project);
-        QCOMPARE(control<QTreeWidget>(reopened, "projectDeviceList")->topLevelItemCount(), 0);
+        QCOMPARE(control<QTabBar>(reopened, "devicePills")->count(), 0);
         QVERIFY(QMetaObject::invokeMethod(&reopened, "industrialSceneSources",
                                           Q_ARG(QStringList, QStringList{"Fixture"})));
-        QCOMPARE(control<QTreeWidget>(reopened, "projectDeviceList")->topLevelItemCount(), 0);
+        QCOMPARE(control<QTabBar>(reopened, "devicePills")->count(), 0);
     }
     teSoftwareLog = nullptr;
 }

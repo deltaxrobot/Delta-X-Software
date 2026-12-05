@@ -43,18 +43,38 @@ testing and saving a transform does not replace the mapping in Vision.
    active mapping with several known marks. The mapped plane provides XY only;
    teach the actual pick Z separately.
 
-## Offline geometry tools
+## Map between two XY frames (no camera)
 
-- In **Geometry → Transforms**, use **Save as variable** to export a reusable
-  QTransform under `Geometry.Transforms.<name>` without affecting Object
-  Detector. **Use in Detector** remains a separate, optional action there.
-- **2-Point Numeric** solves from manually entered pairs and saves only to a
-  variable. It does not require a camera.
-- **Multi-Point (Advanced)** keeps the existing grid interpolation tools. A
-  saved interpolation is separate from the Detector's active planar mapping.
-- **Apply & Verify** accepts a saved transform variable and a test image
-  point in pixels. Enter measured XY to compare the mapped and actual point
-  without changing the saved transform or any device settings.
+In **Geometry → Transforms**, enter the source frame, target frame, and their
+units. Enter the coordinates as measured in those units; unit labels do not
+perform an extra conversion. Choose **2-point similarity** for translation,
+rotation and uniform scale (optionally reverse source Y), or **4-point planar**
+for a projective mapping between planes. Spread the references over the work
+area; do not use collinear points for a planar mapping.
+
+For example, name a similarity transform `TrayToRobot` with both frames in mm:
+
+| Pair | Tray X | Tray Y | Robot X | Robot Y |
+| --- | ---: | ---: | ---: | ---: |
+| Reference 1 | 0 | 0 | 100 | 200 |
+| Reference 2 | 10 | 0 | 100 | 210 |
+| Independent check | 4 | 3 | 97 | 204 |
+
+Enter an independently measured check pair, set **Max. check error** in target
+units, then **Save as variable** once the displayed XY error is within that
+limit. The matrix and frame details are stored in the current project. A
+single passing check does not establish accuracy across the entire work area.
+
+GScript can apply the saved matrix without moving a device:
+
+```gcode
+#RobotXY = #Geometry.Transforms.TrayToRobot.Map(5,6)
+; #RobotXY.X = 94 and #RobotXY.Y = 205 (mm). No Z is inferred.
+```
+
+**Apply & Verify** can test more source points using the saved variable.
+**Geometry → Interpolation** retains the separate multi-point grid tools.
+Neither operation changes the camera calibration in Vision.
 
 ## Measure the conveyor direction and encoder scale
 

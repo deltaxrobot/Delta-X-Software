@@ -2,10 +2,15 @@
 #include "CropOverlay.h"
 #include "ColorSampleView.h"
 #include "FilterWindow.h"
+#include "FrameTransformEditor.h"
+#include "ProgrammingReference.h"
+#include "ProjectSocketStatus.h"
+#include "ProjectSettingsDialog.h"
+#include "GScriptSyntax.h"
 #include "VariableManager.h"
 #include "HomographyImageView.h"
 #include "UsbCameraDiscovery.h"
-#include "DeviceInventoryRow.h"
+#include "DevicePillBar.h"
 #include "DrawingExporter.h"
 #include "GcodeHighlighter.h"
 #include "GScriptVariableInspector.h"
@@ -75,41 +80,234 @@ class UiThemeTest : public QObject
             QFont::insertSubstitution(family, "Segoe UI");
 #endif
     }
-    void deviceRowReadability()
+    void frameTransformNeedsIndependentPassingCheck()
     {
-        QTreeWidget list;
-        list.setHeaderHidden(true);
-        list.setRootIsDecorated(false);
-        list.setItemDelegate(new DeviceInventoryRow(&list));
-        auto* online = new QTreeWidgetItem(&list, {"Robot 1 · Delta X 3"});
-        online->setData(0, Qt::UserRole, "robot0");
-        online->setData(0, DeviceInventoryRow::Reachable, true);
-        online->setData(0, DeviceInventoryRow::Status, "Connected");
-        online->setData(0, DeviceInventoryRow::Action, "Open controls");
-        auto* offline = new QTreeWidgetItem(&list, {"Encoder 1"});
-        offline->setData(0, Qt::UserRole, "encoder0");
-        offline->setData(0, DeviceInventoryRow::Status, "Offline");
-        offline->setData(0, DeviceInventoryRow::Action, "Set up");
-        list.show();
+        FrameTransformEditor editor;
+        const auto fill = [&](int row, std::array<double,4> values) {
+            for (int i = 0; i < 4; ++i)
+                editor.findChild<QLineEdit*>(QString("pair%1_%2").arg(row).arg(i))
+                    ->setText(QString::number(values[i], 'g', 14));
+        };
+        auto* save = editor.findChild<QPushButton*>("geometrySaveTransform");
+        auto* method = editor.findChild<QComboBox*>("geometryMethod");
+        QSignalSpy saved(&editor, &FrameTransformEditor::saveRequested);
+        editor.findChild<QLineEdit*>("targetFrame")->setText("Fixture");
+        editor.findChild<QLineEdit*>("targetUnit")->setText("cm");
+        fill(0, {0,0,100,200}); fill(1, {10,0,100,210});
+        QVERIFY(!save->isEnabled());
+        fill(4, {0,0,100,200});
+        QVERIFY(!save->isEnabled());
+        fill(4, {4,3,120,204});
+        QVERIFY(!save->isEnabled());
+        fill(4, {4,3,97,204});
+        QVERIFY(save->isEnabled());
+        save->click();
+        QCOMPARE(saved.size(), 1);
+        const auto details = saved[0][2].toMap();
+        QCOMPARE(details.value("target").toString(), QString("Fixture"));
+        QCOMPARE(details.value("targetUnit").toString(), QString("cm"));
+        QCOMPARE(saved[0][1].value<QTransform>().map(QPointF(5,6)), QPointF(94,205));
+        method->setCurrentIndex(1);
+        QVERIFY(!save->isEnabled());
+        fill(0, {0,0,0,0}); fill(1, {10,0,5,0});
+        fill(2, {10,10,5,5}); fill(3, {0,10,0,10});
+        fill(4, {5,5,10./3,10./3});
+        QVERIFY(save->isEnabled());
+        save->click();
+        QVERIFY(!saved[1][1].value<QTransform>().isAffine());
+        fill(2, {10,0,5,0});
+        QVERIFY(!save->isEnabled());
+    }
+    void programmingReferenceSearchAndNavigation()
+    {
+        PluginGScriptPrimitive plugin;
+        plugin.name = "sampleCommand";
+        plugin.pluginId = "example.provider";
+        plugin.signature = "sampleCommand(value)";
+        ProgrammingReference help({plugin});
+        auto* query = help.findChild<QLineEdit*>();
+        auto* topics = help.findChild<QComboBox*>();
+        auto* reader = help.findChild<QTextBrowser*>();
+        QVERIFY(reader->toPlainText().contains("Your first run"));
+        reader->anchorClicked(QUrl("command-signatures.md"));
+        const auto signatures = reader->toPlainText().toLower();
+        for (const auto& primitive : GScriptSyntax::builtInPrimitives())
+            QVERIFY2(signatures.contains(primitive.name + "("), qPrintable(primitive.name));
+        QVERIFY(signatures.contains("example.provider: samplecommand(value)"));
+        query->setText("TrayToRobot");
+        QVERIFY(topics->count() >= 3);
+        const int preview = topics->findText("05-tray-to-robot-preview", Qt::MatchContains);
+        QVERIFY(preview >= 0);
+        topics->setCurrentIndex(preview);
+        QVERIFY(reader->toPlainText().startsWith("; SOFTWARE PREVIEW"));
+        query->setText("no-such-command-0000");
+        QCOMPARE(topics->count(), 0);
+        query->clear();
+        reader->anchorClicked(QUrl("programming-start.md"));
+        QVERIFY(reader->toPlainText().contains("Your first run"));
+        reader->anchorClicked(QUrl("../script-example/robot-workshop/05-tray-to-robot-preview.gcode"));
+        QVERIFY(reader->toPlainText().contains("Learn.TrayX"));
+    }
+    void projectSocketStatusStaysVisibleDuringNotifications()
+    {
+        UiTheme::apply(*qApp, "Dark");
+        QMainWindow window;
+        Ui::MainWindow ui;
+        ui.setupUi(&window);
+        UiTheme::prepareForm(&window);
+        auto* socket = new ProjectSocketStatus;
+        window.statusBar()->addPermanentWidget(socket);
+        window.resize(900, 560);
+        window.show();
+        QApplication::processEvents();
+        auto* address = socket->findChild<QLabel*>("projectSocketAddress");
+        auto* copy = socket->findChild<QToolButton*>("copyProjectSocketAddress");
+        QVERIFY(address && copy);
+        QCOMPARE(address->text(), QString("Socket: not listening"));
+        QVERIFY(!copy->isEnabled());
+        socket->setEndpoint("127.0.0.1:8844");
+        QCOMPARE(address->text(), QString("Socket: 127.0.0.1:8844"));
+        socket->setEndpoint("127.0.0.1:8845");
+        window.statusBar()->showMessage("Checking for updates");
+        QVERIFY(socket->isVisible());
+        QVERIFY(address->isVisible());
+        QCOMPARE(address->text(), QString("Socket: 127.0.0.1:8845"));
+        QTest::mouseClick(copy, Qt::LeftButton);
+        QCOMPARE(QApplication::clipboard()->text(), QString("127.0.0.1:8845"));
+        socket->setEndpoint({});
+        QVERIFY(!copy->isEnabled());
+    }
+    void phoneControlLivesInStatusBar()
+    {
+        UiTheme::apply(*qApp, "Dark");
+        QMainWindow robot;
+        Ui::RobotWindow robotUi;
+        robotUi.setupUi(&robot);
+        RobotPanelLayout::setup(robotUi);
+        auto* tabs = robotUi.tRobot->findChild<QTabWidget*>("robotControlTabs");
+        QVERIFY(tabs);
+        QVERIFY(!tabs->cornerWidget()); // Phone access belongs to the project, not to one robot.
+
+        QMainWindow window;
+        Ui::MainWindow ui;
+        ui.setupUi(&window);
+        UiTheme::prepareForm(&window);
+        auto* status = new ProjectSocketStatus;
+        window.statusBar()->addPermanentWidget(status);
+        window.resize(900, 560);
+        window.show();
+        auto* phone = status->findChild<QToolButton*>("phoneControlStatus");
+        QVERIFY(phone);
+        QSignalSpy requested(status, &ProjectSocketStatus::phoneControlRequested);
+        QTest::mouseClick(phone, Qt::LeftButton);
+        QCOMPARE(requested.count(), 1);
+
+        QCOMPARE(phone->text(), QString("Phone control"));
+        QVERIFY(!phone->property("phoneActive").toBool());
+        status->setPhoneControl(true, 0);
+        QCOMPARE(phone->text(), QString("Phone access on"));
+        QVERIFY(phone->property("phoneActive").toBool());
+        status->setPhoneControl(true, 1);
+        QCOMPARE(phone->text(), QString("Phone access on · 1 device"));
+        status->setPhoneControl(true, 2);
+        QCOMPARE(phone->text(), QString("Phone access on · 2 devices"));
+        QCOMPARE(phone->accessibleName(), phone->text());
+        status->setPhoneControl(false, 0, {"project0"});
+        QCOMPARE(phone->text(), QString("Phone access on in project0"));
+        QVERIFY(phone->property("phoneActive").toBool());
+        QVERIFY(phone->toolTip().contains("project0"));
+
+        for (auto theme : {"Dark", "Light"}) {
+            UiTheme::apply(*qApp, theme);
+            for (bool active : {false, true}) {
+                status->setPhoneControl(active, active ? 1 : 0);
+                QApplication::processEvents();
+                QVERIFY(phone->isVisible());
+                // The bold on-state text must never be elided.
+                QTRY_VERIFY(phone->width() >= phone->sizeHint().width());
+                const QImage glyph = phone->icon().pixmap(20, 20).toImage();
+                int ink = 0;
+                for (int y = 0; y < glyph.height(); ++y)
+                    for (int x = 0; x < glyph.width(); ++x) {
+                        const auto pixel = glyph.pixelColor(x, y);
+                        ink += pixel.alpha() > 160 && contrast(pixel, qApp->palette().window().color()) >= 3;
+                    }
+                QVERIFY(ink >= 20);
+                snapshot(window, QString("phone-control-%1-%2").arg(theme, active ? "on" : "off"));
+            }
+        }
+    }
+    void projectSettingsGroupsAndDrafts()
+    {
+        ProjectSettingsDialog::Context ctx;
+        ctx.project = "project1";
+        ctx.endpoint = "127.0.0.1:8845";
+        ctx.robots = ctx.targets = {{"Robot 1", "robot0"}, {"Robot 2", "robot1"}};
+        ctx.devices = ctx.robots;
+        ctx.addresses = {{"This computer", "127.0.0.1"}};
+        ctx.zooms = QStringList{"100%", "125%"};
+        ProjectSettingsDialog::Values saved;
+        saved.zoom = "100%";
+        saved.address = "127.0.0.1";
+        saved.defaultRobot = "robot0";
+        ProjectSettingsDialog dialog(ctx, saved);
+        auto* tabs = dialog.findChild<QTabWidget*>();
+        QCOMPARE(tabs->count(), 3);
+        dialog.show();
+        for (int i = 0; i < tabs->count(); ++i) {
+            tabs->setCurrentIndex(i);
+            QApplication::processEvents();
+            snapshot(dialog, "project-settings-" + tabs->tabText(i));
+        }
+        QVERIFY(!dialog.findChild<QComboBox*>("projectSocketListenAddress")->isEnabled());
+        dialog.findChild<QComboBox*>("startupDevice")->setCurrentIndex(2);
+        dialog.findChild<QComboBox*>("deviceDensity")->setCurrentIndex(1);
+        dialog.findChild<QComboBox*>("defaultProgramRobot")->setCurrentIndex(1);
+        dialog.findChild<QComboBox*>("projectEditorZoom")->setCurrentIndex(1);
+        const auto draft = dialog.values();
+        QCOMPARE(draft.startupRobot, QString("robot1"));
+        QCOMPARE(draft.defaultRobot, QString("robot1"));
+        QCOMPARE(draft.zoom, QString("125%"));
+        QVERIFY(draft.compact);
+        dialog.reject();
+        ctx.editableTarget = false;
+        ProjectSettingsDialog reopened(ctx, saved);
+        QVERIFY(!reopened.findChild<QComboBox*>("defaultProgramRobot")->isEnabled());
+        QVERIFY(!reopened.values().compact);
+        QCOMPARE(reopened.values().defaultRobot, QString("robot0"));
+        reopened.findChild<QToolButton*>("configureProjectDevice")->menu()->actions().last()->trigger();
+        QCOMPARE(reopened.result(), int(QDialog::Accepted));
+        QCOMPARE(reopened.requestedDevice(), QString("robot1"));
+    }
+    void devicePillReadability()
+    {
+        DevicePillBar bar;
+        QVector<DevicePill> devices {
+            {"robot0", "Robot 1", "Robot 1 · Delta X 2", "Connected", DevicePill::Online},
+            {"encoder0", "Encoder 1", "Encoder 1", "Offline", DevicePill::Offline},
+            {"camera0", "Camera 1", "Camera 1 · Hikrobot", "Offline", DevicePill::Offline}
+        };
+        bar.show();
         for (const QString& theme : {QString("Dark"), QString("Light")}) {
             UiTheme::apply(*qApp, theme);
-            for (int w : {280, 380, 640}) {
-                list.resize(w, 230);
+            for (int width : {200, 380, 640}) {
+                bar.sync(devices, "robot0", false);
+                bar.resize(width, bar.sizeHint().height());
                 QApplication::processEvents();
-                const QRect r = list.visualItemRect(online);
-                QVERIFY(r.height() >= 65);
-                QVERIFY(list.visualItemRect(offline).top() > r.bottom());
-                QCOMPARE(list.itemAt(r.center()), online);
-                const QImage img = list.viewport()->grab().toImage();
-                // The primary action must remain visible and readable at every width.
-                const QColor accent = qApp->palette().color(QPalette::Highlight);
-                const QRect crop = r.intersected(img.rect());
-                int fill = 0;
-                for (int y = crop.center().y(); y <= crop.bottom(); ++y)
-                    for (int x = crop.left(); x <= crop.right(); ++x)
-                        fill += img.pixelColor(x, y) == accent;
-                QVERIFY(fill > 100);
-                snapshot(list, QString("device-rows-%1-%2").arg(theme).arg(w));
+                const int height = bar.tabRect(0).height();
+                QVERIFY(height > 20 && height < 48);
+                QCOMPARE(bar.tabRect(0).top(), bar.tabRect(2).top());
+                QTest::keyClick(&bar, Qt::Key_Right);
+                QCOMPARE(bar.tabData(bar.currentIndex()).toString(), QString("encoder0"));
+                QSignalSpy changes(&bar, &QTabBar::currentChanged);
+                devices[1].state = DevicePill::Online;
+                bar.sync(devices, "encoder0", true);
+                QCOMPARE(changes.count(), 0);
+                QCOMPARE(bar.currentIndex(), 1);
+                QVERIFY(bar.tabText(1).contains("encoder0"));
+                QVERIFY(bar.tabToolTip(0).contains("Delta X 2"));
+                QCOMPARE(bar.tabRect(1).height(), height);
+                snapshot(bar, QString("device-pills-%1-%2").arg(theme).arg(width));
             }
         }
     }
@@ -335,16 +533,17 @@ class UiThemeTest : public QObject
         QCOMPARE(blank.count(), 1);
         QTemporaryDir dir;
         const QString project = QUuid::createUuid().toString();
-        QVERIFY(ProgramStartPage::lastFile(project).isEmpty());
+        QVERIFY(ProgramStartPage::savedFiles(project).isEmpty());
         QFile file(dir.filePath("parts.gcode"));
         QVERIFY(file.open(QIODevice::WriteOnly));
         file.close();
         ProgramStartPage::rememberFile(project, file.fileName());
-        QCOMPARE(ProgramStartPage::lastFile(project), QFileInfo(file).absoluteFilePath());
-        QVERIFY(ProgramStartPage::lastFile(project + "other").isEmpty());
+        QCOMPARE(ProgramStartPage::savedFiles(project).value(0), QFileInfo(file).absoluteFilePath());
+        QVERIFY(ProgramStartPage::savedFiles(project + "other").isEmpty());
         QVERIFY(file.remove());
-        QVERIFY(ProgramStartPage::lastFile(project).isEmpty());
-        QSettings().remove("ProgramEditor/LastFile/" + project);
+        QCOMPARE(ProgramStartPage::savedFiles(project).value(0), QFileInfo(file).absoluteFilePath());
+        VariableManager::instance().removeVarScoped(project, "Program.Workers");
+        QVERIFY(ProgramStartPage::savedFiles(project).isEmpty());
     }
     void cropOverlayKeepsContrastAndOnlyShadesTheOutside_data()
     {
@@ -1005,7 +1204,7 @@ class UiThemeTest : public QObject
                 panel->resize(width, 650);
                 QTest::qWait(20);
                 QCOMPARE(panel->width(), width);
-                QVERIFY(ui.cbSelectedRobot->width() >= ui.cbSelectedRobot->sizeHint().width());
+                QVERIFY(ui.cbSelectedRobot->isHidden());
                 for (int index = 0; index < tabs->count(); ++index)
                 {
                     tabs->setCurrentIndex(index);

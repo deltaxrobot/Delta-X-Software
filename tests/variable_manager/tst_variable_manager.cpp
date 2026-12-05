@@ -4,6 +4,7 @@
 #include <future>
 
 #include "VariableManager.h"
+#include "QtMatrixCompat.h"
 
 class VariableManagerTest : public QObject
 {
@@ -21,6 +22,7 @@ private slots:
     void batchSnapshotsRemainAtomicUnderConcurrentAccess();
     void nonNumericCommaStringRemainsAString();
     void geometryPersistenceUsesExplicitTypeMetadata();
+    void transformAndFrameDetailsSurviveReload();
 
 private:
     const QString scopeA = "vm_test_a";
@@ -194,6 +196,22 @@ void VariableManagerTest::geometryPersistenceUsesExplicitTypeMetadata()
              QString("QRectF"));
     QCOMPARE(settings->value("__variable_types/" + scopeA + ".Vision.Warp").toString(),
              QString("QPolygonF"));
+}
+
+void VariableManagerTest::transformAndFrameDetailsSurviveReload()
+{
+    auto& variables = VariableManager::instance();
+    const QString key = "Geometry.Transforms.TrayToRobot";
+    const QTransform matrix(1,0,.01,0,1,0,10,20,1);
+    const QVariantMap frames{{"source","Tray"},{"sourceUnit","cm"},{"target","Robot"},{"targetUnit","mm"}};
+    variables.updateBatchScoped(scopeA, {{key, QVariant::fromValue(matrix)}, {key + ".Frames", frames}});
+    variables.saveToQSettings();
+    variables.updateVarScoped(scopeA, key, 0);
+    variables.updateVarScoped(scopeA, key + ".Frames", 0);
+    variables.loadFromQSettings();
+    QCOMPARE(variables.getVarScoped(scopeA, key).value<QTransform>(), matrix);
+    QCOMPARE(variables.getVarScoped(scopeA, key + ".Frames").toMap(), frames);
+    QVERIFY(!variables.getVarScoped(scopeB, key).isValid());
 }
 
 QTEST_MAIN(VariableManagerTest)

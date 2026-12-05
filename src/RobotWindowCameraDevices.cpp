@@ -10,7 +10,6 @@
 #include <QDoubleSpinBox>
 #include <QFormLayout>
 #include <QScopedValueRollback>
-#include <QScrollArea>
 #include <QSignalBlocker>
 #if defined(Q_OS_MACOS) && QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
 #include <QPermissions>
@@ -263,7 +262,7 @@ void RobotWindow::setupCameraDevices(QMenu* menu)
             selectInventoryDevice(id);
         });
     menu->addAction(tr("GigE / USB3 Vision camera"), this,
-                    [this] { showCameraDevice(industrialSetup); });
+                    [this] { selectInventoryDevice(industrialSetup); });
     menu->addAction(tr("Phone camera"), this,
                     [this]
                     {
@@ -279,19 +278,15 @@ void RobotWindow::setupCameraDevices(QMenu* menu)
     m_cameraDevicePage->setObjectName("cameraDevicePage");
     auto* root = new QVBoxLayout(m_cameraDevicePage);
     root->setContentsMargins(10, 6, 10, 8);
-    auto* back = new QToolButton(m_cameraDevicePage);
-    back->setText(tr("All devices"));
-    back->setArrowType(Qt::LeftArrow);
-    back->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    root->addWidget(back, 0, Qt::AlignLeft);
-    connect(back, &QToolButton::clicked, this, [this] { m_deviceNavigation->setCurrentIndex(0); });
-    m_cameraDeviceTitle = new QLabel(m_cameraDevicePage);
-    m_cameraDeviceTitle->setProperty("robotSectionTitle", true);
-    m_cameraDeviceTitle->setWordWrap(true);
-    root->addWidget(m_cameraDeviceTitle);
+    auto* connection = new QHBoxLayout;
     m_cameraDeviceState = new QLabel(m_cameraDevicePage);
     m_cameraDeviceState->setWordWrap(true);
-    root->addWidget(m_cameraDeviceState);
+    connection->addWidget(m_cameraDeviceState, 1);
+    m_cameraDeviceAction = new QPushButton(tr("Connect"), m_cameraDevicePage);
+    m_cameraDeviceAction->setObjectName("cameraDeviceConnect");
+    UiTheme::setControlRole(m_cameraDeviceAction, QStringLiteral("primary"));
+    connection->addWidget(m_cameraDeviceAction);
+    root->addLayout(connection);
 
     auto* form = new QFormLayout;
     form->setObjectName("cameraCaptureForm");
@@ -333,9 +328,6 @@ void RobotWindow::setupCameraDevices(QMenu* menu)
     });
     form->addRow(m_cameraReopenOnStartup);
     root->addLayout(form);
-    m_cameraDeviceAction = new QPushButton(tr("Connect"), m_cameraDevicePage);
-    m_cameraDeviceAction->setObjectName("cameraDeviceConnect");
-    UiTheme::setControlRole(m_cameraDeviceAction, QStringLiteral("primary"));
     m_cameraUseInDetector = new QPushButton(tr("Use in Vision"), m_cameraDevicePage);
     connect(m_cameraDeviceAction, &QPushButton::clicked, this, &RobotWindow::connectCameraDevice);
     connect(m_cameraUseInDetector, &QPushButton::clicked, this,
@@ -356,20 +348,18 @@ void RobotWindow::setupCameraDevices(QMenu* menu)
                 }
             });
     auto* actions = new QHBoxLayout;
-    actions->addWidget(m_cameraDeviceAction);
     actions->addWidget(m_cameraUseInDetector);
     actions->addStretch();
-    root->addLayout(actions);
-    if (m_industrialCameraPanel)
-    {
-        auto* scroll = new QScrollArea(m_cameraDevicePage);
-        scroll->setObjectName("industrialCameraControls");
-        scroll->setWidgetResizable(true);
-        scroll->setFrameShape(QFrame::NoFrame);
-        scroll->setWidget(m_industrialCameraPanel);
-        root->addWidget(scroll, 1);
+    if (m_industrialCameraPanel) {
+        // The provider owns its scrolling. A second resizable viewport here
+        // can recursively resize the same layout when this page becomes visible.
+        root->addWidget(m_industrialCameraPanel, 1);
+        m_industrialCameraPanel->hide();
     }
-    root->addStretch();
+    root->addLayout(actions);
+    auto* localSpacer = new QWidget(m_cameraDevicePage);
+    localSpacer->setObjectName("cameraLocalSpacer");
+    root->addWidget(localSpacer, 1);
 
     ui->cbSourceForImageProvider->hide();
     ui->fWebcamSource->hide();
@@ -467,11 +457,10 @@ void RobotWindow::showCameraDevice(const QString& id)
     m_cameraDeviceId = id;
     m_deviceNavigation->setCurrentWidget(m_cameraDevicePage);
     refreshCameraDevices();
-    if (cameraBackend(id) == industrial && m_industrialCameraPanel &&
-        m_liveIndustrialCamera.isEmpty())
+    if ((cameraBackend(id) == industrial || id == industrialSetup) && m_industrialCameraPanel)
     {
         const auto name =
-            VariableManager::instance().getVarScoped(ProjectName, id + ".DisplayName").toString();
+            id == industrialSetup ? QString() : VariableManager::instance().getVarScoped(ProjectName, id + ".DisplayName").toString();
         if (industrialCameraPlugin->metaObject()->indexOfMethod("SelectCameraByName(QString)") >= 0)
             QMetaObject::invokeMethod(industrialCameraPlugin, "SelectCameraByName",
                                       Q_ARG(QString, name));
@@ -531,18 +520,16 @@ void RobotWindow::refreshCameraDevices()
     const auto backend = cameraBackend(id);
     const bool vendor = backend == industrial || id == industrialSetup;
     const bool local = !vendor;
+    if (auto* spacer = m_cameraDevicePage->findChild<QWidget*>("cameraLocalSpacer"))
+        spacer->setVisible(local);
     const bool connected = id == m_liveVisionCamera || id == m_liveIndustrialCamera;
-    QString name;
-    for (const auto& camera : devices)
-        if (camera.id == id)
-            name = camera.name;
-    m_cameraDeviceTitle->setText(name.isEmpty() ? tr("GigE / USB3 Vision") : name);
+    const bool otherIndustrial = vendor && !m_liveIndustrialCamera.isEmpty() && id != m_liveIndustrialCamera;
+    m_cameraDeviceState->setVisible(local || !industrialCameraBackendAvailable || otherIndustrial);
     const bool busy = local && ((isCameraOpenPending && id != m_pendingCameraDevice) ||
                                 (!m_liveVisionCamera.isEmpty() && !connected));
     if (vendor && !industrialCameraBackendAvailable)
         m_cameraDeviceState->setText(industrialCameraBackendStatus);
-    else if (vendor && !m_liveIndustrialCamera.isEmpty() && id != m_liveIndustrialCamera &&
-             id != industrialSetup)
+    else if (otherIndustrial)
         m_cameraDeviceState->setText(tr("Another industrial camera is connected."));
     else
     {
@@ -557,7 +544,7 @@ void RobotWindow::refreshCameraDevices()
     if (auto* params = m_cameraDevicePage->findChild<QFormLayout*>("cameraCaptureForm"))
     {
         setFieldVisible(params, m_cameraWidth->parentWidget(), backend == usb);
-        setFieldVisible(params, m_cameraFps, local || (vendor && id != industrialSetup));
+        setFieldVisible(params, m_cameraFps, local);
         setFieldVisible(params, m_cameraReopenOnStartup, backend == usb);
     }
     const QSignalBlocker bw(m_cameraWidth), bh(m_cameraHeight), bf(m_cameraFps);
@@ -571,12 +558,12 @@ void RobotWindow::refreshCameraDevices()
     m_cameraDeviceAction->setText(connected ? tr("Disconnect") : tr("Connect"));
     m_cameraDeviceAction->setVisible(local);
     m_cameraDeviceAction->setEnabled(cameraEditsAllowed() && !busy && !isCameraOpenPending);
-    m_cameraUseInDetector->setVisible(id != industrialSetup);
+    m_cameraUseInDetector->setVisible(connected && id != industrialSetup);
     m_cameraUseInDetector->setEnabled(cameraEditsAllowed() && connected);
     if (connected && detectorInput() != id)
         m_cameraDeviceState->setText(m_cameraDeviceState->text() + tr(" · Not selected in Detector"));
-    if (auto* panel = m_cameraDevicePage->findChild<QScrollArea*>("industrialCameraControls"))
-        panel->setVisible(vendor);
+    if (m_industrialCameraPanel)
+        m_industrialCameraPanel->setVisible(vendor && !otherIndustrial && industrialCameraBackendAvailable);
 }
 
 void RobotWindow::refreshDetectorCameraRouting()

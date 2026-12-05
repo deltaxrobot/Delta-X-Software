@@ -26,8 +26,7 @@ RelativeMouseCapture::RelativeMouseCapture(QObject* parent)
     m_native->watchdog.setTimerType(Qt::PreciseTimer);
     connect(&m_native->watchdog, &QTimer::timeout, this, [this] {
         const auto& state = *m_native;
-        if (m_active && GetForegroundWindow() == state.window &&
-            (GetAsyncKeyState(VK_LBUTTON) & 0x8000))
+        if (m_active && GetForegroundWindow() == state.window)
             return;
         const bool absolute = state.absoluteInput;
         stop();
@@ -71,8 +70,7 @@ bool RelativeMouseCapture::start(QWidget* pad)
     const RAWINPUTDEVICE mouse{1, 2, 0, state.window}; // Foreground only; retain Qt mouse events.
     if (!RegisterRawInputDevices(&mouse, 1, sizeof(mouse))) return false;
     state.registered = true;
-    // Relative counts continue at screen edges. Qt retains its normal capture
-    // during the button press; no global cursor clipping or second grab.
+    // Relative counts continue at screen edges with the cursor free.
     m_active = true;
     qApp->installNativeEventFilter(this);
     state.watchdog.start();
@@ -109,9 +107,7 @@ bool RelativeMouseCapture::nativeEventFilter(const QByteArray& type, void* messa
                                      &input, &bytes, sizeof(RAWINPUTHEADER));
     if (read == UINT(-1) || read < sizeof(RAWINPUTHEADER) + sizeof(RAWMOUSE) || input.header.dwType != RIM_TYPEMOUSE)
         return false;
-    if (input.data.mouse.usButtonFlags & RI_MOUSE_LEFT_BUTTON_UP) {
-        m_active = false; // Defer unregistering Raw Input until after dispatch.
-    } else if (input.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) {
+    if (input.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE) {
         m_native->absoluteInput = true;
         m_active = false;
     } else {

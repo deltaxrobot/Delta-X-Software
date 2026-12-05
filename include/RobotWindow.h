@@ -2,6 +2,8 @@
 #define ROBOTWINDOW_H
 
 // ========== SYSTEM INCLUDES ==========
+class MouseJogPanel;
+
 #include <stdio.h>
 #include <optional>
 #include <random>
@@ -121,6 +123,7 @@ class PluginManager;
 class QGroupBox;
 class QToolButton;
 class QTabBar;
+class DevicePillBar;
 
 namespace Ui {
     class RobotWindow;
@@ -210,7 +213,7 @@ public:
     void closeEvent(QCloseEvent *event);
     // An empty closeQuestion skips the yes/no question when no program is unsaved.
     static bool confirmCloseWithPrograms(QWidget* parent, const QList<RobotWindow*>& projects,
-                                         const QString& title, const QString& closeQuestion);
+                                         const QString& title, const QString& closeQuestion, bool saveNow = false);
 
     // ========== PUBLIC MEMBER VARIABLES ==========
     SocketConnectionManager* ConnectionManager;
@@ -231,6 +234,10 @@ public:
     bool isCameraLoaded = false;  // Track camera state internally
     
     QString ProjectName = "project0";
+    QString serverEndpoint() const { return m_serverEndpoint; }
+    // Phone access of this project, as last reported by its web server.
+    bool phoneControlActive() const { return m_phoneControlActive; }
+    int phoneControlDeviceCount() const { return int(m_phoneDevices.size()); }
     QString m_lastPositionVariableName;
     QString ProjectTitile = "Project 0";
     int DefaultBaudrate = DEFAULT_BAUDRATE;
@@ -284,6 +291,7 @@ public slots:
     QString cellStateName() const;
     QString cellFaultReason() const;
     bool robotConnected() const;
+    bool hasActiveProjectWork() const;
     bool canRestartForUpdate() const;
     void ActivateButtonByName(const QString &buttonName);
     void ActiveWidgetByName(QString type, QString name, QString action);
@@ -492,6 +500,9 @@ public slots:
 #endif
 
 signals:
+    void projectSettingsRequested(const QString& projectLabel);
+    void webControlRequested();
+    void phoneControlStateChanged();
     // ========== DEVICE SIGNALS ==========
     void ChangeDeviceState(QString deviceName, bool isOpen, QString address, int baudrate = 0);
     void Send(int device, QString msg);
@@ -551,7 +562,6 @@ private:
     void setupResponsiveShell();
     void updateResponsiveLayout();
     void setDeviceDockVisible(bool visible, bool userInitiated = false);
-    void setSystemBarVisible(bool visible, bool userInitiated = false);
     void updateShellToggleState();
     void applyWorkspaceSplit();
     void loadDeviceInventory();
@@ -591,7 +601,7 @@ private:
     QWidget* m_cameraDevicePage = nullptr;
     QPointer<QWidget> m_industrialCameraPanel;
     QComboBox* m_detectorCamera = nullptr;
-    QLabel *m_cameraDeviceTitle = nullptr, *m_cameraDeviceState = nullptr, *m_calibrationCamera = nullptr;
+    QLabel *m_cameraDeviceState = nullptr, *m_calibrationCamera = nullptr;
     QCheckBox* m_cameraReopenOnStartup = nullptr;
     QPushButton *m_cameraDeviceAction = nullptr, *m_cameraUseInDetector = nullptr;
     QPushButton* m_detectorTrackingButton = nullptr;
@@ -670,6 +680,7 @@ private:
     void updateCameraProfile();
     void selectInventoryDevice(const QString& id);
     QComboBox* deviceSelector(int type) const;
+    void updateConnectionSummary(const QString& id, const QString& port);
     void loadConveyorSettings();
     int conveyorProfile(const QString& conveyor) const;
     void updateConveyorControls();
@@ -680,11 +691,10 @@ private:
     void buildGeometryPages();
     void setupGeometryPointList();
     QStackedWidget* m_geometryPages = nullptr;
-    QComboBox* m_geometryMethod = nullptr;
-    bool saveGeometryVariable(const QString& category, const QString& name, const QVariant& value);
+    bool saveGeometryVariable(const QString& category, const QString& name, const QVariant& value,
+                              const QVariantMap& details = {});
     class HomographyEditorState;
-    void setupHomographyEditor();
-    HomographyEditorState* createHomographyEditor(QWidget* pane, QComboBox* method, QDialog* quickDialog = nullptr);
+    HomographyEditorState* createHomographyEditor(QWidget* pane, QComboBox* method, QDialog* quickDialog);
     bool mappingInputAvailable(const HomographyEditorState* editor) const;
     bool mappingFrameIsCurrent(const HomographyEditorState* editor) const;
     void restoreCalibrationPreview(HomographyEditorState* editor);
@@ -698,7 +708,6 @@ private:
     void resetHomographyDraft(HomographyEditorState* editor);
     void selectHomographyReference(HomographyEditorState* editor, int index);
     void showHomographyVerification(HomographyEditorState* editor, const QPointF& pixel);
-    HomographyEditorState* m_homographyEditor = nullptr;
     HomographyEditorState* m_detectorXYEditor = nullptr;
     void setupProgressiveDisclosure();
     void setupDetectorWorkspace(QWidget* toolbar);
@@ -823,11 +832,14 @@ private:
     DeltaXPlugin* industrialCameraPlugin = nullptr;
     bool industrialCameraBackendAvailable = false;
     QString industrialCameraBackendStatus;
+    MouseJogPanel* m_mouseJog = nullptr;
     bool m_selectedRobotConnected = false;
 
     // Responsive application shell
     QToolButton* m_deviceDockToggle = nullptr;
-    QToolButton* m_systemBarToggle = nullptr;
+    QString m_serverEndpoint;
+    bool m_phoneControlActive = false;
+    QJsonArray m_phoneDevices;
     QTabWidget* m_programModes = nullptr;
     QWidget* m_programPage = nullptr;
     QStackedWidget* m_programEditorStack = nullptr;
@@ -838,12 +850,10 @@ private:
     QSet<QString> m_scanningConveyors;
     QHash<QString, QString> m_inventoryPorts;
     QSet<QString> m_onlineDevices;
-    QTreeWidget* m_inventoryList = nullptr;
+    DevicePillBar* m_devicePills = nullptr;
+    QString m_activeInventoryId;
     QStackedWidget* m_deviceNavigation = nullptr;
-    QToolButton* m_inventoryBack = nullptr;
-    QLabel* m_activeDeviceStatus = nullptr;
     bool m_deviceDockUserOverride = false;
-    bool m_systemBarUserOverride = false;
 
     // Widget Pointers
     QList<QLabel*>* lbInputValues;

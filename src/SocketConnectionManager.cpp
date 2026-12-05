@@ -6,7 +6,9 @@
 #include <QSettings>
 #include <QTimer>
 #include <QUuid>
+#include <algorithm>
 #include <memory>
+#include <utility>
 #include <QtMath>
 #include <cctype>
 #include <cmath>
@@ -136,6 +138,10 @@ SocketConnectionManager::SocketConnectionManager(const QString &address, int por
     connect(WebServer, &QTcpServer::newConnection, this, [this] { newWebClientConnected(WebServer, false); });
     m_phoneServer = new QTcpServer(this);
     connect(m_phoneServer, &QTcpServer::newConnection, this, [this] { newWebClientConnected(m_phoneServer, true); });
+    // Sessions also expire when no request arrives, so the desktop list stays current.
+    m_phoneExpiry = new QTimer(this);
+    m_phoneExpiry->setInterval(15000);
+    connect(m_phoneExpiry, &QTimer::timeout, this, [this] { pruneWebSessions(true); });
 
     BlocklyServer = new QTcpServer(this);
     const bool legacyBlocklyEnabled = QSettings().value(
@@ -321,6 +327,26 @@ QString webNonce()
     return QString::fromLatin1(QUuid::createUuid().toRfc4122().toHex());
 }
 
+// A short label for the paired-device list. It is only a hint for the
+// operator; the browser chooses what it reports.
+QString webDeviceName(const QByteArray& agent)
+{
+    static const std::pair<const char*, const char*> names[] = {
+        {"iPhone", "iPhone"}, {"iPad", "iPad"}, {"Android", "Android"}, {"Windows", "Windows PC"},
+        {"Macintosh", "Mac"}, {"CrOS", "Chromebook"}, {"Linux", "Linux"}};
+    for (const auto& [token, name] : names)
+        if (agent.contains(token))
+            return QString::fromLatin1(name);
+    return QStringLiteral("Browser");
+}
+
+QString webPeerAddress(const QHostAddress& peer)
+{
+    bool ipv4 = false;
+    const auto address = peer.toIPv4Address(&ipv4);
+    return ipv4 ? QHostAddress(address).toString() : peer.toString();
+}
+
 void sendHttp(QTcpSocket* socket, const QByteArray& status, const QByteArray& mime, const QByteArray& body,
               const QByteArray& extraHeaders = {})
 {
@@ -368,18 +394,79 @@ QUrl SocketConnectionManager::enablePhoneControl(const QHostAddress& address)
         return m_phoneWeb.url;
     disablePhoneControl();
     m_phoneWeb.url = startWebEndpoint(m_phoneServer, address, quint16(m_localWeb.url.port(5000)));
+    if (!m_phoneWeb.url.isEmpty()) {
+        m_phoneExpiry->start();
+        notifyPhoneControl();
+    }
     return m_phoneWeb.url;
 }
 
 void SocketConnectionManager::disablePhoneControl()
 {
+    const bool wasActive = phoneControlActive();
     m_phoneServer->close();
+    m_phoneExpiry->stop();
     const auto sessions = m_phoneWeb.sessions.keys();
     m_phoneWeb = {};
     for (const auto& session : sessions)
         emit controlSessionEnded(session);
     for (auto* socket : m_phoneServer->findChildren<QTcpSocket*>(QString(), Qt::FindDirectChildrenOnly))
         socket->abort();
+    if (wasActive)
+        notifyPhoneControl();
+}
+
+QJsonArray SocketConnectionManager::phoneControlDevices() const
+{
+    QList<const WebSession*> sessions;
+    for (const auto& session : m_phoneWeb.sessions)
+        sessions.append(&session);
+    std::sort(sessions.begin(), sessions.end(), [](const auto* a, const auto* b) { return a->id < b->id; });
+    QJsonArray devices;
+    for (const auto* session : std::as_const(sessions))
+        devices.append(QJsonObject{{"id", QString::number(session->id)},
+                                   {"name", session->name},
+                                   {"address", session->address},
+                                   {"paired", session->paired.toString(Qt::ISODate)}});
+    return devices;
+}
+
+bool SocketConnectionManager::endPhoneSession(const QString& id)
+{
+    for (auto it = m_phoneWeb.sessions.begin(); it != m_phoneWeb.sessions.end(); ++it) {
+        if (QString::number(it->id) != id)
+            continue;
+        const auto session = it.key();
+        m_phoneWeb.sessions.erase(it);
+        emit controlSessionEnded(session);
+        notifyPhoneControl();
+        return true;
+    }
+    return false;
+}
+
+void SocketConnectionManager::pruneWebSessions(bool phone)
+{
+    auto& endpoint = phone ? m_phoneWeb : m_localWeb;
+    const auto now = m_webClock.elapsed();
+    bool changed = false;
+    for (auto it = endpoint.sessions.begin(); it != endpoint.sessions.end();) {
+        if (it->expiry <= now) {
+            const auto ended = it.key();
+            it = endpoint.sessions.erase(it);
+            emit controlSessionEnded(ended);
+            changed = true;
+        } else {
+            ++it;
+        }
+    }
+    if (phone && changed)
+        notifyPhoneControl();
+}
+
+void SocketConnectionManager::notifyPhoneControl()
+{
+    emit phoneControlChanged(phoneControlActive(), phoneControlDevices());
 }
 
 QUrl SocketConnectionManager::issueControlPairingLink(bool phone)
@@ -465,15 +552,7 @@ void SocketConnectionManager::newWebClientConnected(QTcpServer* server, bool pho
                     return;
                 }
                 const auto now = m_webClock.elapsed();
-                for (auto it = endpoint.sessions.begin(); it != endpoint.sessions.end();) {
-                    if (it.value() <= now) {
-                        const auto ended = it.key();
-                        it = endpoint.sessions.erase(it);
-                        emit controlSessionEnded(ended);
-                    } else {
-                        ++it;
-                    }
-                }
+                pruneWebSessions(phone);
                 // Cookies do not isolate ports. Name each project's cookie by port.
                 const auto cookie = "DeltaWeb_" + QByteArray::number(endpoint.url.port()) + '=';
                 const QByteArray cookieFlags = "; Path=/api/v1/; HttpOnly; SameSite=Strict; Max-Age=";
@@ -492,11 +571,16 @@ void SocketConnectionManager::newWebClientConnected(QTcpServer* server, bool pho
                     }
                     endpoint.pairingCode.clear();
                     const auto session = webNonce();
-                    endpoint.sessions.insert(session, now + sessionLifetimeSeconds * 1000);
+                    endpoint.sessions.insert(session, {now + sessionLifetimeSeconds * 1000, ++m_webSessionId,
+                                                       webDeviceName(headers.value("user-agent")),
+                                                       webPeerAddress(socket->peerAddress()),
+                                                       QDateTime::currentDateTime()});
                     sendHttp(socket, "200 OK", "application/json", success,
                              "Set-Cookie: " + cookie + session.toLatin1() + cookieFlags +
                              QByteArray::number(sessionLifetimeSeconds) + "\r\n");
                     emit controlPairingRedeemed(phone);
+                    if (phone)
+                        notifyPhoneControl();
                     return;
                 }
                 QString session;
@@ -505,7 +589,11 @@ void SocketConnectionManager::newWebClientConnected(QTcpServer* server, bool pho
                     if (field.startsWith(cookie)) { session = QString::fromLatin1(field.mid(cookie.size())); break; }
                 }
                 if (path == "/api/v1/session/end") {
-                    if (endpoint.sessions.remove(session)) emit controlSessionEnded(session);
+                    if (endpoint.sessions.remove(session)) {
+                        emit controlSessionEnded(session);
+                        if (phone)
+                            notifyPhoneControl();
+                    }
                     sendHttp(socket, "200 OK", "application/json", success,
                              "Set-Cookie: " + cookie + cookieFlags + "0\r\n");
                     return;
@@ -519,6 +607,29 @@ void SocketConnectionManager::newWebClientConnected(QTcpServer* server, bool pho
                 connect(socket, &QObject::destroyed, this, [this, ticket] { m_webRequests.remove(ticket); });
                 emit controlRequest(ticket, request.object(), QDeadlineTimer(350, Qt::PreciseTimer).deadlineNSecs(), session);
                 return;
+            }
+            if (method == "GET" && path == "/feeder") {
+                sendHttp(socket, "308 Permanent Redirect", "text/plain", {}, "Location: /feeder/\r\n");
+                return;
+            }
+            if (method == "GET" && (path == "/feeder/" || path == "/feeder/feeder.css" ||
+                                    path == "/feeder/feeder.js" || path == "/feeder/feeder-physics.mjs" ||
+                                    path == "/feeder/feeder-view.mjs" ||
+                                    path == "/feeder/vendor/cannon-es-0.20.0.mjs" ||
+                                    path == "/feeder/vendor/Cannon-LICENSE.txt")) {
+                const auto asset = path == "/feeder/" ? QByteArray("/feeder/index.html") : path;
+                const QByteArray mime = asset.endsWith(".css") ? "text/css; charset=utf-8" :
+                                        (asset.endsWith(".js") || asset.endsWith(".mjs")) ?
+                                            "application/javascript; charset=utf-8" :
+                                        asset.endsWith(".txt") ? "text/plain; charset=utf-8" :
+                                                               "text/html; charset=utf-8";
+                QFile file(QStringLiteral(":") + QString::fromLatin1(asset));
+                if (file.open(QIODevice::ReadOnly)) {
+                    sendHttp(socket, "200 OK", mime, file.readAll(),
+                             "Content-Security-Policy: default-src 'none'; script-src 'self'; "
+                             "style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n");
+                    return;
+                }
             }
             const bool legacyLocal = !phone && socket->peerAddress().isLoopback() &&
                 QSettings().value(QStringLiteral("PluginSystem/EnableLegacyBlocklyServer"), false).toBool();

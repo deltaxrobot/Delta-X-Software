@@ -117,6 +117,8 @@ private slots:
     void invalidExpressionsAndParametersFaultBeforeDevice_data();
     void invalidExpressionsAndParametersFaultBeforeDevice();
     void strictMathAndExpressionForRemainCompatible();
+    void savedFrameTransformMapsInGScript();
+    void documentedTrayPreviewSendsNoDeviceCommands();
     void runtimeFaultIncludesCallContext();
     void parenthesizedZeroArgumentPrimitives();
     void correlatedTrackingRejectsStoppedRunResults();
@@ -815,6 +817,45 @@ void GScriptRuntimeTest::strictMathAndExpressionForRemainCompatible()
     QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::Completed);
     QCOMPARE(VariableManager::instance().getVarScoped(scope, "Literal").toString(), "UnknownName");
     QCOMPARE(VariableManager::instance().getVarScoped(scope, "Quoted").toString(), "1 / 0");
+}
+
+void GScriptRuntimeTest::documentedTrayPreviewSendsNoDeviceCommands()
+{
+    QFile file(QFINDTESTDATA("../../script-example/robot-workshop/05-tray-to-robot-preview.gcode"));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    GcodeScript script;
+    script.ProjectName = scope;
+    script.ID = "help_preview";
+    auto& vars = VariableManager::instance();
+    vars.updateBatchScoped(scope, {{"Geometry.Points.PickPositions.Count", 1},
+        {"Geometry.Points.PickPositions.0.X", 5}, {"Geometry.Points.PickPositions.0.Y", 6},
+        {"Geometry.Transforms.TrayToRobot", QVariant::fromValue(QTransform(0,1,0,-1,0,0,100,200,1))}});
+    QSignalSpy sent(&script, &GcodeScript::SendGcodeToDevice);
+    script.ExecuteGcode(QString::fromUtf8(file.readAll()), GcodeScript::BEGIN);
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::Completed);
+    QCOMPARE(vars.getVarScoped(scope, "Learn.RobotXY").toPointF(), QPointF(94,205));
+    QCOMPARE(sent.count(), 0);
+}
+
+void GScriptRuntimeTest::savedFrameTransformMapsInGScript()
+{
+    GcodeScript script;
+    script.ProjectName = scope;
+    script.ID = "frame_map";
+    auto& vars = VariableManager::instance();
+    vars.updateVarScoped(scope, "Geometry.Transforms.TrayToRobot",
+        QVariant::fromValue(QTransform(0,1,0,-1,0,0,100,200,1)));
+    script.ExecuteGcode("#Input.Tray = (4,3)\n"
+                        "#A = #Geometry.Transforms.TrayToRobot.Map(#Input.Tray)\n"
+                        "#B = #Geometry.Transforms.TrayToRobot.Map(2 + 2,3)\n", GcodeScript::BEGIN);
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::Completed);
+    QCOMPARE(vars.getVarScoped(scope, "A").toPointF(), QPointF(97,204));
+    QCOMPARE(vars.getVarScoped(scope, "B").toPointF(), QPointF(97,204));
+    vars.updateVarScoped(scope, "Geometry.Transforms.Planar",
+        QVariant::fromValue(QTransform(1,0,0.1,0,1,0,0,0,1)));
+    script.ExecuteGcode("#AtInfinity = #Geometry.Transforms.Planar.Map(-10,5)\n", GcodeScript::BEGIN);
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::Faulted);
+    QVERIFY(!vars.getVarScoped(scope, "AtInfinity").isValid());
 }
 
 void GScriptRuntimeTest::runtimeFaultIncludesCallContext()

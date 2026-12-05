@@ -125,8 +125,8 @@ public:
     void loadSettings();
     void saveSettings();
     void resetToDefaults();
-    void backupSettings(const QString& backupPath = "");
-    void restoreSettings(const QString& backupPath);
+    bool backupSettings(const QString& backupPath = "", QString* error = nullptr);
+    bool restoreSettings(const QString& backupPath, QString* error = nullptr);
     
     // Utility functions
     QStringList getSettingsCategories() const;
@@ -148,7 +148,7 @@ private:
     
     // Private methods
     void loadCategory(const QString& category);
-    void saveCategory(const QString& category);
+    void saveCategory(const QString& category, QSettings& settings);
     void setDefaults();
     QString getSettingsFilePath() const;
     QString getBackupFilePath() const;

@@ -43,10 +43,8 @@ public:
     using QObject::QObject;
     QComboBox* method = nullptr;
     QDialog* quickDialog = nullptr;
-    QLineEdit* name = nullptr;
     QString targetKey;
     quint64 targetEpoch = 0;
-    bool isQuick() const { return quickDialog != nullptr; }
     bool similarity() const { return method->currentIndex() == 1; }
     int referenceCount() const { return similarity() ? 2 : 4; }
     HomographyImageView* image = nullptr;
@@ -55,7 +53,6 @@ public:
     QToolButton* clear = nullptr;
     QLabel* source = nullptr;
     QLabel* status = nullptr;
-    QPushButton* save = nullptr;
     QPushButton* apply = nullptr;
     QCheckBox* flip = nullptr;
     QLabel* mapped = nullptr;
@@ -63,7 +60,7 @@ public:
     QLabel* matrix = nullptr;
     QLineEdit *actualX = nullptr, *actualY = nullptr;
     QDoubleSpinBox* tolerance = nullptr;
-    QString sourceKey, savedName, errorText;
+    QString sourceKey, errorText;
     bool waiting = false, resumePreview = false, solved = false, applied = false;
     quint64 ticket = 0, epoch = 0, revision = 0, captureRevision = 0;
     int selected = 0;
@@ -74,30 +71,6 @@ public:
     std::array<QLabel*, 4> pixels{};
     std::array<QLineEdit*, 4> x{}, y{};
 };
-
-void RobotWindow::setupHomographyEditor()
-{
-    if (m_homographyEditor) return;
-    auto* pane = new QWidget(ui->gbCameraObject_3);
-    ui->gbCameraObject_3->setTitle(tr("Camera-to-Robot Mapping"));
-    ui->gbCameraObject_3->setChecked(true);
-    ui->gbCameraObject_3->setCheckable(false);
-    ui->verticalLayout_65->removeWidget(ui->frame_20);
-    ui->frame_20->hide();
-    ui->verticalLayout_65->addWidget(pane);
-    auto* editor = m_homographyEditor = createHomographyEditor(pane, m_geometryMethod);
-    const auto maybeCapture = [this, editor] {
-        if (ui->twModule->currentWidget() != ui->tPointTool || m_geometryPages->currentIndex() != 2 ||
-            m_geometryMethod->currentIndex() >= 2)
-            return;
-        refreshMappingEditor(editor);
-        if (!mappingFrameIsCurrent(editor))
-            captureGeometryImage(editor);
-    };
-    connect(ui->twModule, &QTabWidget::currentChanged, editor, maybeCapture);
-    connect(m_geometryPages, &QStackedWidget::currentChanged, editor, maybeCapture);
-    connect(m_geometryMethod, qOverload<int>(&QComboBox::currentIndexChanged), editor, maybeCapture);
-}
 
 void RobotWindow::openDetectorXYCalibration()
 {
@@ -143,18 +116,11 @@ RobotWindow::HomographyEditorState* RobotWindow::createHomographyEditor(
     auto* editor = new HomographyEditorState(pane);
     editor->method = method;
     editor->quickDialog = quickDialog;
-    if (editor->isQuick()) {
-        editor->targetKey = sceneVisionKey();
-        editor->targetEpoch = m_cameraInputEpoch;
-        for (int i = 0; i < 4; ++i) {
-            editor->x[i] = new QLineEdit(pane);
-            editor->y[i] = new QLineEdit(pane);
-        }
-    } else {
-        editor->x = {ui->lePerspectiveDestinationPoint1X, ui->lePerspectiveDestinationPoint2X,
-                     ui->lePerspectiveDestinationPoint3X, ui->lePerspectiveDestinationPoint4X};
-        editor->y = {ui->lePerspectiveDestinationPoint1Y, ui->lePerspectiveDestinationPoint2Y,
-                     ui->lePerspectiveDestinationPoint3Y, ui->lePerspectiveDestinationPoint4Y};
+    editor->targetKey = sceneVisionKey();
+    editor->targetEpoch = m_cameraInputEpoch;
+    for (int i = 0; i < 4; ++i) {
+        editor->x[i] = new QLineEdit(pane);
+        editor->y[i] = new QLineEdit(pane);
     }
     auto* layout = new QVBoxLayout(pane);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -262,7 +228,7 @@ RobotWindow::HomographyEditorState* RobotWindow::createHomographyEditor(
     check->addWidget(editor->error, 3, 0, 1, 2);
     options->addLayout(check);
 
-    if (!editor->isQuick()) {
+    {
         auto* matrixButton = new QToolButton(inspector);
         matrixButton->setCheckable(true);
         matrixButton->setText(tr("Matrix"));
@@ -285,44 +251,12 @@ RobotWindow::HomographyEditorState* RobotWindow::createHomographyEditor(
     editor->status->setWordWrap(true);
     editor->status->setObjectName("homographyStatus");
     layout->addWidget(editor->status);
-    if (editor->isQuick()) {
-        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, pane);
-        editor->apply = buttons->addButton(tr("Apply mapping"), QDialogButtonBox::ApplyRole);
-        editor->apply->setObjectName("detectorXYApplyMapping");
-        editor->apply->setToolTip(tr("Apply the verified XY mapping to the selected camera and job."));
-        connect(buttons, &QDialogButtonBox::rejected, quickDialog, &QDialog::reject);
-        layout->addWidget(buttons);
-    } else {
-        auto* actions = new QGridLayout;
-        actions->addWidget(new QLabel(tr("Transform name"), pane), 0, 0);
-        editor->name = ui->lePointMatrixName;
-        editor->name->setText(QStringLiteral("CameraToRobot"));
-        editor->name->setMaxLength(48);
-        actions->addWidget(editor->name, 0, 1);
-        editor->name->show();
-        actions->setColumnStretch(1, 1);
-        editor->save = new QPushButton(tr("Save as variable"), pane);
-        editor->save->setObjectName("geometrySaveTransform");
-        editor->save->setToolTip(tr("Write a Geometry.Transforms variable without changing the Detector."));
-        editor->apply = new QPushButton(tr("Use in Vision"), pane);
-        editor->apply->setObjectName("geometryUseInDetector");
-        editor->apply->setToolTip(tr("Use the saved, verified mapping for this camera and job."));
-        actions->addWidget(editor->save, 1, 0);
-        actions->addWidget(editor->apply, 1, 1, Qt::AlignLeft);
-        layout->addLayout(actions);
-        connect(editor->name, &QLineEdit::textChanged, editor, [this, editor] { refreshMappingEditor(editor); });
-        connect(editor->save, &QPushButton::clicked, editor, [this, editor] {
-            const auto name = editor->name->text().trimmed();
-            const auto transform = editor->transform;
-            if (!editor->solved || !mappingFrameIsCurrent(editor) ||
-                !saveGeometryVariable("Transforms", name, QVariant::fromValue(transform)))
-                return;
-            if (!editor->solved || editor->transform != transform || !mappingFrameIsCurrent(editor)) return;
-            editor->savedName = name;
-            ui->leTestMatrixName->setText(QStringLiteral("Geometry.Transforms.") + name);
-            refreshMappingEditor(editor);
-        });
-    }
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, pane);
+    editor->apply = buttons->addButton(tr("Apply mapping"), QDialogButtonBox::ApplyRole);
+    editor->apply->setObjectName("detectorXYApplyMapping");
+    editor->apply->setToolTip(tr("Apply the verified XY mapping to the selected camera and job."));
+    connect(buttons, &QDialogButtonBox::rejected, quickDialog, &QDialog::reject);
+    layout->addWidget(buttons);
     UiTheme::setControlRole(editor->apply, QStringLiteral("primary"));
 
     connect(fit, &QToolButton::clicked, editor->image, &HomographyImageView::fitFrame);
@@ -405,7 +339,7 @@ bool RobotWindow::mappingInputAvailable(const HomographyEditorState* editor) con
     const auto key = sceneVisionKey();
     return CameraInstance && m_imagePipelineController && !key.isEmpty() && !m_detectorBackend.isEmpty() &&
         m_detectorBackend != QStringLiteral("Offline") && cameraEditsAllowed() && !m_detectorTracking &&
-        (!editor->isQuick() || (editor->targetKey == key && editor->targetEpoch == m_cameraInputEpoch));
+        editor->targetKey == key && editor->targetEpoch == m_cameraInputEpoch;
 }
 
 bool RobotWindow::mappingFrameIsCurrent(const HomographyEditorState* editor) const
@@ -425,11 +359,6 @@ void RobotWindow::captureGeometryImage(HomographyEditorState* editor)
 {
     if (!editor || editor->waiting || !mappingInputAvailable(editor))
         return;
-    const auto* other = editor->isQuick() ? m_homographyEditor : m_detectorXYEditor;
-    if (other && other->waiting) {
-        editor->status->setText(tr("Another image capture is finishing. Try Capture image again."));
-        return;
-    }
     editor->resumePreview = CameraTimer.isActive();
     if (editor->resumePreview) StartContinuousCapture(false);
     editor->waiting = true;
@@ -452,7 +381,6 @@ void RobotWindow::captureGeometryImage(HomographyEditorState* editor)
 
 void RobotWindow::refreshHomographyEditor()
 {
-    refreshMappingEditor(m_homographyEditor);
     refreshMappingEditor(m_detectorXYEditor);
 }
 
@@ -460,13 +388,10 @@ void RobotWindow::refreshMappingEditor(HomographyEditorState* editor)
 {
     if (!editor || !m_imagePipelineController) return;
     const bool editable = cameraEditsAllowed() && !m_detectorTracking;
-    const bool targetChanged = editor->isQuick() &&
-        (editor->targetKey != sceneVisionKey() || editor->targetEpoch != m_cameraInputEpoch);
+    const bool targetChanged = editor->targetKey != sceneVisionKey() || editor->targetEpoch != m_cameraInputEpoch;
     const bool available = mappingInputAvailable(editor);
     const bool currentFrame = mappingFrameIsCurrent(editor);
     const bool ready = available && currentFrame && !editor->waiting;
-    const QString name = editor->name ? editor->name->text().trimmed() : QString();
-    const bool saved = !editor->savedName.isEmpty() && name == editor->savedName;
     if (!targetChanged)
         editor->source->setText(tr("%1 · %2 → Robot 1 · Work XY").arg(
             m_detectorCamera ? m_detectorCamera->currentText() : tr("No camera"), ui->cbSelectedDetecting->currentText()));
@@ -484,10 +409,8 @@ void RobotWindow::refreshMappingEditor(HomographyEditorState* editor)
     editor->verify->setEnabled(ready && editor->solved);
     editor->actualX->setEnabled(ready && editor->checkPixel.has_value());
     editor->actualY->setEnabled(ready && editor->checkPixel.has_value());
-    if (editor->save) editor->save->setEnabled(ready && editor->solved && !name.isEmpty());
-    const auto workflow = editor->isQuick() ? GeometryCheck::Workflow::QuickCalibration : GeometryCheck::Workflow::NamedTransform;
     editor->apply->setEnabled(ready && editor->solved && !editor->applied &&
-        GeometryCheck::canApply(editor->check, workflow, saved));
+        GeometryCheck::canApply(editor->check, GeometryCheck::Workflow::QuickCalibration, false));
     if (targetChanged)
         editor->status->setText(tr("Detector input changed. Close and reopen Calibrate XY."));
     else if (!editable)
@@ -502,15 +425,14 @@ void RobotWindow::refreshMappingEditor(HomographyEditorState* editor)
         editor->status->setText(tr("Click a mark not used to solve the transform."));
     else if (!editor->errorText.isEmpty())
         editor->status->setText(editor->errorText);
-    else if (editor->isQuick() && editor->check.passes)
+    else if (editor->check.passes)
         editor->status->setText(tr("Verification passed. Apply the mapping to this detector."));
-    else if (editor->isQuick() && editor->check.error)
+    else if (editor->check.error)
         editor->status->setText(tr("Check the measured XY and reference marks before applying."));
-    else if (editor->isQuick() && editor->checkPixel && editor->check.mapped && !editor->check.error)
+    else if (editor->checkPixel && editor->check.mapped && !editor->check.error)
         editor->status->setText(tr("Enter the measured robot XY of the check point."));
     else if (editor->solved)
-        editor->status->setText(saved ? tr("Saved as a variable. Detector unchanged.")
-                                      : tr("Draft transform. Verify it on an independent mark."));
+        editor->status->setText(tr("Draft transform. Verify it on an independent mark."));
     else if (!editor->image->reference(editor->selected))
         editor->status->setText(tr("Click reference %1 on the image.").arg(editor->selected + 1));
     else
@@ -542,8 +464,7 @@ void RobotWindow::resetHomographyDraft(HomographyEditorState* editor)
 
 void RobotWindow::clearHomographyImage()
 {
-    for (auto* editor : {m_homographyEditor, m_detectorXYEditor}) {
-        if (!editor) continue;
+    if (auto* editor = m_detectorXYEditor) {
         const auto key = editor->sourceKey;
         const auto epoch = editor->epoch;
         // Routing may clear the frame just before advancing the epoch. Resume
@@ -565,7 +486,6 @@ void RobotWindow::clearHomographyImage()
 void RobotWindow::solveGeometryDraft(HomographyEditorState* editor)
 {
     editor->solved = editor->applied = false;
-    editor->savedName.clear();
     editor->errorText.clear();
     editor->checkPixel.reset();
     editor->verify->setChecked(false);
@@ -650,17 +570,6 @@ void RobotWindow::applyGeometryMapping(HomographyEditorState* editor)
     if (!editor->apply->isEnabled())
         return;
     auto& vars = VariableManager::instance();
-    QString namedKey;
-    if (!editor->isQuick()) {
-        namedKey = QStringLiteral("Geometry.Transforms.") + editor->savedName;
-        const auto saved = vars.getVarScoped(ProjectName, namedKey);
-        if (!saved.canConvert<QTransform>() || saved.value<QTransform>() != editor->transform) {
-            editor->savedName.clear();
-            refreshMappingEditor(editor);
-            editor->status->setText(tr("The saved variable changed. Save the draft again before applying."));
-            return;
-        }
-    }
     const auto size = editor->image->frameSize();
     const bool similarity = editor->similarity();
     const auto kind = similarity ? SceneMappingKind::Similarity : SceneMappingKind::Homography;
@@ -675,7 +584,7 @@ void RobotWindow::applyGeometryMapping(HomographyEditorState* editor)
     }
     const auto prefix = ui->cbSelectedDetecting->currentText() + ".Calibration.Mapping.";
     QHash<QString, QVariant> values{{prefix + "IsValid", true}, {prefix + "Method", method},
-        {prefix + "PointCount", editor->referenceCount()}, {prefix + "Variable", namedKey},
+        {prefix + "PointCount", editor->referenceCount()}, {prefix + "Variable", QString()},
         {prefix + "VerificationErrorMm", *editor->check.error},
         {prefix + "UpdatedAt", QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)}};
     if (similarity) {
@@ -697,8 +606,6 @@ void RobotWindow::applyGeometryMapping(HomographyEditorState* editor)
     editor->revision = m_imagePipelineController->revision();
     editor->applied = true;
     refreshMappingEditor(editor);
-    if (editor->isQuick()) {
-        statusBar()->showMessage(tr("XY mapping applied to this detector and camera."), 5000);
-        editor->quickDialog->accept();
-    }
+    statusBar()->showMessage(tr("XY mapping applied to this detector and camera."), 5000);
+    editor->quickDialog->accept();
 }

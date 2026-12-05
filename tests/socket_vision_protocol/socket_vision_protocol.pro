@@ -9,6 +9,7 @@ INCLUDEPATH += \
 
 DELTA_X_ROOT = $$clean_path($$PWD/../..)
 include($$DELTA_X_ROOT/config/opencv.pri)
+RESOURCES += $$DELTA_X_ROOT/resource.qrc
 
 SOURCES += \
     $$PWD/tst_socket_vision_protocol.cpp \

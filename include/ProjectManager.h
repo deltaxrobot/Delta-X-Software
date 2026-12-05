@@ -21,19 +21,15 @@ public:
     ProjectManager(QWidget* parent = NULL);
     void InitTabManager(QTabWidget* tabWidget);
     void InitAddNewTab(QWidget* addNewTab);
-    void AddNewTab(QWidget* newTab = NULL, QStackedWidget* stack = NULL);
-    void AddNewTab(QStackedWidget* stack, int id, QString name);
-    void RemoveTab(int tabIndex);
-    QString GetProjectName(int index);
-    QString GetProjectName(QWidget* widget);
+    void addProjectTab(QStackedWidget* page, const QString& name, RobotWindow* project);
+    static QStringList savedProjectIds();
+    static QString displayName(const QString& id);
+    static QString nextProjectId();
     RobotWindow *GetProject(QString name);
-
-    QStackedWidget *SubProject;
 
     bool IsNewTabSlotOutside = false;
 
 
-    RobotWindow* CurrentRobotWindow;
     QList<RobotWindow*> RobotWindows;
 
 public slots:

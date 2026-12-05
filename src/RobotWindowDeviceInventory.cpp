@@ -1,87 +1,19 @@
 #include "RobotWindow.h"
 #include "ui_RobotWindow.h"
-#include "DeviceInventoryRow.h"
+#include "DevicePillBar.h"
 #include "CellScene.h"
 #include "SerialPortIdentity.h"
 
 #include <QDateTime>
-#include <QHeaderView>
-#include <QContextMenuEvent>
-#include <QKeyEvent>
-#include <QMouseEvent>
 #include <QInputDialog>
+#include <QScrollArea>
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QStandardItemModel>
 #include <QTabBar>
-#include <functional>
 
 namespace {
 
-class InventoryList final : public QTreeWidget {
-public:
-    using QTreeWidget::QTreeWidget;
-    std::function<void(QTreeWidgetItem*, QPoint)> openMenu;
-protected:
-    void mousePressEvent(QMouseEvent* event) override
-    {
-        const auto point = event->pos();
-        if (auto* item = itemAt(point); event->button() == Qt::LeftButton && item &&
-            DeviceInventoryRow::menuRect(visualItemRect(item)).contains(point)) {
-            setCurrentItem(item);
-            event->accept();
-            if (openMenu)
-                openMenu(item, viewport()->mapToGlobal(point));
-            return;
-        }
-        QTreeWidget::mousePressEvent(event);
-    }
-    void contextMenuEvent(QContextMenuEvent* event) override
-    {
-        auto* item = event->reason() == QContextMenuEvent::Keyboard ? currentItem() : itemAt(event->pos());
-        if (item && openMenu) {
-            setCurrentItem(item);
-            openMenu(item, event->globalPos());
-            event->accept();
-        }
-    }
-    void mouseMoveEvent(QMouseEvent* event) override
-    {
-        viewport()->setCursor(itemAt(event->pos()) ? Qt::PointingHandCursor : Qt::ArrowCursor);
-        QTreeWidget::mouseMoveEvent(event);
-    }
-    void keyPressEvent(QKeyEvent* event) override
-    {
-        if (auto* item = currentItem(); item && openMenu &&
-            (event->key() == Qt::Key_Menu ||
-             (event->key() == Qt::Key_F10 && event->modifiers() == Qt::ShiftModifier))) {
-            const auto anchor = DeviceInventoryRow::menuRect(visualItemRect(item)).bottomRight();
-            openMenu(item, viewport()->mapToGlobal(anchor));
-            event->accept();
-            return;
-        }
-        if (currentItem() && event->modifiers() == Qt::NoModifier &&
-            (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter || event->key() == Qt::Key_Space)) {
-            event->accept();
-            emit itemActivated(currentItem(), 0);
-            return;
-        }
-        QTreeWidget::keyPressEvent(event);
-    }
-    bool event(QEvent* event) override
-    {
-        // Arrow keys and type-to-search belong to the focused list, even
-        // when the robot page has window-wide jogging accelerators.
-        if (event->type() == QEvent::ShortcutOverride) {
-            const auto mods = static_cast<QKeyEvent*>(event)->modifiers();
-            if (!(mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
-                event->accept();
-                return true;
-            }
-        }
-        return QTreeWidget::event(event);
-    }
-};
 const QString rosterKey = QStringLiteral("Devices.Inventory");
 const QString removedSerialKey = QStringLiteral("Devices.RemovedSerial");
 const QString serialHistoryKey = QStringLiteral("Devices/SerialPortHistory");
@@ -363,7 +295,6 @@ QString RobotWindow::removeInventoryDevice(const QString& id)
         if (m_cameraDeviceId == id)
             m_cameraDeviceId.clear();
     }
-    m_deviceNavigation->setCurrentIndex(0);
     refreshDeviceInventory();
     refreshDetectorCameraRouting();
     return {};
@@ -372,6 +303,20 @@ QString RobotWindow::removeInventoryDevice(const QString& id)
 void RobotWindow::setupDeviceInventory()
 {
     ui->twDevices->tabBar()->hide();
+    // Each device owns its scroll range. A wide or tall inactive page must
+    // not impose its minimum size on the other pages in the tab stack.
+    for (auto* page : {ui->ConveyorTab, ui->EncoderTab, ui->SliderTab, ui->MCUTab}) {
+        auto* body = new QWidget;
+        body->setLayout(page->layout());
+        body->layout()->setSizeConstraint(QLayout::SetMinimumSize);
+        auto* scroll = new QScrollArea(page);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidgetResizable(true);
+        scroll->setWidget(body);
+        auto* layout = new QVBoxLayout(page);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->addWidget(scroll);
+    }
     for (auto* field : customFields(ui)) {
         field->setProperty("defaultCommand", field->text());
         connect(field, &QLineEdit::textEdited, this, [this, field](const QString& value) {
@@ -394,19 +339,16 @@ void RobotWindow::setupDeviceInventory()
         selector->hide();
     }
     m_deviceNavigation = new QStackedWidget(ui->DeviceTabManagerWidget);
-    auto* overview = new QWidget;
-    auto* overviewLayout = new QVBoxLayout(overview);
-    overviewLayout->setContentsMargins(0, 0, 0, 0);
-    overviewLayout->setSpacing(4);
-    auto* bar = new QWidget(overview);
+    auto* bar = new QWidget(ui->DeviceTabManagerWidget);
+    bar->setObjectName(QStringLiteral("deviceSelectorBar"));
     auto* row = new QHBoxLayout(bar);
-    row->setContentsMargins(12, 5, 8, 3);
-    auto* heading = new QLabel(tr("Devices"), bar);
-    heading->setObjectName("deviceOverviewHeading");
-    row->addWidget(heading);
-    row->addStretch();
+    row->setContentsMargins(5, 3, 5, 3);
+    row->setSpacing(4);
+    m_devicePills = new DevicePillBar(bar);
+    row->addWidget(m_devicePills, 1);
     auto* add = new QToolButton(bar);
-    add->setText(tr("+ Add device"));
+    add->setObjectName(QStringLiteral("addDevicePill"));
+    add->setText(QStringLiteral("+"));
     add->setAccessibleName(tr("Add device"));
     add->setToolTip(tr("Add device"));
     add->setPopupMode(QToolButton::InstantPopup);
@@ -445,62 +387,27 @@ void RobotWindow::setupDeviceInventory()
     add->setMenu(menu);
     row->addWidget(add);
 
-    overviewLayout->addWidget(bar);
-    auto* inventory = new InventoryList(overview);
-    m_inventoryList = inventory;
-    m_inventoryList->setObjectName(QStringLiteral("projectDeviceList"));
-    m_inventoryList->setAccessibleName(tr("Project devices"));
-    m_inventoryList->setColumnCount(1);
-    m_inventoryList->setItemDelegate(new DeviceInventoryRow(m_inventoryList));
-    m_inventoryList->setMouseTracking(true);
-    m_inventoryList->setSelectionMode(QAbstractItemView::SingleSelection);
-    m_inventoryList->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    m_inventoryList->setHeaderHidden(true);
-    m_inventoryList->setRootIsDecorated(false);
-    m_inventoryList->setUniformRowHeights(true);
-    m_inventoryList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_inventoryList->header()->setStretchLastSection(false);
-    m_inventoryList->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    overviewLayout->addWidget(m_inventoryList, 1);
-    m_deviceNavigation->addWidget(overview);
-
-    auto* detail = new QWidget;
-    auto* detailLayout = new QVBoxLayout(detail);
-    detailLayout->setContentsMargins(0, 0, 0, 0);
-    detailLayout->setSpacing(4);
-    auto* nav = new QHBoxLayout;
-    m_inventoryBack = new QToolButton(detail);
-    m_inventoryBack->setText(tr("All devices"));
-    m_inventoryBack->setArrowType(Qt::LeftArrow);
-    m_inventoryBack->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    m_inventoryBack->setAccessibleName(tr("Back to all devices"));
-    m_inventoryBack->setFocusPolicy(Qt::StrongFocus);
-    nav->addWidget(m_inventoryBack);
-    nav->addStretch();
-    m_activeDeviceStatus = new QLabel(detail);
-    nav->addWidget(m_activeDeviceStatus);
-    detailLayout->addLayout(nav);
+    auto* empty = new QLabel(tr("Add a device to get started."), m_deviceNavigation);
+    empty->setAlignment(Qt::AlignCenter);
+    empty->setProperty("robotHint", true);
+    m_deviceNavigation->addWidget(empty);
     ui->GeometryTabManagerLayout->removeWidget(ui->twDevices);
-    detailLayout->addWidget(ui->twDevices, 1);
-    m_deviceNavigation->addWidget(detail);
+    m_deviceNavigation->addWidget(ui->twDevices);
     m_deviceNavigation->addWidget(m_cameraDevicePage);
-    ui->GeometryTabManagerLayout->addWidget(m_deviceNavigation);
+    ui->GeometryTabManagerLayout->addWidget(bar);
+    ui->GeometryTabManagerLayout->addWidget(m_deviceNavigation, 1);
 
-    connect(m_inventoryBack, &QToolButton::clicked, this, [this, overview] {
-        m_deviceNavigation->setCurrentWidget(overview);
-        m_inventoryList->setFocus(Qt::OtherFocusReason);
-        if (auto* last = m_inventoryList->currentItem()) m_inventoryList->scrollToItem(last);
+    connect(m_devicePills, &QTabBar::currentChanged, this, [this](int index) {
+        if (index >= 0)
+            selectInventoryDevice(m_devicePills->tabData(index).toString());
     });
-    const auto open = [this, overview](QTreeWidgetItem* item) {
-        if (item && m_deviceNavigation->currentWidget() == overview)
-            selectInventoryDevice(item->data(0, Qt::UserRole).toString());
-    };
-    connect(m_inventoryList, &QTreeWidget::itemClicked, this, open);
-    connect(m_inventoryList, &QTreeWidget::itemActivated, this, open);
-    inventory->openMenu = [this](QTreeWidgetItem* item, QPoint position) {
-        const QString id = item->data(0, Qt::UserRole).toString();
-        const QString name = item->text(0);
-        auto* actions = new QMenu(m_inventoryList);
+    connect(m_devicePills, &QTabBar::customContextMenuRequested, this, [this](QPoint position) {
+        const int index = m_devicePills->tabAt(position);
+        if (index < 0) return;
+        const QString id = m_devicePills->tabData(index).toString();
+        if (id == QStringLiteral("industrialSetup")) return;
+        const QString name = m_devicePills->tabToolTip(index).section('\n', 0, 0);
+        auto* actions = new QMenu(m_devicePills);
         actions->setObjectName("deviceRowMenu");
         actions->setToolTipsVisible(true);
         actions->addAction(tr("Copy G-Script ID"), this, [id] { QApplication::clipboard()->setText(id); });
@@ -513,30 +420,24 @@ void RobotWindow::setupDeviceInventory()
         remove->setEnabled(reason.isEmpty());
         remove->setToolTip(reason);
         connect(actions, &QMenu::aboutToHide, actions, &QObject::deleteLater);
-        actions->popup(position);
-    };
-    m_inventoryList->setAccessibleDescription(tr("Use the Menu key or Shift+F10 for device actions."));
+        actions->popup(m_devicePills->mapToGlobal(position));
+    });
     applyRemovedSerialDevicesToSelectors();
     for (auto* combo : {ui->cbRobotModel, ui->cbEncoderType, ui->cbConveyorLinkToEncoder, ui->cbConveyorType})
         connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { refreshDeviceInventory(); });
     connect(ui->cbLinkToConveyorX, &QCheckBox::toggled, this, [this] { refreshDeviceInventory(); });
-    if (auto* tabs = ui->tRobot->findChild<QTabWidget*>("robotControlTabs")) {
-        const auto title = [this, tabs](int index) {
-            if (auto* label = ui->frame_12->findChild<QLabel*>("activeRobotName"))
-                label->setText(friendly(deviceSelector(DeviceManager::ROBOT)->currentText())
-                               + QStringLiteral(" · ") + tabs->tabText(index));
-        };
-        connect(tabs, &QTabWidget::currentChanged, this, title);
-    }
     refreshDeviceInventory();
 }
 
 void RobotWindow::selectInventoryDevice(const QString& id)
 {
-    // Opening controls from Devices must not bounce navigation back to overview.
+    if (!m_devicePills || (m_devicePills->indexOfDevice(id) < 0 && id != QStringLiteral("industrialSetup")))
+        return;
+    m_activeInventoryId = id;
     if (m_scene) { const QSignalBlocker guard(m_scene); m_scene->selectDevice(id); }
     if (id.startsWith("camera") || id==QStringLiteral("industrialSetup")) {
         showCameraDevice(id);
+        refreshDeviceInventory();
         return;
     }
     const int t = typeFor(id);
@@ -546,54 +447,53 @@ void RobotWindow::selectInventoryDevice(const QString& id)
     const bool online = m_onlineDevices.contains(id);
     const QString action = online ? tr("Disconnect") : tr("Connect");
     const QString port = m_inventoryPorts.value(id, QStringLiteral("NONE"));
-    const QList<QLabel*> titles = {ui->frame_12->findChild<QLabel*>("activeRobotName"),
-                                  ui->label, ui->label_9, ui->label_15, ui->label_16};
-    if (auto* title = titles.value(t)) {
-        title->setText(friendly(id));
-        title->setToolTip(tr("G-Script ID: %1").arg(id));
-        if (t == DeviceManager::ROBOT) {
-            if (auto* tabs = ui->tRobot->findChild<QTabWidget*>("robotControlTabs")) {
-                tabs->setCurrentIndex(online ? 0 : 2);
-                title->setText(friendly(id) + QStringLiteral(" · ") + tabs->tabText(tabs->currentIndex()));
-            }
-        }
+    updateConnectionSummary(id, port);
+    if (t == DeviceManager::ROBOT) {
+        if (auto* tabs = ui->tRobot->findChild<QTabWidget*>("robotControlTabs"))
+            tabs->setCurrentIndex(online ? 0 : 2);
     }
     switch (t) {
     case DeviceManager::ROBOT:
-        ui->pbConnectRobot->setText(action); ui->lbComName->setText(port); break;
+        ui->pbConnectRobot->setText(action); break;
     case DeviceManager::CONVEYOR:
-        updateConveyorConnectionButton(); ui->lbConveyorCOMName->setText(port); break;
+        updateConveyorConnectionButton(); break;
     case DeviceManager::ENCODER:
-        ui->pbConnectEncoder->setText(action); ui->lbEncoderCOMname->setText(port); break;
+        ui->pbConnectEncoder->setText(action); break;
     case DeviceManager::SLIDER:
-        ui->pbSlidingConnect->setText(action); ui->lbSliderCOMName->setText(port); break;
+        ui->pbSlidingConnect->setText(action); break;
     case DeviceManager::DEVICE:
-        ui->pbExternalControllerConnect->setText(action); ui->lbExternalCOMName->setText(port); break;
+        ui->pbExternalControllerConnect->setText(action); break;
     }
     m_deviceNavigation->setCurrentIndex(1);
     refreshDeviceInventory();
-    m_inventoryBack->setFocus(Qt::OtherFocusReason);
+}
+
+void RobotWindow::updateConnectionSummary(const QString& id, const QString& port)
+{
+    const int type = typeFor(id);
+    if (type < 0 || deviceSelector(type)->currentText() != id) return;
+    QLabel* const labels[] = {ui->lbComName, ui->lbConveyorCOMName, ui->lbEncoderCOMname,
+                              ui->lbSliderCOMName, ui->lbExternalCOMName};
+    auto* label = labels[type];
+    const bool tcp = Device::IsTcpAddress(port);
+    const QString address = port.isEmpty() || port == "NONE" ? tr("No port") : port;
+    const int baud = savedSerialBaudrate(id);
+    const auto caption = tcp ? address : tr("%1 · %2 baud").arg(address.section('/', -1)).arg(baud);
+    label->setText(caption);
+    label->setToolTip(tcp ? tr("Socket: %1").arg(port) : tr("Port: %1\nBaud rate: %2").arg(address).arg(baud));
 }
 
 void RobotWindow::refreshDeviceInventory()
 {
-    if (!m_inventoryList) return;
-    const QSignalBlocker block(m_inventoryList);
+    if (!m_devicePills || m_deviceNavigation->count() < 3) return;
     const auto& vars = VariableManager::instance();
-    const QString selected = selectedDeviceName(ui->twDevices->currentIndex());
-    int row = 0;
+    const bool compact = vars.getVarScoped(ProjectName, "Devices.View.Compact", false).toBool();
+    QVector<DevicePill> pills;
     QVector<CellDevice> sceneDevices;
     for (int t = 0; t < prefixes.size(); ++t) {
         for (int n = 0; n < maxPerType; ++n) {
             const QString id = prefixes[t] + QString::number(n);
             if (!m_inventoryIds.contains(id)) continue;
-            auto* item = m_inventoryList->topLevelItem(row);
-            if (!item || item->data(0, Qt::UserRole).toString() != id) {
-                item = new QTreeWidgetItem;
-                item->setData(0, Qt::UserRole, id);
-                m_inventoryList->insertTopLevelItem(row, item);
-            }
-            ++row;
             const bool online = m_onlineDevices.contains(id);
             bool reachable = online;
             QString status = online ? tr("Connected") : tr("Offline");
@@ -630,41 +530,37 @@ void RobotWindow::refreshDeviceInventory()
             }
             const QString name = friendly(id) + (modelName.isEmpty() ? QString() : QStringLiteral(" · ") + modelName);
             sceneDevices.append({id,name,status});
-            const QString verb = reachable || virtualDevice ? tr("Open controls") : tr("Set up");
-            item->setText(0, name);
-            item->setData(0, DeviceInventoryRow::Status, status);
-            item->setData(0, DeviceInventoryRow::Reachable, reachable);
-            item->setData(0, DeviceInventoryRow::Action, verb);
-            item->setData(0, Qt::AccessibleTextRole, name + ", " + status + ", " + verb);
-            item->setToolTip(0, name + "\n" + status + "\n" + tr("G-Script ID: %1").arg(id));
-            if (m_deviceNavigation->currentIndex() == 1 && id == selected) {
-                m_inventoryList->setCurrentItem(item);
-                m_activeDeviceStatus->setText(status + (modelName.isEmpty() ? QString() : QStringLiteral(" · ") + modelName));
-            }
+            const bool opening = m_openingInventoryDevices.contains(id);
+            pills.append({id, friendly(id), name, opening ? tr("Connecting…") : status,
+                          opening ? DevicePill::Connecting : reachable ? DevicePill::Online :
+                          virtualDevice ? DevicePill::Virtual : DevicePill::Offline});
         }
     }
     const auto cameras = CellScene::cameras(ProjectName, {m_liveVisionCamera, m_liveIndustrialCamera});
     for (const auto& camera : cameras) {
-        auto* item = m_inventoryList->topLevelItem(row);
-        if (!item || item->data(0, Qt::UserRole).toString() != camera.id) {
-            item = new QTreeWidgetItem;
-            m_inventoryList->insertTopLevelItem(row,item);
-        }
-        const QString status = isCameraOpenPending && camera.id == m_pendingCameraDevice
-            ? tr("Connecting…") : camera.status;
-        const QString reason = m_cameraConnectionErrors.value(camera.id);
-        item->setData(0,Qt::UserRole,camera.id);
-        item->setText(0,camera.name);
-        item->setData(0,DeviceInventoryRow::Status,status);
-        item->setData(0,DeviceInventoryRow::Reachable,camera.status==tr("Connected"));
-        item->setData(0,DeviceInventoryRow::Action,camera.status==tr("Connected")?tr("Open controls"):tr("Set up"));
-        item->setData(0,Qt::AccessibleTextRole,camera.name + ", " + status +
-                                               (reason.isEmpty() ? QString() : ", " + reason));
-        item->setToolTip(0,camera.name+" · "+status+"\n"+camera.id +
-                            (reason.isEmpty() ? QString() : "\n" + reason));
-        ++row;
+        const bool opening = isCameraOpenPending && camera.id == m_pendingCameraDevice;
+        QString status = opening ? tr("Connecting…") : camera.status;
+        const auto error = m_cameraConnectionErrors.value(camera.id);
+        if (!error.isEmpty()) status += QStringLiteral(" · ") + error;
+        const auto parts = camera.name.split(QStringLiteral(" · "));
+        QString label = parts.first().trimmed();
+        if (!compact && parts.size() > 1)
+            label += QStringLiteral(" · ") + parts.at(1).trimmed();
+        pills.append({camera.id, label, camera.name, status, opening ? DevicePill::Connecting :
+                      camera.status == tr("Connected") ? DevicePill::Online : DevicePill::Offline});
     }
-    while (m_inventoryList->topLevelItemCount()>row) delete m_inventoryList->takeTopLevelItem(row);
+    if (m_activeInventoryId == QStringLiteral("industrialSetup"))
+        pills.append({m_activeInventoryId, tr("GigE setup"), tr("Industrial camera setup"),
+                      tr("Discovery"), DevicePill::Offline});
+    m_devicePills->sync(pills, m_activeInventoryId,
+                        vars.getVarScoped(ProjectName, "Devices.View.ShowIds", false).toBool());
+    if (pills.isEmpty()) {
+        m_activeInventoryId.clear();
+        m_deviceNavigation->setCurrentIndex(0);
+    } else if (m_devicePills->indexOfDevice(m_activeInventoryId) < 0) {
+        selectInventoryDevice(pills.first().id);
+        return;
+    }
     refreshProgramTargets();
     refreshCameraDevices();
     if (m_scene) {

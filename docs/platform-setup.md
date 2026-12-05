@@ -10,7 +10,7 @@ and macOS.
 | --- | --- | --- | --- | --- |
 | Windows 10/11 x64 | Supported | Build and tests | ZIP; audited public packager is separate | Basler/Hikrobot SDK build supported |
 | Ubuntu 22.04+ x64 | Supported | Build, tests, and TGZ | System-dependent TGZ | Not currently supported |
-| macOS | Supported target | Build, tests, and DMG | Unsigned DMG | Not currently supported |
+| macOS | Supported target | Build, tests, and DMG | Unsigned DMG | GigE Vision via optional Aravis plugin |
 
 The core application includes serial devices, G-Script, tracking, USB/UVC
 cameras, and the external DXV1 vision protocol. Vendor camera SDK support is an

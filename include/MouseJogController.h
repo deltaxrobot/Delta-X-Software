@@ -17,10 +17,14 @@ public:
     void addInput(float x, float y, float z);
     void endHold();
     void shutdown();
+    bool hasStream() const { return !m_stream.isNull(); }
     bool ready() const { return m_ready; }
     void setSpeed(float speed);
 
 signals:
+    void prepared();
+    void failed(QString reason);
+    void settled();
     void statusChanged(QString text);
     void remainingDistanceChanged(float distance);
     void streamMetricsChanged(int pending, double seconds);

@@ -25,7 +25,7 @@ class Element {
 }
 
 function browserStub({hash = "", paired = true, connected = true, cell = "Ready",
-                      homeError = "", deferHome = false} = {}) {
+                      homeError = "", deferHome = false, chooseRobot = true} = {}) {
     const elements = {};
     const requests = [];
     const replacedURLs = [];
@@ -49,7 +49,7 @@ function browserStub({hash = "", paired = true, connected = true, cell = "Ready"
                 if (selector === ".preset") return get("presets").children;
                 if (selector === ".rotary button") return get("rotary").children;
                 if (selector === "[data-robot-command]") return [];
-                return [...get("directions").children.filter(el => el.type === "button"),
+                return [...get("xy-pad").children, ...get("z-rail").children,
                         ...get("rotary").children, ...get("presets").children];
             }
         },
@@ -89,8 +89,9 @@ function browserStub({hash = "", paired = true, connected = true, cell = "Ready"
         }
     });
     vm.runInContext(script, ctx);
+    if (chooseRobot) get("robot-tool").handlers.click();
     const run = code => vm.runInContext(code, ctx);
-    const buttons = () => get("directions").children.filter(el => el.type === "button");
+    const buttons = () => [...get("xy-pad").children, ...get("z-rail").children];
     return {get, run, requests, replacedURLs, buttons, robot, defer: () => { deferPrepare = true; },
             resolve: () => resolvePrepare(), finishHome: () => resolveHome()};
 }
@@ -215,4 +216,76 @@ test("Home shows the backend rejection beside the button", async () => {
     await app.get("home").handlers.click();
     assert.equal(app.get("home-status").textContent, detail);
     assert.ok(!app.requests.some(request => request.op === "command.status"));
+});
+
+test("scanning opens the workspace chooser and only redeems the pairing code", async () => {
+    const app = browserStub({hash: "#pair=test-code", paired: false, chooseRobot: false});
+    await flush();
+    assert.equal(app.run("workspace"), "choose");
+    assert.deepEqual(app.requests.map(request => request.op), ["pair"]);
+    await app.get("robot-tool").handlers.click();
+    assert.equal(app.get("robot-workspace").hidden, false);
+    assert.equal(app.get("feeder-workspace").hidden, true);
+    assert.deepEqual(app.requests.map(request => request.op), ["pair", "status"]);
+});
+
+test("joint bank uses step mode and only exposes the configured joints", async () => {
+    const app = browserStub();
+    await flush();
+    assert.equal(app.get("bank-rotary").hidden, true);
+    app.robot.rotaryAxes = "W";
+    await app.run("refresh()");
+    app.get("mode-hold").handlers.click();
+    app.get("bank-rotary").handlers.click();
+    assert.equal(app.get("directions").hidden, true);
+    assert.equal(app.get("mode-hold").hidden, true);
+    assert.equal(app.get("mode-step").attributes["aria-pressed"], "true");
+    assert.equal(app.get("step-unit").textContent, "(deg)");
+    assert.deepEqual(app.get("rotary").children.filter(button => !button.hidden).map(button => button.textContent), ["W−", "W+"]);
+    assert.ok(app.requests.every(request => request.op === "status"));
+    app.robot.rotaryAxes = "";
+    await app.run("refresh()");
+    assert.equal(app.get("directions").hidden, false);
+    assert.equal(app.get("step-unit").textContent, "(mm)");
+});
+
+test("jog controls say why they are unavailable, once and above the pad", async () => {
+    const app = browserStub();
+    await flush();
+    assert.equal(app.get("jog-blocked").hidden, true);
+    assert.equal(app.get("panel").dataset.blocked, "false");
+    assert.equal(app.get("mode-hint").hidden, false);
+
+    app.robot.connected = false;
+    await app.run("refresh()");
+    assert.equal(app.get("robot").value, "robot0");
+    assert.equal(app.get("jog-blocked").textContent, "Robot 1 is offline. Connect it in Delta X Software.");
+    assert.equal(app.get("jog-blocked").hidden, false);
+    assert.equal(app.get("panel").dataset.blocked, "true");
+    assert.equal(app.get("mode-hint").hidden, true);
+    assert.equal(app.get("robot-status").textContent, "Offline");
+    assert.deepEqual(app.get("robot").children.map(option => option.textContent), ["Select robot", "Robot 1"]);
+
+    const fault = browserStub({cell: "Fault"});
+    await flush();
+    assert.match(fault.get("jog-blocked").textContent, /Jogging needs Ready\. The cell is Fault\./);
+    assert.ok(fault.buttons().every(button => button.disabled));
+
+    const none = browserStub({connected: false});
+    await flush();
+    assert.equal(none.get("jog-blocked").textContent, "No robot is online. Connect one in Delta X Software.");
+});
+
+test("large steps are marked and the hint warns before a tap", async () => {
+    const app = browserStub();
+    await flush();
+    const presets = app.get("presets").children;
+    assert.deepEqual(presets.filter(button => "large" in button.dataset).map(button => button.textContent), [50, 100]);
+    assert.equal(app.get("mode-hint").textContent, "Tap an axis to step.");
+    app.robot.step = 100;
+    await app.run("refresh()");
+    assert.equal(app.get("mode-hint").textContent,
+                 "Large step: each tap moves 100 mm. Check that the path is clear.");
+    app.get("mode-hold").handlers.click();
+    assert.equal(app.get("mode-hint").textContent, "Hold an axis to jog in 1 mm steps. Release to stop.");
 });

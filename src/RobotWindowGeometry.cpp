@@ -1,5 +1,5 @@
 #include "RobotWindow.h"
-#include "UiTheme.h"
+#include "FrameTransformEditor.h"
 #include "ui_RobotWindow.h"
 
 #include <QButtonGroup>
@@ -26,7 +26,7 @@ void addSavedName(QListWidget* list, const QString& name)
 }
 
 bool RobotWindow::saveGeometryVariable(const QString& category, const QString& name,
-                                       const QVariant& value)
+                                       const QVariant& value, const QVariantMap& details)
 {
     if (!validName(name) || !value.isValid()) {
         statusBar()->showMessage(tr("Enter a name using letters, digits or underscores."), 4500);
@@ -35,11 +35,15 @@ bool RobotWindow::saveGeometryVariable(const QString& category, const QString& n
     const auto key = QStringLiteral("Geometry.%1.%2").arg(category, name);
     auto& variables = VariableManager::instance();
     const auto previous = variables.getVarScoped(ProjectName, key);
-    if (previous.isValid() && previous != value &&
+    const auto metaKey = key + ".Frames";
+    const bool changed = previous != value || (!details.isEmpty() &&
+        variables.getVarScoped(ProjectName, metaKey).toMap() != details);
+    if (previous.isValid() && changed &&
         QMessageBox::question(this, tr("Replace variable?"), tr("Replace %1?").arg(key),
             QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
         return false;
-    variables.updateVarScoped(ProjectName, key, value);
+    if (details.isEmpty()) variables.updateVarScoped(ProjectName, key, value);
+    else variables.updateBatchScoped(ProjectName, {{key, value}, {metaKey, details}});
     variables.scheduleSave();
     statusBar()->showMessage(tr("Saved %1 as a project variable.").arg(key), 4500);
     return true;
@@ -65,7 +69,7 @@ void RobotWindow::buildGeometryPages()
     shell->addWidget(m_geometryPages, 1);
     auto* choices = new QButtonGroup(nav);
     choices->setExclusive(true);
-    const QStringList labels{tr("Points"), tr("Vectors"), tr("Transforms"), tr("Apply & Verify")};
+    const QStringList labels{tr("Points"), tr("Vectors"), tr("Transforms"), tr("Apply & Verify"), tr("Interpolation")};
     for (int i = 0; i < labels.size(); ++i) {
         auto* button = new QPushButton(labels[i], nav);
         button->setCheckable(true);
@@ -116,33 +120,19 @@ void RobotWindow::buildGeometryPages()
     m_geometryPages->addWidget(section(ui->gbCameraObject_2, true));
     m_geometryPages->addWidget(section(ui->gbCameraCalibration_3));
 
-    auto* transforms = new QWidget(m_geometryPages);
-    auto* transformLayout = new QVBoxLayout(transforms);
-    transformLayout->setContentsMargins(0, 0, 0, 0);
-    auto* top = new QHBoxLayout;
-    auto* label = new QLabel(tr("Method"), transforms);
-    m_geometryMethod = new QComboBox(transforms);
-    m_geometryMethod->setObjectName(QStringLiteral("geometryMethod"));
-    m_geometryMethod->addItems({tr("4-Point Planar"), tr("2-Point Similarity"),
-                               tr("2-Point Numeric"), tr("Multi-Point (Advanced)")});
-    label->setBuddy(m_geometryMethod);
-    top->addWidget(label);
-    top->addWidget(m_geometryMethod);
-    top->addStretch();
-    transformLayout->addLayout(top);
-    auto* methods = new QStackedWidget(transforms);
-    setupHomographyEditor();
-    methods->addWidget(section(ui->gbCameraObject_3, true));
-    methods->addWidget(section(ui->gbCameraCalibration_2));
-    methods->addWidget(section(ui->gbCloudPointMapping));
-    transformLayout->addWidget(methods, 1);
-    m_geometryPages->addWidget(transforms);
-    m_geometryPages->addWidget(section(ui->gbCameraObject_4));
-    connect(m_geometryMethod, qOverload<int>(&QComboBox::currentIndexChanged), this,
-            [this, methods](int index) {
-        methods->setCurrentIndex(qMax(0, index - 1));
-        refreshHomographyEditor();
+    auto* editor = new FrameTransformEditor;
+    auto* scroll = new QScrollArea;
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setWidgetResizable(true);
+    scroll->setWidget(editor);
+    m_geometryPages->addWidget(scroll);
+    connect(editor, &FrameTransformEditor::saveRequested, this,
+            [this](const QString& name, const QTransform& transform, const QVariantMap& details) {
+        if (saveGeometryVariable("Transforms", name, QVariant::fromValue(transform), details))
+            ui->leTestMatrixName->setText("Geometry.Transforms." + name);
     });
+    m_geometryPages->addWidget(section(ui->gbCameraObject_4));
+    m_geometryPages->addWidget(section(ui->gbCloudPointMapping));
     connect(m_geometryPages, &QStackedWidget::currentChanged, this, [this, choices](int index) {
         if (auto* button = choices->button(index)) button->setChecked(true);
     });
@@ -150,23 +140,6 @@ void RobotWindow::buildGeometryPages()
         connect(choices->button(i), &QAbstractButton::clicked, this, [this, i] { m_geometryPages->setCurrentIndex(i); });
     m_geometryPages->setCurrentIndex(2);
 
-    ui->leMatrixName->setText(QStringLiteral("Similarity"));
-    ui->pbAddMappingMatrix->setText(tr("Save as variable"));
-    ui->pbAddMappingMatrix->setEnabled(false);
-    for (auto* field : {ui->leMappingSourcePoint1X, ui->leMappingSourcePoint1Y,
-                        ui->leMappingSourcePoint2X, ui->leMappingSourcePoint2Y,
-                        ui->leMappingDestinationPoint1X, ui->leMappingDestinationPoint1Y,
-                        ui->leMappingDestinationPoint2X, ui->leMappingDestinationPoint2Y})
-        connect(field, &QLineEdit::textChanged, this, [this] { ui->pbAddMappingMatrix->setEnabled(false); });
-    connect(ui->pbAddMappingMatrix, &QPushButton::clicked, this, [this] {
-        const auto name = ui->leMatrixName->text().trimmed();
-        if (m_pointToolController && saveGeometryVariable("Transforms", name,
-                QVariant::fromValue(m_pointToolController->mappingDraft()))) {
-            const auto key = QStringLiteral("Geometry.Transforms.") + name;
-            addSavedName(ui->lwMappingMatrixList, key);
-            ui->leTestMatrixName->setText(key);
-        }
-    });
     ui->leVectorName->setText(QStringLiteral("TravelVector"));
     ui->pbAddVector->setText(tr("Save as variable"));
     ui->pbAddVector->setEnabled(false);
@@ -182,11 +155,23 @@ void RobotWindow::buildGeometryPages()
 
     auto* form = qobject_cast<QBoxLayout*>(ui->gbCameraObject_4->layout());
     if (form) {
+        auto* frames = new QLabel;
+        frames->setTextFormat(Qt::PlainText);
+        form->insertWidget(0, frames);
+        const auto refreshFrames = [this, frames] {
+            const auto info = VariableManager::instance().getVarScoped(ProjectName,
+                ui->leTestMatrixName->text().trimmed() + ".Frames").toMap();
+            frames->setText(info.isEmpty() ? QString() : tr("Source: %1 (%2)   Target: %3 (%4)")
+                .arg(info.value("source").toString(), info.value("sourceUnit").toString(),
+                     info.value("target").toString(), info.value("targetUnit").toString()));
+        };
+        connect(ui->leTestMatrixName, &QLineEdit::textChanged, this, refreshFrames);
+        connect(m_geometryPages, &QStackedWidget::currentChanged, this, refreshFrames);
         auto* check = new QHBoxLayout;
         auto* measuredX = new QLineEdit(ui->gbCameraObject_4);
         auto* measuredY = new QLineEdit(ui->gbCameraObject_4);
-        measuredX->setPlaceholderText(tr("Measured X (mm)"));
-        measuredY->setPlaceholderText(tr("Measured Y (mm)"));
+        measuredX->setPlaceholderText(tr("Measured target X"));
+        measuredY->setPlaceholderText(tr("Measured target Y"));
         measuredX->setAccessibleName(measuredX->placeholderText());
         measuredY->setAccessibleName(measuredY->placeholderText());
         auto* error = new QLabel(ui->gbCameraObject_4);
@@ -199,7 +184,7 @@ void RobotWindow::buildGeometryPages()
             const QPointF mapped(ui->leTargetTestPointX->text().toDouble(&ax), ui->leTargetTestPointY->text().toDouble(&ay));
             const QPointF measured(measuredX->text().toDouble(&bx), measuredY->text().toDouble(&by));
             error->setText(ax && ay && bx && by && std::isfinite(measured.x()) && std::isfinite(measured.y())
-                ? tr("XY error: %1 mm").arg(QLineF(mapped, measured).length(), 0, 'f', 3) : QString());
+                ? tr("XY error: %1").arg(QLineF(mapped, measured).length(), 0, 'g', 8) : QString());
         };
         for (auto* field : {measuredX, measuredY, ui->leTargetTestPointX, ui->leTargetTestPointY})
             connect(field, &QLineEdit::textChanged, this, refresh);

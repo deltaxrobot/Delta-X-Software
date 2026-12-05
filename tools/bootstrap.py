@@ -316,7 +316,7 @@ def dependency_hint() -> str:
         )
     if sys.platform == "darwin":
         return (
-            "Run 'xcode-select --install', install Homebrew, then run "
+            "Run 'xcode-select --install', install Homebrew, then install Qt and OpenCV with "
             "'brew install cmake ninja qt opencv python'."
         )
     return (

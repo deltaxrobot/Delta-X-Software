@@ -110,6 +110,7 @@ QString transformUnquotedText(const QString& input, Transform transform,
 }
 }
 #include "CloudPointMapper.h"
+#include "PlanarPointMap.h"
 #include "PluginExtensionRegistry.h"
 #include "VariableManager.h"
 #include "SoftwareManager.h"
@@ -2677,159 +2678,47 @@ bool GcodeScript::executeCurrentStatement()
                 }
                 
                 // Handle regular variable assignment
-                if(valuePairs[i + 2].contains(".Map("))
-                {
-                    if (!rightExpression.isEmpty() && rightExpression[0] == '#')
-                    {
-                        QString matrix;
-                        QString point;
-
-                        int mapIndex = rightExpression.indexOf(".Map(");
-                        int pointIndex = rightExpression.indexOf('(', mapIndex);
-                        int pointIndex2 = rightExpression.indexOf(')', pointIndex);
-
-                        if (pointIndex != -1)
-                        {
-                            matrix = rightExpression.mid(0, mapIndex);
-                            point = rightExpression.mid(pointIndex + 1, pointIndex2 - pointIndex - 1);
-                        }
-
-                        if (matrix != "" && point != "")
-                        {
-                            QString matrixName = matrix;
-                            QString pointName = point;
-                            QStringList paras = pointName.split(',');
-                            QVariant matrixVar = getValueAsQVariant(matrixName);
-                            QPointF point;
-
-                            // Robustly parse Map arguments: support variables and numeric expressions
-                            QStringList args = splitArgsRespectingParens(pointName);
-                            if (args.size() >= 2)
-                            {
-                                // Evaluate each component separately to allow '#var', literals, or expressions
-                                QString xs = calculateExpressions(args[0]).trimmed();
-                                QString ys = calculateExpressions(args[1]).trimmed();
-                                point.setX(xs.toFloat());
-                                point.setY(ys.toFloat());
-                            }
-                            else if (!pointName.isEmpty() && pointName[0] == '#')
-                            {
-                                if (pointName.contains("."))
-                                {
-                                    bool result;
-                                    pointName.split('.')[1].toInt(&result);
-                                    if (result == true)
-                                    {
-                                        point.setX(getValueAsQVariant(pointName + ".X").toFloat());
-                                        point.setY(getValueAsQVariant(pointName + ".Y").toFloat());
-                                    }
-                                    else
-                                    {
-                                        // Try direct scalar variables
-                                        point.setX(getValueAsQVariant(pointName).toFloat());
-                                        point.setY(0.0);
-                                    }
-                                }
-                                else
-                                {
-                                    QVariant pv = getValueAsQVariant(pointName);
-                                    if (pv.canConvert<QPointF>())
-                                        point = pv.value<QPointF>();
-                                    else
-                                    {
-                                        // Fallback: try separate .X/.Y
-                                        point.setX(getValueAsQVariant(pointName + ".X").toFloat());
-                                        point.setY(getValueAsQVariant(pointName + ".Y").toFloat());
-                                    }
-                                }
-                            }
-                            else if (paras.count() > 1)
-                            {
-                                point.setX(calculateExpressions(paras[0]).toFloat());
-                                point.setY(calculateExpressions(paras[1]).toFloat());
-                            }
-                            if (matrixVar.canConvert<QTransform>())
-                            {
-                                QTransform matrix = matrixVar.value<QTransform>();
-
-                                point = matrix.map(point);
-
-                                QString varName = currentToken.mid(1);
-                                saveVariable(varName, point);
-
-                                gcodeOrder++;
-                                return false;
-                            }
-                            else if (matrixVar.canConvert<QMatrix>())
-                            {
-                                QMatrix matrix = matrixVar.value<QMatrix>();
-
-                                point = matrix.map(point);
-
-                                QString varName = currentToken.mid(1);
-                                saveVariable(varName, point);
-
-                                gcodeOrder++;
-                                return false;
-                            }
-                            else if (matrixVar.canConvert<std::vector<double>>()) {
-                                std::vector<double> matrixArray = matrixVar.value<std::vector<double>>();
-                                if (matrixArray.size() == 9) {
-                                    cv::Mat transformMatrix = cv::Mat(matrixArray).reshape(1, 3);
-                                    // Convert QPointF to cv::Point2f.
-                                    cv::Point2f cvInputPoint(point.x(), point.y());
-
-                                    // Build the input point array.
-                                    std::vector<cv::Point2f> inputPoints;
-                                    inputPoints.push_back(cvInputPoint);
-
-                                    // Allocate the output point array.
-                                    std::vector<cv::Point2f> outputPoints;
-
-                                    // Apply the perspective transformation.
-                                    cv::perspectiveTransform(inputPoints, outputPoints, transformMatrix);
-
-                                    // Retrieve the transformed point.
-                                    cv::Point2f cvOutputPoint = outputPoints[0];
-
-                                    // Convert cv::Point2f back to QPointF.
-                                    QPointF outputPoint(cvOutputPoint.x, cvOutputPoint.y);
-
-                                    QString varName = currentToken.mid(1);
-                                    saveVariable(varName, outputPoint);
-
-                                    gcodeOrder++;
-                                    return false;
-                                }
-                            }
-                            else if (matrixVar.type() == QVariant::String) {
-                                // Try to parse "m11,m12,m21,m22,dx,dy"
-                                QString s = matrixVar.toString().trimmed();
-                                QStringList parts = s.split(',');
-                                if (parts.size() == 6) {
-                                    bool ok[6] = {false,false,false,false,false,false};
-                                    double a = parts[0].toDouble(&ok[0]);
-                                    double b = parts[1].toDouble(&ok[1]);
-                                    double c = parts[2].toDouble(&ok[2]);
-                                    double d = parts[3].toDouble(&ok[3]);
-                                    double tx= parts[4].toDouble(&ok[4]);
-                                    double ty= parts[5].toDouble(&ok[5]);
-                                    if (ok[0]&&ok[1]&&ok[2]&&ok[3]&&ok[4]&&ok[5]) {
-                                        QTransform matrix(a,b,0,
-                                                          c,d,0,
-                                                          tx,ty,1);
-                                        point = matrix.map(point);
-
-                                        QString varName = currentToken.mid(1);
-                                        saveVariable(varName, point);
-
-                                        gcodeOrder++;
-                                        return false;
-                                    }
-                                }
-                            }
-                        }
+                if (valuePairs[i + 2].contains(".Map(")) {
+                    const int pos = rightExpression.indexOf(".Map(");
+                    if (!rightExpression.startsWith('#') || pos < 2 || !rightExpression.endsWith(')'))
+                        throw GScriptEvaluationError("Malformed transform.Map call.");
+                    const auto matrix = getValueAsQVariant(rightExpression.left(pos));
+                    const auto args = splitArgsRespectingParens(rightExpression.mid(pos + 5, rightExpression.size() - pos - 6));
+                    QPointF input;
+                    if (args.size() == 2) {
+                        input = {finiteNumber(calculateExpressions(args[0]), "Map source X"),
+                                 finiteNumber(calculateExpressions(args[1]), "Map source Y")};
+                    } else if (args.size() == 1 && args[0].trimmed().startsWith('#')) {
+                        const auto key = args[0].trimmed();
+                        const auto value = getValueAsQVariant(key);
+                        if (value.canConvert<QPointF>()) input = value.toPointF();
+                        else if (value.canConvert<QVector3D>()) input = value.value<QVector3D>().toPointF();
+                        else input = {finiteNumber(getValueAsQVariant(key + ".X").toString(), "Map source X"),
+                                      finiteNumber(getValueAsQVariant(key + ".Y").toString(), "Map source Y")};
+                    } else {
+                        throw GScriptEvaluationError("Map requires a point variable or two coordinates.");
                     }
+                    QTransform t;
+                    if (matrix.canConvert<QTransform>()) t = matrix.value<QTransform>();
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+                    else if (matrix.canConvert<QMatrix>()) t = QTransform(matrix.value<QMatrix>());
+#endif
+                    else if (matrix.canConvert<std::vector<double>>()) {
+                        const auto m = matrix.value<std::vector<double>>();
+                        if (m.size() != 9) throw GScriptEvaluationError("Expected nine projective coefficients.");
+                        t.setMatrix(m[0],m[3],m[6],m[1],m[4],m[7],m[2],m[5],m[8]);
+                    } else {
+                        const auto parts = matrix.toString().split(',');
+                        if (parts.size() != 6) throw GScriptEvaluationError("Unknown or invalid transform variable.");
+                        double m[6];
+                        for (int k = 0; k < 6; ++k) m[k] = finiteNumber(parts[k], "Map coefficient");
+                        t = QTransform(m[0],m[1],m[2],m[3],m[4],m[5]);
+                    }
+                    const auto mapped = PlanarPointMap::map(t, input);
+                    if (!mapped) throw GScriptEvaluationError("Transform has no finite result at this point.");
+                    saveVariable(currentToken.mid(1), *mapped);
+                    ++gcodeOrder;
+                    return false;
                 }
                 if (rightExpression.startsWith("#GetObjectInArea", Qt::CaseInsensitive))
                 {

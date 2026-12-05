@@ -1,4 +1,5 @@
-﻿#include "RobotWindow.h"
+﻿#include "DevicePillBar.h"
+#include "RobotWindow.h"
 #include "ui_RobotWindow.h"
 #include "SoftwareManager.h"
 #include "MainWindow.h"
@@ -18,10 +19,12 @@
 #include "PluginExtensionRegistry.h"
 #include "UiTheme.h"
 #include "RobotPanelLayout.h"
+#include "ProjectSettingsDialog.h"
 #include "RobotJogControls.h"
 #include "RemoteControlApi.h"
 #include "ProgramStartPage.h"
-#include "MouseJogDialog.h"
+#include "ProgrammingReference.h"
+#include "MouseJogPanel.h"
 #include "sdk/DeltaXPanelProvider.h"
 #include "UnityTool.h"  // ? For SoftwareLog function
 #include <QFile>
@@ -42,6 +45,7 @@
 #include <QMessageBox>  // For dialog boxes
 #include <QDebug>       // For debug logging
 #include <QDateTime>
+#include <QLocale>
 #include <QPainter>
 #include <QPointer>
 #include <QFont>
@@ -425,17 +429,14 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     setupDeviceInventory();
     Load3DComponents();
     setupProgramStart();
-    connect(findChild<QPushButton*>(QStringLiteral("pbMouseRobotControl")), &QPushButton::clicked,
-            this, [this]() {
-        if (!m_selectedRobotConnected || !m_deviceCommandBroker ||
-            m_deviceCommandBroker->cellState() != QStringLiteral("Ready")) {
-            QMessageBox::information(this, tr("Mouse control"),
-                                     tr("Connect the selected robot and put the cell in Ready first."));
-            return;
-        }
-        MouseJogDialog dialog(m_deviceCommandBroker, selectedDeviceName(DeviceManager::ROBOT), this);
-        dialog.exec();
-    });
+    const auto startupRobot = m_variableManager->getVarScoped(ProjectName, "Devices.View.StartupRobot").toString();
+    if (startupRobot.startsWith("robot") && m_inventoryIds.contains(startupRobot))
+        selectInventoryDevice(startupRobot);
+    auto* mouseHost = findChild<QWidget*>(QStringLiteral("mouseControlHost"));
+    m_mouseJog = new MouseJogPanel(m_deviceCommandBroker, mouseHost);
+    mouseHost->layout()->addWidget(m_mouseJog);
+    updateHomeAvailability();
+    connect(ui->twModule, &QTabWidget::currentChanged, m_mouseJog, &MouseJogPanel::stop);
     const QList<QWidget*> primaryActions = {
         ui->pbExecuteGcodes, ui->pbSaveGcode, ui->pbRunExternalScript,
         ui->pbSaveTrackingManager, ui->pbConnectRobot,
@@ -473,6 +474,8 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
 RobotWindow::~RobotWindow()
 {
     qDebug() << "RobotWindow::~RobotWindow" << ProjectName;
+    delete m_mouseJog;
+    m_mouseJog = nullptr;
     if (m_remoteControl) m_remoteControl->cancelJog();
 
     // Stop the capture producer before the frame coordinator. StartedCapture
@@ -1172,6 +1175,10 @@ void RobotWindow::updateHomeAvailability()
     const auto robot = selectedDeviceName(DeviceManager::ROBOT);
     const bool recoveryRequired = m_reconnectingRobot == robot ||
         (m_deviceCommandBroker && m_deviceCommandBroker->needsReconnect(robot));
+    if (m_mouseJog)
+        m_mouseJog->setRobot(robot, m_selectedRobotConnected && cellReady && !recoveryRequired,
+                            !m_selectedRobotConnected ? tr("Connect the robot") :
+                            recoveryRequired ? tr("Recover the robot connection") : tr("Cell must be Ready"));
     ui->pbHome->setEnabled(m_selectedRobotConnected && cellReady && !recoveryRequired);
 
     if (recoveryRequired) {
@@ -1274,12 +1281,20 @@ void RobotWindow::InitSocketConnection()
         ? networkSettings.value(QStringLiteral("Network/ListenAddress"),
                                 SocketConnectionManager::printLocalIpAddresses()).toString()
         : QStringLiteral("127.0.0.1");
-    // localhost:8844
-    QStringList ipAndPort = ui->leIP->text().split(":");
-    QString port = ipAndPort.at(1);
-
-    ConnectionManager = new SocketConnectionManager(localIP, port.toInt(), nullptr, 5000,
+    const QString prefix = QStringLiteral("Network/Projects/%1/").arg(ProjectName);
+    if (allowLanControl)
+        localIP = networkSettings.value(prefix + "ListenAddress", localIP).toString();
+    // The listener tries the requested port and up to nine subsequent ports.
+    const int port = qBound(1, networkSettings.value(prefix + "FirstPort", 8844).toInt(), 65526);
+    ConnectionManager = new SocketConnectionManager(localIP, port, nullptr, 5000,
                                                       QStringLiteral("127.0.0.1"));
+    if (ConnectionManager->IsServerOpen()) {
+        const auto* server = ConnectionManager->Server;
+        const auto addr = server->serverAddress();
+        m_serverEndpoint = (addr.protocol() == QAbstractSocket::IPv6Protocol
+            ? QStringLiteral("[%1]:%2") : QStringLiteral("%1:%2"))
+            .arg(addr.toString()).arg(server->serverPort());
+    }
     ConnectionManager->ProjectName = ProjectName;
     ConnectionManager->setIndexFileName(QStringLiteral("Jogging.html"));
     const auto readStep = [this](const QString& device) {
@@ -1328,6 +1343,12 @@ void RobotWindow::InitSocketConnection()
     });
     connect(ConnectionManager, &SocketConnectionManager::controlSessionEnded,
             m_remoteControl, &RemoteControlApi::endSession);
+    connect(ConnectionManager, &SocketConnectionManager::phoneControlChanged, this,
+            [this](bool active, const QJsonArray& devices) {
+        m_phoneControlActive = active;
+        m_phoneDevices = devices;
+        emit phoneControlStateChanged();
+    });
 
     QThread* thread = new QThread(this);
 
@@ -1343,92 +1364,248 @@ void RobotWindow::InitSocketConnection()
         SoftwareLog(tr("Remote control rejected [%1]: %2").arg(operation, reason));
     });
 
-    if (ConnectionManager->IsServerOpen())
-    {
-        ui->leIP->setText(ConnectionManager->Server->serverAddress().toString() + ":" + QString::number(ConnectionManager->Server->serverPort()));
-    }
-
-    connect(ui->tbServerConfig, &QPushButton::clicked, [=](bool checked)
-    {
-        ui->leIP->setFrame(true);
-        ui->leIP->setReadOnly(false);
+    connect(this, &RobotWindow::projectSettingsRequested, this, [this, prefix, localIP, port](const QString& projectLabel) {
+        QSettings settings;
+        ProjectSettingsDialog::Context ctx;
+        ProjectSettingsDialog::Values before;
+        auto& vars = *m_variableManager;
+        ctx.project = projectLabel;
+        ctx.endpoint = m_serverEndpoint;
+        ctx.lan = settings.value("Network/AllowLanControl", false).toBool();
+        ctx.addresses.append({tr("This computer (127.0.0.1)"), "127.0.0.1"});
+        before.address = QStringLiteral("127.0.0.1");
+        if (ctx.lan) {
+            for (const auto& [name, ip] : webControlNetworks())
+                ctx.addresses.append({QString("%1 (%2)").arg(name, ip.toString()), ip.toString()});
+            before.address = settings.value(prefix + "ListenAddress", localIP).toString();
+            if (std::none_of(ctx.addresses.cbegin(), ctx.addresses.cend(),
+                [&](const auto& entry) { return entry.second == before.address; }))
+                ctx.addresses.append({before.address, before.address});
+        }
+        before.port = settings.value(prefix + "FirstPort", port).toInt();
+        before.startupRobot = vars.getVarScoped(ProjectName, "Devices.View.StartupRobot").toString();
+        before.compact = vars.getVarScoped(ProjectName, "Devices.View.Compact", false).toBool();
+        before.showIds = vars.getVarScoped(ProjectName, "Devices.View.ShowIds", false).toBool();
+        for (int i = 0; i < m_devicePills->count(); ++i) {
+            const QString id = m_devicePills->tabData(i).toString();
+            if (id != QStringLiteral("industrialSetup"))
+                ctx.devices.append({m_devicePills->tabToolTip(i).section('\n', 0, 0), id});
+        }
+        for (const auto& id : std::as_const(m_inventoryIds))
+            if (id.startsWith("robot"))
+                ctx.robots.append({tr("Robot %1").arg(getIDfromName(id) + 1), id});
+        if (!before.startupRobot.isEmpty() && !m_inventoryIds.contains(before.startupRobot))
+            ctx.robots.append({tr("%1 (unavailable)").arg(before.startupRobot), before.startupRobot});
+        const auto targetEditable = [this] {
+            return m_programTarget && m_programTarget->isEnabled() && m_pendingGScriptStarts.isEmpty() &&
+                std::none_of(GcodeScripts.cbegin(), GcodeScripts.cend(),
+                             [](GcodeScript* worker) { return worker && worker->IsRunning(); });
+        };
+        ctx.editableTarget = targetEditable();
+        for (int i = 0; m_programTarget && i < m_programTarget->count(); ++i)
+            ctx.targets.append({m_programTarget->itemText(i), m_programTarget->itemData(i).toString()});
+        if (m_programTarget) before.defaultRobot = m_programTarget->currentData().toString();
+        const auto* scales = ui->cbGScriptEditorZoom;
+        for (int i = 0; i < scales->count(); ++i) ctx.zooms << scales->itemText(i);
+        before.zoom = scales->currentText();
+        auto* files = ui->tGcodeEditor->findChild<QToolButton*>("programFilesToggle");
+        before.filesVisible = files && files->isChecked();
+        ProjectSettingsDialog dialog(ctx, before, this);
+        const auto openRequestedDevice = [&] {
+            const auto id = dialog.requestedDevice();
+            if (id.isEmpty()) return;
+            if (m_devicePills->indexOfDevice(id) >= 0) {
+                setDeviceDockVisible(true, true);
+                selectInventoryDevice(id);
+                if (id.startsWith("robot")) {
+                    auto* tabs = ui->tRobot->findChild<QTabWidget*>("robotControlTabs");
+                    if (tabs) tabs->setCurrentWidget(tabs->findChild<QWidget*>("robotSetupPage"));
+                }
+                return;
+            }
+        };
+        if (dialog.exec() != QDialog::Accepted) {
+            openRequestedDevice();
+            return;
+        }
+        const auto after = dialog.values();
+        if (before.defaultRobot != after.defaultRobot && (!targetEditable() || !m_inventoryIds.contains(after.defaultRobot))) {
+            QMessageBox::information(this, tr("Project Settings"), tr("The program or device list changed. No settings were saved."));
+            return;
+        }
+        QHash<QString, QVariant> changes;
+        if (before.defaultRobot != after.defaultRobot) changes.insert("Program.DefaultRobot", after.defaultRobot);
+        if (before.startupRobot != after.startupRobot) changes.insert("Devices.View.StartupRobot", after.startupRobot);
+        if (before.compact != after.compact) changes.insert("Devices.View.Compact", after.compact);
+        if (before.showIds != after.showIds) changes.insert("Devices.View.ShowIds", after.showIds);
+        if (!changes.isEmpty()) {
+            vars.updateBatchScoped(ProjectName, changes);
+            vars.scheduleSave();
+            refreshDeviceInventory();
+        }
+        if (before.zoom != after.zoom) ui->cbGScriptEditorZoom->setCurrentText(after.zoom);
+        if (files && before.filesVisible != after.filesVisible) files->setChecked(after.filesVisible);
+        if (before.port != after.port) settings.setValue(prefix + "FirstPort", after.port);
+        if (ctx.lan && before.address != after.address) settings.setValue(prefix + "ListenAddress", after.address);
+        openRequestedDevice();
     });
 
-    connect(ui->leIP, &QLineEdit::returnPressed, [=]()
-    {
-        ui->leIP->setFrame(false);
-        ui->leIP->setReadOnly(true);
-    });
-
-    connect(ui->pbOpenWebControl, &QPushButton::clicked, this, [this]
+    connect(this, &RobotWindow::webControlRequested, this, [this]
     {
         auto* manager = ConnectionManager;
         const auto networks = webControlNetworks();
         QDialog dialog(this);
         dialog.setObjectName("webControlPairDialog");
-        dialog.setWindowTitle(tr("Web Control"));
-        dialog.setMinimumWidth(392);
+        dialog.setWindowTitle(tr("Phone control"));
         auto* layout = new QVBoxLayout(&dialog);
-        layout->setContentsMargins(18, 16, 18, 16);
-        layout->setSpacing(10);
-        auto* heading = new QLabel(tr("Control from your phone"), &dialog);
-        heading->setProperty("robotSectionTitle", true);
-        layout->addWidget(heading);
-        auto* hint = new QLabel(tr("On the same private network, scan with your phone’s camera."), &dialog);
-        hint->setWordWrap(true);
-        layout->addWidget(hint);
+        layout->setContentsMargins(16, 16, 16, 14);
+        layout->setSpacing(14);
+        layout->setSizeConstraint(QLayout::SetFixedSize);
 
-        auto* network = new QComboBox(&dialog);
+        auto* phone = new QFrame(&dialog);
+        phone->setObjectName("webPhonePanel");
+        auto* phoneLayout = new QVBoxLayout(phone);
+        phoneLayout->setContentsMargins(16, 14, 16, 14);
+        phoneLayout->setSpacing(10);
+        layout->addWidget(phone);
+        auto* heading = new QLabel(tr("Pair a phone"), phone);
+        heading->setObjectName("webPhoneHeading");
+        phoneLayout->addWidget(heading);
+        auto* hint = new QLabel(tr("Connect both devices to the same Wi-Fi."), phone);
+        hint->setProperty("robotHint", true);
+        hint->setWordWrap(true);
+        phoneLayout->addWidget(hint);
+
+        auto* network = new QComboBox(phone);
         network->setObjectName("webControlNetwork");
         network->setAccessibleName(tr("Network adapter"));
-        network->setToolTip(tr("Choose the network your phone uses. Changing it disconnects paired phones."));
+        network->setToolTip(tr("Choose the private network shared with your device."));
         for (const auto& [name, address] : networks)
             network->addItem(tr("%1 · %2").arg(name, address.toString()), address.toString());
         const auto previous = QSettings().value(QStringLiteral("Network/WebControlAddress")).toString();
         if (const int index = network->findData(previous); index >= 0)
             network->setCurrentIndex(index);
         network->setVisible(network->count() > 1);
-        layout->addWidget(network);
+        phoneLayout->addWidget(network);
 
-        auto* qr = new QLabel(&dialog);
+        auto* qr = new QLabel(phone);
         qr->setObjectName("webControlQr");
         qr->setAccessibleName(tr("Web Control pairing QR"));
         qr->setAlignment(Qt::AlignCenter);
-        qr->setMinimumHeight(248);
         qr->hide();
-        layout->addWidget(qr);
-        auto* state = new QLabel(&dialog);
+        phoneLayout->addWidget(qr, 0, Qt::AlignHCenter);
+        auto* state = new QLabel(phone);
         state->setObjectName("webControlPairState");
         state->setWordWrap(true);
-        state->setAlignment(Qt::AlignCenter);
-        layout->addWidget(state);
+        phoneLayout->addWidget(state);
 
         auto* actions = new QHBoxLayout;
-        auto* renew = new QPushButton(tr("New QR"), &dialog);
-        auto* copy = new QPushButton(tr("Copy link"), &dialog);
-        auto* open = new QPushButton(tr("Open on desktop"), &dialog);
-        renew->setObjectName("webControlRenew");
+        auto* pair = new QPushButton(tr("Pair phone"), phone);
+        auto* copy = new QPushButton(tr("Copy link"), phone);
+        pair->setObjectName("webControlPairPhone");
+        pair->setAutoDefault(false);
         copy->setObjectName("webControlCopy");
-        renew->setEnabled(!networks.isEmpty());
+        copy->setAutoDefault(false);
+        pair->setEnabled(!networks.isEmpty());
         copy->setEnabled(false);
-        open->setEnabled(!manager->controlUrl().isEmpty());
-        actions->addWidget(renew);
+        copy->hide();
+        actions->addWidget(pair);
         actions->addWidget(copy);
-        actions->addWidget(open);
-        layout->addLayout(actions);
+        actions->addStretch();
+        auto* turnOff = new QPushButton(tr("Turn off access"), phone);
+        turnOff->setObjectName("webControlTurnOff");
+        turnOff->setAccessibleName(tr("Turn off phone access"));
+        turnOff->setToolTip(tr("Close phone access for this project and disconnect every paired device."));
+        turnOff->setAutoDefault(false);
+        turnOff->hide();
+        actions->addWidget(turnOff);
+        phoneLayout->addLayout(actions);
+
+        // Paired devices, each with its own Disconnect.
+        auto* devices = new QWidget(phone);
+        devices->setObjectName("webControlDevices");
+        auto* devicesLayout = new QVBoxLayout(devices);
+        devicesLayout->setContentsMargins(0, 6, 0, 0);
+        devicesLayout->setSpacing(6);
+        auto* devicesTitle = new QLabel(tr("Paired devices"), devices);
+        devicesTitle->setObjectName("webControlDevicesTitle");
+        devicesLayout->addWidget(devicesTitle);
+        auto* deviceRows = new QVBoxLayout;
+        deviceRows->setSpacing(6);
+        devicesLayout->addLayout(deviceRows);
+        devices->hide();
+        phoneLayout->addWidget(devices);
 
         auto* footer = new QHBoxLayout;
-        auto* turnOff = new QPushButton(tr("Turn off phone access"), &dialog);
-        turnOff->setObjectName("webControlTurnOff");
-        turnOff->setEnabled(false);
-        auto* close = new QPushButton(tr("Close"), &dialog);
+        auto* open = new QPushButton(tr("Open on this computer"), &dialog);
+        open->setObjectName("webControlOpenDesktop");
+        open->setFlat(true);
+        open->setAutoDefault(false);
+        open->setCursor(Qt::PointingHandCursor);
+        open->setToolTip(tr("Open Web Control in a browser on this computer. Phone access is not needed."));
+        open->setEnabled(!manager->controlUrl().isEmpty());
+        auto* close = new QPushButton(tr("Done"), &dialog);
         close->setAutoDefault(false);
-        footer->addWidget(turnOff);
+        footer->addWidget(open);
         footer->addStretch();
         footer->addWidget(close);
         layout->addLayout(footer);
         UiTheme::prepareForm(&dialog);
-        UiTheme::setControlRole(renew, QStringLiteral("primary"));
+        UiTheme::setControlRole(pair, QStringLiteral("primary"));
+        // prepareForm makes frame layouts impose their minimum size, which
+        // would shrink the panel to its narrowest content. A fixed width keeps
+        // the hint on one line and the dialog width steady when the QR or the
+        // device list appears.
+        phoneLayout->setSizeConstraint(QLayout::SetDefaultConstraint);
+        phone->setFixedWidth(416);
+
+        const auto refreshDevices = [&] {
+            while (auto* item = deviceRows->takeAt(0)) {
+                delete item->widget();
+                delete item;
+            }
+            turnOff->setVisible(m_phoneControlActive);
+            devices->setVisible(m_phoneControlActive);
+            if (!m_phoneControlActive)
+                return;
+            if (m_phoneDevices.isEmpty()) {
+                auto* none = new QLabel(tr("No device is paired yet."), devices);
+                none->setObjectName("webControlDeviceDetail");
+                deviceRows->addWidget(none);
+            }
+            for (const auto& value : std::as_const(m_phoneDevices)) {
+                const auto device = value.toObject();
+                auto* row = new QWidget(devices);
+                row->setObjectName("webControlDevice");
+                auto* rowLayout = new QHBoxLayout(row);
+                rowLayout->setContentsMargins(0, 0, 0, 0);
+                auto* text = new QVBoxLayout;
+                text->setSpacing(0);
+                auto* name = new QLabel(device.value("name").toString(), row);
+                name->setObjectName("webControlDeviceName");
+                const auto paired = QDateTime::fromString(device.value("paired").toString(), Qt::ISODate);
+                auto* detail = new QLabel(tr("%1 · paired at %2")
+                                              .arg(device.value("address").toString(),
+                                                   QLocale().toString(paired.time(), QLocale::ShortFormat)), row);
+                detail->setObjectName("webControlDeviceDetail");
+                text->addWidget(name);
+                text->addWidget(detail);
+                rowLayout->addLayout(text, 1);
+                auto* disconnect = new QPushButton(tr("Disconnect"), row);
+                disconnect->setObjectName("webControlDisconnect");
+                disconnect->setAutoDefault(false);
+                disconnect->setAccessibleName(tr("Disconnect %1").arg(name->text()));
+                rowLayout->addWidget(disconnect);
+                const auto id = device.value("id").toString();
+                connect(disconnect, &QPushButton::clicked, &dialog, [manager, id, disconnect] {
+                    disconnect->setEnabled(false);
+                    QMetaObject::invokeMethod(manager, [manager, id] { manager->endPhoneSession(id); },
+                                              Qt::QueuedConnection);
+                });
+                deviceRows->addWidget(row);
+            }
+            UiTheme::polishWidgetTree(devices);
+        };
 
         QUrl pairUrl;
         QTimer expiry;
@@ -1439,29 +1616,38 @@ void RobotWindow::InitSocketConnection()
             qr->clear();
             qr->hide();
             copy->setEnabled(false);
+            copy->hide();
             copy->setText(tr("Copy link"));
+            pair->setText(tr("Pair phone"));
+            hint->setText(tr("Connect both devices to the same Wi-Fi."));
+            state->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+            state->setVisible(!text.isEmpty());
             state->setText(text);
         };
         const auto generate = [&] {
             clear(QString());
             if (network->count() == 0) {
-                state->setText(tr("Connect this computer to the same private network as your phone."));
+                state->setText(tr("Connect this computer and your device to the same private network."));
                 return;
             }
             const QHostAddress address(network->currentData().toString());
+            QSettings().setValue(QStringLiteral("Network/WebControlAddress"), address.toString());
             QMetaObject::invokeMethod(manager, [&] {
                 if (!manager->enablePhoneControl(address).isEmpty())
                     pairUrl = manager->issueControlPairingLink(true);
             }, Qt::BlockingQueuedConnection);
-            turnOff->setEnabled(!pairUrl.isEmpty());
             if (pairUrl.isEmpty()) {
-                state->setText(tr("Phone access could not start on this network. Try another adapter."));
+                state->show();
+                state->setText(tr("Network access could not start. Try another adapter."));
                 return;
             }
-            renew->setText(tr("New QR"));
+            pair->setText(tr("New QR"));
+            copy->show();
             copy->setEnabled(true);
             expiry.start(SocketConnectionManager::ControlPairingLifetimeMs);
-            state->setText(tr("One phone per QR · Expires in 2 minutes"));
+            hint->setText(tr("Scan with your phone camera to open Web Control."));
+            state->show();
+            state->setText(tr("Valid for 2 minutes · One device"));
 #if CV_VERSION_MAJOR > 4 || (CV_VERSION_MAJOR == 4 && \
     (CV_VERSION_MINOR > 5 || (CV_VERSION_MINOR == 5 && CV_VERSION_REVISION >= 5)))
             try {
@@ -1477,6 +1663,7 @@ void RobotWindow::InitSocketConnection()
                     const int pixels = framed.width() * qMax(1, 250 / framed.width());
                     qr->setPixmap(QPixmap::fromImage(framed).scaled(pixels, pixels, Qt::KeepAspectRatio,
                                                                    Qt::FastTransformation));
+                    state->setAlignment(Qt::AlignCenter);
                     qr->show();
                     return;
                 }
@@ -1486,11 +1673,7 @@ void RobotWindow::InitSocketConnection()
 #endif
             state->setText(tr("QR is unavailable. Use Copy link instead."));
         };
-        connect(renew, &QPushButton::clicked, &dialog, generate);
-        connect(network, &QComboBox::currentIndexChanged, &dialog, [&] {
-            QSettings().setValue(QStringLiteral("Network/WebControlAddress"), network->currentData());
-            generate();
-        });
+        connect(pair, &QPushButton::clicked, &dialog, generate);
         connect(copy, &QPushButton::clicked, &dialog, [&] {
             if (pairUrl.isEmpty()) return;
             QApplication::clipboard()->setText(pairUrl.toString(QUrl::FullyEncoded));
@@ -1498,23 +1681,30 @@ void RobotWindow::InitSocketConnection()
         });
         connect(open, &QPushButton::clicked, &dialog, [&] {
             QUrl desktopUrl;
-            QMetaObject::invokeMethod(manager, [&] { desktopUrl = manager->issueControlPairingLink(); },
-                                      Qt::BlockingQueuedConnection);
+            QMetaObject::invokeMethod(manager, [&] {
+                desktopUrl = manager->issueControlPairingLink();
+            }, Qt::BlockingQueuedConnection);
             if (!desktopUrl.isEmpty()) QDesktopServices::openUrl(desktopUrl);
         });
         connect(turnOff, &QPushButton::clicked, &dialog, [&] {
             QMetaObject::invokeMethod(manager, [manager] { manager->disablePhoneControl(); },
                                       Qt::BlockingQueuedConnection);
             clear(tr("Phone access is off."));
-            turnOff->setEnabled(false);
-            renew->setText(tr("Enable phone access"));
         });
         connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
-        connect(&expiry, &QTimer::timeout, &dialog, [&] { clear(tr("QR expired. Select New QR.")); });
+        connect(&expiry, &QTimer::timeout, &dialog, [&] { clear(tr("QR expired. Select Pair phone for a new code.")); });
         connect(manager, &SocketConnectionManager::controlPairingRedeemed, &dialog, [&](bool phone) {
-            if (phone) clear(tr("Phone connected. Select New QR to pair another phone."));
+            if (phone) clear(tr("Device paired."));
         });
-        generate();
+        connect(this, &RobotWindow::phoneControlStateChanged, &dialog, refreshDevices);
+        refreshDevices();
+        if (networks.isEmpty())
+            clear(tr("No private network available for pairing."));
+        else if (m_phoneControlActive)
+            clear(tr("Phone access is on."));
+        else
+            state->hide();
+        close->setFocus();
         dialog.exec();
     });
 }
@@ -2965,58 +3155,8 @@ void RobotWindow::ShowGScriptTemplateWizard()
 
 void RobotWindow::InitGScriptHelp()
 {
-    const QStringList docCandidates = {
-        QStringLiteral(":/docs/gscript-runtime.md"),
-        QCoreApplication::applicationDirPath() + "/docs/gscript-runtime.md",
-        QDir::current().absoluteFilePath("docs/gscript-runtime.md"),
-        QStringLiteral(":/GScript_Documentation.html"),
-        QCoreApplication::applicationDirPath() + "/GScript_Documentation.html",
-        QDir::current().absoluteFilePath("GScript_Documentation.html")
-    };
-
-    QString documentContent;
-    QString loadedFrom;
-
-    for (const QString &path : docCandidates)
-    {
-        QFile htmlFile(path);
-        if (htmlFile.exists() && htmlFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            documentContent = QString::fromUtf8(htmlFile.readAll());
-            if (!documentContent.isEmpty() && documentContent.at(0) == QChar(0xFEFF)) {
-                documentContent.remove(0, 1);
-            }
-            htmlFile.close();
-            loadedFrom = path;
-            break;
-        }
-    }
-
-    if (!documentContent.isEmpty()) {
-        if (loadedFrom.endsWith(QStringLiteral(".md"), Qt::CaseInsensitive))
-            ui->tbGcodeScriptHelp->setMarkdown(documentContent);
-        else
-            ui->tbGcodeScriptHelp->setHtml(documentContent);
-        SoftwareLog("GScript Help documentation loaded from: " + loadedFrom);
-    } else {
-        QString errorMessage = QString(
-            "<html><body style='font-family: Arial; color: #ff6b6b; text-align: center; padding: 50px;'>"
-            "<h2>GScript Documentation Not Found</h2>"
-            "<p>Could not load: <strong>%1</strong></p>"
-            "<p>Please ensure GScript_Documentation.html is available in the application folder or resources.</p>"
-            "</body></html>"
-        ).arg(docCandidates.at(1));
-
-        ui->tbGcodeScriptHelp->setHtml(errorMessage);
-        SoftwareLog("GScript Help: HTML file not found in resources or file system.");
-    }
-
-    ui->tbGcodeScriptHelp->setOpenExternalLinks(false);
-    ui->tbGcodeScriptHelp->setSearchPaths(QStringList()
-                                          << ":/docs"
-                                          << QCoreApplication::applicationDirPath() + "/docs"
-                                          << ":/"
-                                          << QCoreApplication::applicationDirPath()
-                                          << QDir::currentPath());
+    ui->verticalLayout_20->addWidget(new ProgrammingReference(
+        PluginExtensionRegistry::instance().gscriptPrimitives(), ui->tab_3));
 }
 
 void RobotWindow::InitUIController()
@@ -3563,7 +3703,7 @@ void RobotWindow::LoadGcode(QString filePath)
     ui->twGcodeEditor->setTabText(0, info.fileName());
     ui->leGcodeExplorer->setText(info.absolutePath());
     ui->tvGcodeExplorer->setRootIndex(explorerModel.index(info.absolutePath()));
-    ProgramStartPage::rememberFile(ProjectName, info.absoluteFilePath());
+    ProgramStartPage::rememberFile(ProjectName, info.absoluteFilePath(), threadId);
     if (m_programEditorStack) m_programEditorStack->setCurrentIndex(1);
     markGcodeEditorClean();
     ui->pteGcodeArea->setFocus();
@@ -3580,7 +3720,8 @@ void RobotWindow::newProgramDocument(const QString& source, const QString& title
     worker->SetGcodeScript(source);
     ui->pteGcodeArea->setPlainText(source);
     ui->twGcodeEditor->setTabText(0, title);
-    markGcodeEditorClean();
+    m_cleanGcodeText.clear();
+    updateProgramTitle();
     m_programEditorStack->setCurrentIndex(1);
     ui->pteGcodeArea->setFocus();
 }
@@ -3648,10 +3789,8 @@ void RobotWindow::setupProgramStart()
         reference.setWindowTitle(tr("G-Script reference"));
         reference.resize(760, 620);
         auto* root = new QVBoxLayout(&reference);
-        auto* text = new QTextBrowser(&reference);
-        text->setSearchPaths(ui->tbGcodeScriptHelp->searchPaths());
-        text->setHtml(ui->tbGcodeScriptHelp->toHtml());
-        root->addWidget(text);
+        root->addWidget(new ProgrammingReference(
+            PluginExtensionRegistry::instance().gscriptPrimitives(), &reference), 1);
         auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, &reference);
         connect(buttons, &QDialogButtonBox::rejected, &reference, &QDialog::reject);
         root->addWidget(buttons);
@@ -3828,8 +3967,25 @@ void RobotWindow::setupProgramStart()
         newProgramDocument(ProgramStartPage::exampleSource(), tr("First program"));
     });
     connect(start, &ProgramStartPage::blankRequested, this, createBlankProgram);
-    const QString lastFile = ProgramStartPage::lastFile(ProjectName);
-    if (!lastFile.isEmpty()) LoadGcode(lastFile);
+    QStringList unavailable;
+    const auto savedFiles = ProgramStartPage::savedFiles(ProjectName);
+    for (auto it = savedFiles.cbegin(); it != savedFiles.cend(); ++it) {
+        const int worker = it.key();
+        const auto& path = it.value();
+        if (path.isEmpty())
+            continue;
+        if (!QFileInfo(path).isFile() || !QFileInfo(path).isReadable()) {
+            unavailable.append(QDir::toNativeSeparators(path));
+            continue;
+        }
+        while (GcodeScripts.size() <= worker)
+            AddScriptThread();
+        ui->cbProgramThreadID->setCurrentIndex(worker);
+        LoadGcode(path);
+    }
+    ui->cbProgramThreadID->setCurrentIndex(0);
+    if (!unavailable.isEmpty())
+        statusBar()->showMessage(tr("Program files unavailable: %1").arg(unavailable.join(", ")), 12000);
     updateProgramTitle();
 }
 
@@ -4252,7 +4408,7 @@ bool RobotWindow::startGScript(int workerIndex, const QString& source,
     });
 
     const QString selectedRobot = ui->cbSelectedRobot->currentText();
-    const QString targetRobot = interactive && m_programTarget
+    const QString targetRobot = m_programTarget
         ? m_programTarget->currentData().toString() : selectedRobot;
     const auto height = VariableManager::instance().getVarScoped(ProjectName, targetRobot + ".Position.Z");
     const bool needsHomeWarning = targetRobot == selectedRobot
@@ -5915,6 +6071,8 @@ void RobotWindow::resizeEvent(QResizeEvent *event)
 
 bool RobotWindow::eventFilter(QObject* watched, QEvent* event)
 {
+    if (ui && watched == ui->twModule && event->type() == QEvent::Resize)
+        updateModuleTabLabels();
     if (ui && watched == ui->tObjectDetecting && event->type() == QEvent::Resize)
         updateDetectorWorkspaceLayout();
     if (ui && watched == ui->fImageViewer && event->type() == QEvent::Resize)
@@ -5993,21 +6151,7 @@ void RobotWindow::setupResponsiveShell()
         updateModuleTabLabels();
     });
 
-    auto* corner = new QWidget(ui->twModule);
-    corner->setObjectName(QStringLiteral("workspaceCornerControls"));
-    auto* cornerLayout = new QHBoxLayout(corner);
-    cornerLayout->setContentsMargins(0, 0, 2, 0);
-    cornerLayout->setSpacing(2);
-
-    m_systemBarToggle = new QToolButton(corner);
-    m_systemBarToggle->setObjectName(QStringLiteral("systemBarToggle"));
-    m_systemBarToggle->setAutoRaise(true);
-    m_systemBarToggle->setCheckable(true);
-    m_systemBarToggle->setIcon(QIcon(QStringLiteral(":/icon/settings_64px.png")));
-    m_systemBarToggle->setIconSize(QSize(16, 16));
-    m_systemBarToggle->setProperty("iconOnly", true);
-    m_systemBarToggle->setFixedSize(30, 30);
-    m_systemBarToggle->setAccessibleName(tr("System controls"));
+    ui->twModule->installEventFilter(this);
 
     auto* handle = ui->splitter_2->handle(1);
     auto* handleLayout = new QVBoxLayout(handle);
@@ -6020,12 +6164,6 @@ void RobotWindow::setupResponsiveShell()
     m_deviceDockToggle->setFixedSize(workspaceHandleWidth, 44);
     handleLayout->addWidget(m_deviceDockToggle, 0, Qt::AlignCenter);
 
-    cornerLayout->addWidget(m_systemBarToggle);
-    ui->twModule->setCornerWidget(corner, Qt::TopRightCorner);
-
-    connect(m_systemBarToggle, &QToolButton::clicked, this, [this]() {
-        setSystemBarVisible(ui->SocketFrame->isHidden(), true);
-    });
     connect(m_deviceDockToggle, &QToolButton::clicked, this, [this]() {
         setDeviceDockVisible(ui->DeviceTabManagerWidget->isHidden(), true);
     });
@@ -6041,13 +6179,10 @@ void RobotWindow::updateResponsiveLayout()
     if (!ui || !ui->twModule)
         return;
 
-    // At laptop-sized widths the work area is more valuable than two permanent
-    // side-by-side control surfaces. Both panels remain one click away.
+    // Leave more room for the active module on laptop screens.
     const bool compactWorkspace = width() < compactWindowWidth;
     if (!m_deviceDockUserOverride)
         setDeviceDockVisible(!compactWorkspace);
-    if (!m_systemBarUserOverride)
-        setSystemBarVisible(!compactWorkspace);
 
     updateShellToggleState();
 }
@@ -6082,23 +6217,9 @@ void RobotWindow::applyWorkspaceSplit()
     updateModuleTabLabels();
 }
 
-void RobotWindow::setSystemBarVisible(bool visible, bool userInitiated)
-{
-    if (userInitiated)
-        m_systemBarUserOverride = true;
-    ui->SocketFrame->setVisible(visible);
-    updateShellToggleState();
-}
 
 void RobotWindow::updateShellToggleState()
 {
-    if (m_systemBarToggle) {
-        const bool visible = !ui->SocketFrame->isHidden();
-        m_systemBarToggle->setChecked(visible);
-        m_systemBarToggle->setToolTip(
-            visible ? tr("Hide system and web controls")
-                    : tr("Show system and web controls"));
-    }
     if (m_deviceDockToggle) {
         const bool visible = !ui->DeviceTabManagerWidget->isHidden();
         const QString action = visible ? tr("Hide device panel") : tr("Show device panel");
@@ -6171,13 +6292,13 @@ void RobotWindow::setupPointToolWorkspace()
         label->setText(tr("Reference 4"));
 
     // Test-point transformation terminology.
-    ui->label_239->setText(tr("Image X (px)"));
-    ui->label_240->setText(tr("Image Y (px)"));
+    ui->label_239->setText(tr("Source X"));
+    ui->label_240->setText(tr("Source Y"));
     ui->label_223->setText(tr("Apply transform"));
     ui->label_222->setText(tr("Transform variable"));
     ui->label_241->setText(QString::fromUtf8("\xE2\x86\x92"));
-    ui->label_221->setText(tr("Robot X (mm)"));
-    ui->label_214->setText(tr("Robot Y (mm)"));
+    ui->label_221->setText(tr("Target X"));
+    ui->label_214->setText(tr("Target Y"));
 
     // Scaled-vector terminology.
     ui->label_229->setText(tr("Vector variable"));
@@ -6262,7 +6383,6 @@ void RobotWindow::setupPointToolWorkspace()
         ui->lePerspectiveSourcePoint2X, ui->lePerspectiveSourcePoint2Y,
         ui->lePerspectiveSourcePoint3X, ui->lePerspectiveSourcePoint3Y,
         ui->lePerspectiveSourcePoint4X, ui->lePerspectiveSourcePoint4Y,
-        ui->leTestPointX, ui->leTestPointY,
         ui->leCloudTestInputX, ui->leCloudTestInputY,
     };
     for (QLineEdit* edit : imageInputs) {
@@ -6388,10 +6508,10 @@ void RobotWindow::setupPointToolWorkspace()
     ui->leMappingDestinationPoint1Y->setPlaceholderText(tr("Y mm"));
     ui->leMappingDestinationPoint2X->setPlaceholderText(tr("X mm"));
     ui->leMappingDestinationPoint2Y->setPlaceholderText(tr("Y mm"));
-    ui->leTestPointX->setPlaceholderText(tr("Image X px"));
-    ui->leTestPointY->setPlaceholderText(tr("Image Y px"));
-    ui->leTargetTestPointX->setPlaceholderText(tr("Robot X mm"));
-    ui->leTargetTestPointY->setPlaceholderText(tr("Robot Y mm"));
+    ui->leTestPointX->setPlaceholderText(tr("Source X"));
+    ui->leTestPointY->setPlaceholderText(tr("Source Y"));
+    ui->leTargetTestPointX->setPlaceholderText(tr("Target X"));
+    ui->leTargetTestPointY->setPlaceholderText(tr("Target Y"));
     ui->leCloudTestInputX->setPlaceholderText(tr("Image X px"));
     ui->leCloudTestInputY->setPlaceholderText(tr("Image Y px"));
     ui->leCloudTestOutputX->setPlaceholderText(tr("Robot X mm"));
@@ -6771,6 +6891,7 @@ void RobotWindow::GetDeviceInfo(QString json)
         return;
     }
     const bool wasOnline = m_onlineDevices.contains(transportDevice);
+    const bool portChanged = m_inventoryPorts.value(transportDevice) != com_name;
     if (state == QStringLiteral("open") || state == QStringLiteral("close")) {
         if (state == QStringLiteral("open")) {
             m_onlineDevices.insert(transportDevice);
@@ -6778,8 +6899,7 @@ void RobotWindow::GetDeviceInfo(QString json)
         } else {
             m_onlineDevices.remove(transportDevice);
         }
-        if (wasOnline != m_onlineDevices.contains(transportDevice)
-            || m_inventoryPorts.value(transportDevice) != com_name) {
+        if (wasOnline != m_onlineDevices.contains(transportDevice) || portChanged) {
             m_inventoryPorts.insert(transportDevice, com_name);
             refreshDeviceInventory();
         }
@@ -6850,6 +6970,8 @@ void RobotWindow::GetDeviceInfo(QString json)
     VariableManager::instance().updateBatchScoped(
         ProjectName, runtimeDeviceState, VariableManager::Persistence::Runtime);
 
+    if (portChanged || gcode == QStringLiteral("connect"))
+        updateConnectionSummary(transportDevice, com_name);
     QString prefix = devicePrefix;
 
     if (device == "robot" && id == ui->cbSelectedRobot->currentIndex())
@@ -6891,7 +7013,6 @@ void RobotWindow::GetDeviceInfo(QString json)
             ui->pbConnectRobot->setEnabled(true);
         }
 
-        ui->lbComName->setText(jsonObject.value("com_name").toString());
 
         if (!wasOnline && state == QStringLiteral("open") && gcode == QStringLiteral("connect") &&
             !recoveryConnect)
@@ -6916,14 +7037,13 @@ void RobotWindow::GetDeviceInfo(QString json)
             ui->pbExternalControllerConnect->setText("Connect");
         }
 
-        ui->lbExternalCOMName->setText(jsonObject.value("com_name").toString());
 
     }
 
     else if (device == "conveyor" && id == getIDfromName(ui->cbSelectedConveyor->currentText()))
     {
         updateConveyorConnectionButton();
-        ui->lbConveyorCOMName->setText(jsonObject.value("com_name").toString());
+
         updateConveyorControls();
     }
 
@@ -6938,7 +7058,6 @@ void RobotWindow::GetDeviceInfo(QString json)
             ui->pbConnectEncoder->setText("Connect");
         }
 
-        ui->lbEncoderCOMname->setText(jsonObject.value("com_name").toString());
     }
 
     else if (device == "slider" && id == getIDfromName(ui->cbSelectedSlider->currentText()))
@@ -6952,7 +7071,6 @@ void RobotWindow::GetDeviceInfo(QString json)
             ui->pbSlidingConnect->setText("Connect");
         }
 
-        ui->lbSliderCOMName->setText(jsonObject.value("com_name").toString());
     }
 }
 
@@ -7031,18 +7149,7 @@ void RobotWindow::Load3DComponents()
         ui->twModule->insertTab(4, m_scene, tr("Cell 3D")); // Before plugins.
     else
         m_scene->hide(); // Keep saved poses and Detector/Tracking integration active.
-    connect(m_scene, &CellScene::deviceSelected, this, [this](const QString& id) {
-        // Highlight the same inventory row without changing the active jog/command target.
-        for (int i=0; i<m_inventoryList->topLevelItemCount(); ++i) {
-            auto* row=m_inventoryList->topLevelItem(i);
-            if (row->data(0,Qt::UserRole).toString()==id) {
-                m_deviceNavigation->setCurrentIndex(0);
-                m_inventoryList->setCurrentItem(row);
-                m_inventoryList->scrollToItem(row);
-                break;
-            }
-        }
-    });
+    // Scene selection edits poses. Only explicit navigation in Devices changes the control target.
     connect(m_cellSupervisor, &CellSupervisor::ActiveOwnersChanged, m_scene,
             [this](const QStringList& owners){m_scene->setApplyLocked(!owners.isEmpty());});
     m_scene->setApplyLocked(!m_cellSupervisor->activeOwners().isEmpty());
@@ -7106,6 +7213,10 @@ void RobotWindow::industrialSceneConnection(bool connected, QString name)
         m_cameraDeviceId == QStringLiteral("industrialSetup");
     m_liveIndustrialCamera = connected && !name.isEmpty() ? CellScene::rememberCamera(ProjectName,
         "industrial:"+name, name, explicitSetup) : QString();
+    if (explicitSetup && !m_liveIndustrialCamera.isEmpty()) {
+        m_activeInventoryId = m_liveIndustrialCamera;
+        m_cameraDeviceId = m_liveIndustrialCamera;
+    }
     auto& vars=VariableManager::instance();
     if (!previous.isEmpty() && previous!=m_liveIndustrialCamera)
         vars.updateVarScoped(ProjectName,previous+".Connected",false,VariableManager::Persistence::Runtime);
@@ -7752,6 +7863,7 @@ void RobotWindow::ChangeSelectedRobot(int id)
     if (isRobotParametersValid())
         RobotJogControls::displayStep(*ui, RobotParameters[RbID].Step);
     m_selectedRobotConnected = false;
+    updateHomeAvailability();
     updateRobotRecoveryControls();
 
     QMetaObject::invokeMethod(DeviceManagerInstance, "RequestDeviceInfo", Qt::QueuedConnection, Q_ARG(int, DeviceManager::ROBOT));
@@ -7850,7 +7962,7 @@ QList<int> RobotWindow::unsavedProgramWorkers() const
 }
 
 bool RobotWindow::confirmCloseWithPrograms(QWidget* parent, const QList<RobotWindow*>& projects,
-                                          const QString& title, const QString& closeQuestion)
+                                          const QString& title, const QString& closeQuestion, bool saveNow)
 {
     struct PendingProgram {
         QPointer<RobotWindow> project;
@@ -7877,21 +7989,23 @@ bool RobotWindow::confirmCloseWithPrograms(QWidget* parent, const QList<RobotWin
                QMessageBox::question(parent, title, closeQuestion, QMessageBox::Yes | QMessageBox::No,
                                      QMessageBox::No) == QMessageBox::Yes;
 
-    QMessageBox prompt(QMessageBox::Question, tr("Unsaved programs"), {},
-                       QMessageBox::SaveAll | QMessageBox::Discard | QMessageBox::Cancel, parent);
-    prompt.setObjectName(QStringLiteral("unsavedProgramsOnClose"));
-    prompt.setTextFormat(Qt::PlainText);
-    const int visibleCount = 6;
-    const auto visible = labels.mid(0, visibleCount);
-    prompt.setText(tr("Save changes before closing?") + QStringLiteral("\n\n") +
-                   visible.join(QLatin1Char('\n')));
-    if (labels.size() > visibleCount)
-        prompt.setDetailedText(labels.join(QLatin1Char('\n')));
-    prompt.setDefaultButton(QMessageBox::SaveAll);
-    prompt.setEscapeButton(QMessageBox::Cancel);
-    const int answer = prompt.exec();
-    if (answer != QMessageBox::SaveAll)
-        return answer == QMessageBox::Discard;
+    if (!saveNow) {
+        QMessageBox prompt(QMessageBox::Question, tr("Unsaved programs"), {},
+                           QMessageBox::SaveAll | QMessageBox::Discard | QMessageBox::Cancel, parent);
+        prompt.setObjectName(QStringLiteral("unsavedProgramsOnClose"));
+        prompt.setTextFormat(Qt::PlainText);
+        const int visibleCount = 6;
+        const auto visible = labels.mid(0, visibleCount);
+        prompt.setText(tr("Save changes before closing?") + QStringLiteral("\n\n") +
+                       visible.join(QLatin1Char('\n')));
+        if (labels.size() > visibleCount)
+            prompt.setDetailedText(labels.join(QLatin1Char('\n')));
+        prompt.setDefaultButton(QMessageBox::SaveAll);
+        prompt.setEscapeButton(QMessageBox::Cancel);
+        const int answer = prompt.exec();
+        if (answer != QMessageBox::SaveAll)
+            return answer == QMessageBox::Discard;
+    }
 
     // Reserve the destinations of all named drafts before opening any save dialog.
     // Two unsaved drafts targeting the same file must be saved as separate files.
@@ -7963,7 +8077,7 @@ bool RobotWindow::saveProgramForWorker(int workerIndex, bool choosePath, QWidget
         reservedPaths->insert(key);
     script->SetGcodeScript(content);
     script->SetProgramPath(savedPath);
-    ProgramStartPage::rememberFile(ProjectName, savedPath);
+    ProgramStartPage::rememberFile(ProjectName, savedPath, workerIndex);
     const auto name = QFileInfo(savedPath).fileName();
     if (workerIndex == m_editorProgramWorker) {
         ui->twGcodeEditor->setTabText(0, name);
@@ -8905,6 +9019,7 @@ void RobotWindow::updateConveyorControls()
 
 void RobotWindow::updateEncoderChannelControl()
 {
+    ui->frame_40->setVisible(!ui->pbConnectEncoder->isHidden());
     const QString type = ui->cbEncoderType->currentText();
     const bool linked = type == "Sub Encoder" || (type == "X Encoder" && ui->cbLinkToConveyorX->isChecked());
     ui->sbConveyorEncoderChannel->setVisible(linked &&

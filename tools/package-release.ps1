@@ -252,6 +252,8 @@ if (-not (Test-Path -LiteralPath $qtRuntimeNotice -PathType Leaf)) {
 Copy-Item -LiteralPath $qtRuntimeNotice -Destination $licenseOutput
 Copy-Item -LiteralPath $qtLgplPath -Destination $licenseOutput
 Copy-Item -LiteralPath $qtGplPath -Destination $licenseOutput
+Copy-Item -LiteralPath (Join-Path $repositoryRoot 'resources/feeder/vendor/Cannon-LICENSE.txt') -Destination $licenseOutput
+Copy-Item -LiteralPath (Join-Path $repositoryRoot 'icon/theme/LUCIDE-LICENSE.txt') -Destination $licenseOutput
 
 $scriptOutput = Join-Path $stagingDirectory 'script-example'
 New-Item -ItemType Directory -Path $scriptOutput | Out-Null
@@ -277,6 +279,12 @@ if (-not (Test-Path -LiteralPath $commandTour -PathType Container)) {
     throw "G-Script command tour not found: $commandTour"
 }
 Copy-Item -LiteralPath $commandTour -Destination $scriptOutput -Recurse
+$workshopOutput = Join-Path $scriptOutput 'robot-workshop'
+New-Item -ItemType Directory -Path $workshopOutput -Force | Out-Null
+foreach ($example in @('01-fixed-pick-place', '02-area-to-grid', '03-vector-out-and-back',
+                        '04-table-color-sort', '05-tray-to-robot-preview')) {
+    Copy-Item -LiteralPath (Join-Path $repositoryRoot "script-example\robot-workshop\$example.gcode") -Destination $workshopOutput
+}
 $blockExample = Join-Path $repositoryRoot 'script-example\block-programming'
 if (-not (Test-Path -LiteralPath $blockExample -PathType Container)) {
     throw "Block Programming example not found: $blockExample"
@@ -305,6 +313,16 @@ $releaseDocs = @(
     'block-programming.md',
     'external-vision.md',
     'gscript-runtime.md',
+    'programming-start.md',
+    'programming-gcode.md',
+    'programming-commands.md',
+    'command-signatures.md',
+    'point-tool-calibration.md',
+    'gscript-acceptance-checklist.md',
+    'robot-firmware-delta-x-3.md',
+    'delta-x2-motion-timing.md',
+    'plugin-system.md',
+    'detector-tools.md',
     'gscript-command-tour.md',
     'gscript-design.md',
     'gcode-motion-engine.md',

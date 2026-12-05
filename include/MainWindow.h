@@ -26,6 +26,8 @@
 
 class SettingsPanel;
 class UpdateNotice;
+class ProjectSocketStatus;
+class QToolButton;
 
 namespace Ui {
 class MainWindow;
@@ -74,9 +76,6 @@ public:
     QStandardItemModel VariableTreeModel;
 
 public slots:
-    QStackedWidget* CreateNewProject(int index);
-    RobotWindow *AddNewProjectAndRobot(int index);
-    void OpenProjectFromFile();
     void SaveProjectToFile();
     void SelectedTab(QAbstractButton* tabButton);
     void Log(QString msg);
@@ -117,11 +116,14 @@ private slots:
     void on_pbDeleteSelectedVar_clicked();
 
 private:
-    QTimer timer1;
+    ProjectSocketStatus* m_socketStatus = nullptr;
+    QToolButton* m_projectSettings = nullptr;
+    RobotWindow* selectedProject() const;
+    void refreshProjectControls();
     bool m_installUpdateOnClose = false;
     UpdateNotice* m_updateNotice = nullptr;
 
-    void openProject(QString fullName);
+    RobotWindow* openProject(const QString& id);
 
     Ui::MainWindow *ui;
 };

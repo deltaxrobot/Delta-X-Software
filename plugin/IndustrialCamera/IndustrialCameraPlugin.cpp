@@ -17,7 +17,6 @@ QWidget *IndustrialCameraPlugin::GetUI()
         connect(pluginForm, &Form::cameraConnectionChanged, this, &IndustrialCameraPlugin::sceneConnectionChanged);
         connect(pluginForm, &Form::cameraListChanged, this, &IndustrialCameraPlugin::sceneCameraListChanged);
         qRegisterMetaType< cv::Mat >("cv::Mat");
-        connect(pluginForm, SIGNAL(EmitEventFromUI(QString)), this, SLOT(TranferEmit(QString)));
         connect(pluginForm->CameraReaderWork, &CameraReader::CapturedImage, this, &IndustrialCameraPlugin::CapturedImage);
         connect(pluginForm->CameraReaderWork, &CameraReader::StartedCapture, this, &IndustrialCameraPlugin::StartedCapture);
         connect(pluginForm->CameraReaderWork, &CameraReader::CaptureFailed,

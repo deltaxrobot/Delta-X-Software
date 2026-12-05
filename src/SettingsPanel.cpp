@@ -803,48 +803,37 @@ void SettingsPanel::resetToDefaults()
 
 void SettingsPanel::onBackupSettings()
 {
-    QString fileName = QFileDialog::getSaveFileName(nullptr, 
-        "Backup Settings", 
-        QString("settings_backup_%1.json").arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss")),
-        "JSON Files (*.json)");
-    
-    if (!fileName.isEmpty()) {
-        try {
-            m_settingsManager->backupSettings(fileName);
-            QMessageBox::information(nullptr, "Backup Complete", 
-                QString("Settings backed up to:\n%1").arg(fileName));
-        } catch (...) {
-            QMessageBox::warning(nullptr, "Backup Failed", 
-                "Failed to backup settings. Please check file permissions.");
-        }
-    }
+    const QString fileName = QFileDialog::getSaveFileName(m_tabWidget, tr("Backup application settings"),
+        QString("settings_backup_%1.ini").arg(QDateTime::currentDateTime().toString("yyyyMMdd_HHmmss")),
+        tr("Settings files (*.ini)"));
+    if (fileName.isEmpty())
+        return;
+
+    QString error;
+    if (m_settingsManager->backupSettings(fileName, &error))
+        QMessageBox::information(m_tabWidget, tr("Backup complete"), tr("Application settings backed up."));
+    else
+        QMessageBox::warning(m_tabWidget, tr("Backup failed"), error);
 }
 
 void SettingsPanel::onRestoreSettings()
 {
-    QString fileName = QFileDialog::getOpenFileName(nullptr, 
-        "Restore Settings", 
-        "", 
-        "JSON Files (*.json)");
-    
-    if (!fileName.isEmpty()) {
-        int ret = QMessageBox::question(nullptr, "Restore Settings", 
-            "Are you sure you want to restore settings from backup?\nThis will overwrite current settings.",
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-        
-        if (ret == QMessageBox::Yes) {
-            try {
-                m_settingsManager->restoreSettings(fileName);
-                loadSettingsToUI();
-                emit settingsUpdated();
-                QMessageBox::information(nullptr, "Restore Complete", 
-                    "Settings restored successfully.");
-            } catch (...) {
-                QMessageBox::warning(nullptr, "Restore Failed", 
-                    "Failed to restore settings. Please check the backup file.");
-            }
-        }
+    const QString fileName = QFileDialog::getOpenFileName(m_tabWidget, tr("Restore application settings"), {},
+        tr("Settings backups (*.ini *.json);;All files (*)"));
+    if (fileName.isEmpty() ||
+        QMessageBox::question(m_tabWidget, tr("Restore application settings"),
+                              tr("Replace application preferences with the values from this backup?"),
+                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+        return;
+
+    QString error;
+    if (!m_settingsManager->restoreSettings(fileName, &error)) {
+        QMessageBox::warning(m_tabWidget, tr("Restore failed"), error);
+        return;
     }
+    loadSettingsToUI();
+    emit settingsUpdated();
+    QMessageBox::information(m_tabWidget, tr("Restore complete"), tr("Application settings restored."));
 }
 
 void SettingsPanel::onSettingsChanged()

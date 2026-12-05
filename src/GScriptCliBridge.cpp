@@ -57,9 +57,8 @@ void GScriptCliBridge::handle(QLocalSocket* socket, const QJsonObject& request)
             }
             if (tool.command == "create-project") {
                 const auto count = m_projects->RobotWindows.size();
-                if (!m_projects->IsNewTabSlotOutside || count >= 10 ||
-                    m_projects->GetProject(QStringLiteral("project%1").arg(count))) {
-                    fail("No free project slot or project host unavailable.");
+                if (!m_projects->IsNewTabSlotOutside) {
+                    fail("Project host unavailable.");
                     return;
                 }
                 emit m_projects->NewTab_Signal(int(count));

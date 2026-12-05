@@ -64,16 +64,11 @@ same component geometry and only replace these tokens.
   launches. Its arrow hides or reopens Device without changing that preference;
   double-click the divider outside the arrow to restore the default. In compact
   windows Device starts collapsed and can be reopened from the same divider.
-- The **Devices** list shows individual project devices, not unused controller
-  slots. Each row is one target: its title groups the name with its model;
-  the connection state and action sit together below. Click anywhere on a
-  row, or use the arrow keys and Enter. **Open controls** opens a
-  connected device; **Set up** opens an offline device without connecting.
-  On a robot, use **Manual control → Move robot**. **All devices**
-  returns to the same row. **+ Add device** opens a new device's controls
-  without connecting it. Right-click a row to copy its stable
-  G-Script ID (for example, **Robot 1** is `robot0`). Linked and virtual devices
-  are identified separately from devices with a direct connection.
+- Select a device pill at the top of **Devices** to show its controls directly below.
+  Use the arrow keys to switch devices. The row scrolls horizontally when space is
+  limited. The **+** button at the right adds devices. Hover over a pill for its
+  full name, connection status and G-Script ID. Right-click it or press **Shift+F10**
+  for device actions. For jogging, select the robot and open **Manual control → Move robot**.
 - Program opens the last readable file opened or saved in this project.
   Otherwise **Open program**, **Try an example**, and **New program** are
   available. The example only calculates a value. Opening or restoring a

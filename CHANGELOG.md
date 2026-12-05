@@ -5,6 +5,46 @@ semantic versioning after the first governed public release.
 
 ## Unreleased
 
+## [2.3.0] - 2026-12-05
+
+### Added
+
+- Closed projects can be reopened from **Open project**. Their programs,
+  worker file paths and camera calibrations are kept when tabs are closed,
+  added or renamed.
+- Device pills open their controls directly. Mouse Control is available in
+  Manual control, and phone users can open the tablet feeder from Web Control.
+
+### Changed
+
+- **Web Control** is now opened from **Phone control** in the status bar,
+  next to the project socket address, instead of from one robot's control
+  tabs. While phone access is on, the button turns green and shows how many
+  devices are paired, also when another project has phone access on.
+- The **Phone control** dialog lists the paired devices with their type,
+  address and pairing time, and **Disconnect** ends one device's session
+  without turning phone access off. **Open on desktop** is now the link
+  **Open on this computer**.
+- Robot control on the phone says why jogging is unavailable, above the jog
+  pad: no robot online, the selected robot offline, or the cell not Ready.
+  An offline robot is shown once, in the state line, in a warning colour.
+- The 50 and 100 step sizes are marked, and selecting one shows that each
+  tap moves that far.
+- On a portrait tablet, Robot control uses the full width with a larger
+  jog pad. On a landscape tablet the XY pad stays close to square.
+
+### Fixed
+
+- Run and CLI execution use the robot selected in Program even while a
+  different robot is selected in Device.
+- Project Save reports write errors. Restoring preferences preserves project
+  data and rejects invalid backups.
+- The **Phone control** dialog keeps its full width, so the hint and the QR
+  no longer change the dialog width.
+- The motion setting list in Robot tools on the phone no longer cuts off its
+  names.
+- The phone pairing screen names the **Phone control** button.
+
 ## [2.2.1] - 2026-12-03
 
 ### Changed

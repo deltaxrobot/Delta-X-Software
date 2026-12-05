@@ -303,7 +303,7 @@ QJsonObject RobotWindow::automationOperation(const QString& name, const QJsonObj
                 path = target.absoluteFilePath();
                 script->SetGcodeScript(source);
                 script->SetProgramPath(path);
-                ProgramStartPage::rememberFile(ProjectName,path);
+                ProgramStartPage::rememberFile(ProjectName, path, worker);
                 if (worker == m_editorProgramWorker) {
                     ui->twGcodeEditor->setTabText(0,target.fileName());
                     markGcodeEditorClean();
@@ -358,14 +358,18 @@ QJsonObject RobotWindow::automationOperation(const QString& name, const QJsonObj
     return {{"event","variable"},{"key",key},{"type",value.typeName()},{"value",json}};
 }
 
-bool RobotWindow::canRestartForUpdate() const
+bool RobotWindow::hasActiveProjectWork() const
 {
-    if (!m_onlineDevices.isEmpty() || !m_openingInventoryDevices.isEmpty() ||
-        !m_pendingGScriptStarts.isEmpty() ||
+    if (!m_openingInventoryDevices.isEmpty() || !m_pendingGScriptStarts.isEmpty() ||
         (m_cellSupervisor && !m_cellSupervisor->activeOwners().isEmpty()) ||
         (m_deviceCommandBroker && m_deviceCommandBroker->pendingCommandCount() != 0))
-        return false;
+        return true;
     for (auto* worker : GcodeScripts)
-        if (worker && worker->IsRunning()) return false;
-    return true;
+        if (worker && worker->IsRunning()) return true;
+    return false;
+}
+
+bool RobotWindow::canRestartForUpdate() const
+{
+    return m_onlineDevices.isEmpty() && !hasActiveProjectWork();
 }

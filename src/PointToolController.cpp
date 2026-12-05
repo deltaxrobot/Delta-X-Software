@@ -161,7 +161,7 @@ bool PointToolController::calculateTestPoint()
     QString matrixName = m_parent->ui->leTestMatrixName->text().trimmed();
     QPointF testPoint;
     
-    if (!validateAndExtractPoint2D(m_parent->ui->leTestPointX, m_parent->ui->leTestPointY, testPoint, "Camera-image test point")) {
+    if (!validateAndExtractPoint2D(m_parent->ui->leTestPointX, m_parent->ui->leTestPointY, testPoint, "Source test point")) {
         return false;
     }
 

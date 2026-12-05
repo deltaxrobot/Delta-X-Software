@@ -11,11 +11,6 @@
 #include <QList>
 #include <QLibrary>
 #include "xcam.h"
-#include "xcambasler.h"
-#include "xcamhik.h"
-
-using namespace Pylon;
-
 class XCamManager : public QObject
 {
     Q_OBJECT

@@ -15,13 +15,15 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.2.1</string>
+    <string>2.3.0</string>
     <key>CFBundleVersion</key>
-    <string>2.2.1</string>
+    <string>2.3.0</string>
     <key>LSMinimumSystemVersion</key>
     <string>10.15</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Delta X Software uses the local network to discover GigE cameras and receive their images.</string>
     <key>NSCameraUsageDescription</key>
     <string>Delta X Software needs access to the camera to display and process images.</string>
 </dict>

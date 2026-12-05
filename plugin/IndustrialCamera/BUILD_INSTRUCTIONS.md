@@ -4,7 +4,19 @@ The plugin is an optional first-party adapter for Basler Pylon and Hikrobot MVS.
 Vendor SDK files are not part of the project's Apache-2.0 grant and must be
 installed/accepted separately.
 
-## Supported build contract
+## macOS GigE Vision
+
+Install Aravis with `brew install aravis pkgconf`. Configure the normal macOS
+CMake build with `-DDELTA_X_BUILD_INDUSTRIAL_CAMERA_PLUGIN=ON` and build
+`DeltaRobotSoftware`. The plugin is placed in the app's
+`Contents/PlugIns/deltax` directory. Keep the matching Aravis runtime installed.
+If OpenCV uses GLib from a separate environment, build Aravis against the same
+GLib and point `PKG_CONFIG_PATH` at that installation before configuring CMake.
+The backend reads Mono8, Bayer8 and packed RGB8/BGR8 over GigE Vision.
+For a camera-free integration test, run `arv-fake-gv-camera-0.8 -i 127.0.0.1`
+and select its serial in the industrial camera panel.
+
+## Windows build contract
 
 - Windows x64 with MSVC 2022
 - Qt 6.8+ Widgets

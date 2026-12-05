@@ -2,6 +2,7 @@
 #define SOCKETCONNECTIONMANAGER_H
 
 #include <QTcpServer>
+#include <QTimer>
 #include <QTcpSocket>
 #include <QImage>
 #include <QBuffer>
@@ -19,6 +20,7 @@
 #include <QPointer>
 #include <QElapsedTimer>
 #include <QUrl>
+#include <QDateTime>
 
 #include "VisionTypes.h"
 
@@ -56,6 +58,12 @@ public:
     // Call on the socket thread. The phone listener never exposes the legacy APIs.
     QUrl enablePhoneControl(const QHostAddress& address);
     void disablePhoneControl();
+    bool phoneControlActive() const { return !m_phoneWeb.url.isEmpty(); }
+    // Call on the socket thread. Paired phones, oldest first, as {id, name,
+    // address, paired} objects. The id identifies a phone, never its session.
+    QJsonArray phoneControlDevices() const;
+    // Call on the socket thread. Disconnects one paired phone.
+    bool endPhoneSession(const QString& id);
     // Call on the socket thread. Only the latest unredeemed link remains valid.
     QUrl issueControlPairingLink(bool phone = false);
     static bool isPrivateWebAddress(const QHostAddress& address);
@@ -101,6 +109,8 @@ signals:
     void controlRequest(quint64 ticket, const QJsonObject& request, qint64 deadlineNs, const QString& session);
     void controlSessionEnded(const QString& session);
     void controlPairingRedeemed(bool phone);
+    // Phone access turned on or off, or a phone paired, disconnected or expired.
+    void phoneControlChanged(bool active, const QJsonArray& devices);
 
 private:
     void sendImageAsJson(cv::Mat mat);
@@ -118,15 +128,26 @@ private:
     QPointer<QTcpSocket> primaryExternalVisionClient;
     QElapsedTimer externalVisionClock;
     QHash<QString, qint64> pendingVisionFrames;
+    struct WebSession {
+        qint64 expiry = 0;
+        quint64 id = 0;
+        QString name;
+        QString address;
+        QDateTime paired;
+    };
     struct WebEndpoint {
         QUrl url;
         QString pairingCode;
         qint64 pairingExpiry = 0;
-        QHash<QString, qint64> sessions;
+        QHash<QString, WebSession> sessions;
     };
+    void pruneWebSessions(bool phone);
+    void notifyPhoneControl();
     static QUrl startWebEndpoint(QTcpServer* server, const QHostAddress& address, quint16 port);
     void newWebClientConnected(QTcpServer* server, bool phone);
     QTcpServer* m_phoneServer = nullptr;
+    QTimer* m_phoneExpiry = nullptr;
+    quint64 m_webSessionId = 0;
     WebEndpoint m_localWeb;
     WebEndpoint m_phoneWeb;
     QElapsedTimer m_webClock;

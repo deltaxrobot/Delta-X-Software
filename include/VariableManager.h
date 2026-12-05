@@ -86,11 +86,12 @@ public:
     QStringList keys(const QString& scope = QString(),
                      bool includeRuntime = true) const;
 
+    void clearRuntimeScoped(const QString& scope);
     void scheduleSave(int delayMs = 750);
     QSettings* getSettings();
 
 public slots:
-    void saveToQSettings();
+    bool saveToQSettings();
     void loadFromQSettings();
     void UpdateVarToModel(QString key, QVariant value);
     void UpdateVarsToModels(QHash<QString, QVariant> values);

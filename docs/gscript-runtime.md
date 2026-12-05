@@ -1,6 +1,8 @@
 # G-Script Runtime Operator Guide
 
-This is the canonical guide for new G-Script programs. In Delta X Software, open **G-Script -> Help** to view it inside the application.
+In **Program → More → G-Script reference**, start with the
+[first program](programming-start.md), search a command, or select this runtime guide.
+For firmware commands, use the [G-code reference by device](programming-gcode.md).
 
 For executable examples of the built-in commands, start with the
 [G-Script command tour](gscript-command-tour.md). It separates software-only
@@ -25,6 +27,9 @@ G-Script orchestrates robots, conveyors, encoders, cameras, tracking, and I/O de
 The application analyzes every program before execution. Structural errors, invalid canonical primitive arguments, unresolved control flow, unknown `M98` macros, and malformed device names block execution. They never fall through to the generic G-code path or reach a default robot.
 
 ## 2. Minimal program
+
+**Hardware example:** the following program homes and moves a robot. For a first
+run without a device, use the [software-only exercise](programming-start.md).
 
 ```gcode
 SELECT robot0
@@ -53,7 +58,7 @@ In **Device**, select **X Conveyor**, check **Auto**, and click **Connect** to s
 - In **Potentiometer** mode (`M310 3`), the onboard knob controls the belt. **Output Control** (`M310 0`) exposes the PUL, DIR, and EN motor pins.
 - To use the built-in encoder, choose **X Encoder**, enable **Link to X Conveyor**, and select the conveyor. Use absolute encoder reporting (`M316 0`) for tracking. The app reads `P0` with `M317` and resets the encoder with `M317 R`. The motor origin and encoder origin are separate.
 
-[X Conveyor firmware command reference](https://docs.deltaxrobot.com/reference/gcodes/gc_conveyor/)
+[X Conveyor / X Encoder firmware command reference](https://docs.deltaxrobot.com/reference/gcodes/gc_industrial_conveyor/)
 
 ### Call by name
 

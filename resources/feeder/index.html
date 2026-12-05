@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#eeefec">
+  <meta name="description" content="Shake virtual components and confirm picks on a tablet.">
+  <title>Feeder · Delta X</title>
+  <link rel="stylesheet" href="./feeder.css">
+  <script src="./feeder.js" type="module"></script>
+</head>
+<body>
+  <main class="feeder" aria-labelledby="title">
+    <header class="mast">
+      <h1 id="title"><span class="brand">Delta X</span><span>Tablet feeder</span></h1>
+      <button id="focus-mode" type="button" aria-pressed="false" disabled><span class="expand-icon" aria-hidden="true"></span>Tray only</button>
+    </header>
+    <div class="layout">
+      <section class="workspace" aria-label="Pick practice">
+        <header class="tray-head">
+          <h2>Pick tray</h2>
+          <button id="pause" type="button" disabled>Pause</button>
+          <button id="camera" type="button" disabled>Angle view</button>
+        </header>
+        <div class="bench">
+          <div id="tray" class="tray" role="group" aria-label="Feeder tray">
+            <canvas id="scene" aria-hidden="true"></canvas>
+            <div id="parts" class="parts"></div>
+          </div>
+        </div>
+        <footer class="readout">
+          <p id="status" role="status" aria-atomic="true">Loading feeder…</p>
+          <dl class="counts" aria-label="Session results">
+            <div><dt>On tray</dt><dd id="on-tray">0</dd></div>
+            <div><dt>Picked</dt><dd id="picked">0</dd></div>
+            <div><dt>Missed</dt><dd id="missed">0</dd></div>
+          </dl>
+        </footer>
+      </section>
+      <aside class="controls" aria-label="Feeder controls">
+        <section class="module">
+          <h2 id="parts-title">Parts</h2>
+          <fieldset id="part-type" class="recipes" aria-labelledby="parts-title" disabled>
+            <label><input type="radio" name="recipe" value="mixed" checked><span class="sample mix" aria-hidden="true"><i class="ic"></i><i class="connector"></i></span><span>Mixed</span></label>
+            <label><input type="radio" name="recipe" value="chip"><span class="sample" aria-hidden="true"><i class="ic"></i></span><span>IC</span></label>
+            <label><input type="radio" name="recipe" value="socket"><span class="sample" aria-hidden="true"><i class="connector"></i></span><span>Connector</span></label>
+          </fieldset>
+          <button id="add-parts" class="action add" type="button" disabled><span class="plus-icon" aria-hidden="true"></span><span class="caption">Add parts</span></button>
+        </section>
+        <section class="module">
+          <h2 id="shake-title">Vibration</h2>
+          <fieldset id="intensity" class="levels" aria-label="Shake intensity" disabled>
+            <label><input type="radio" name="level" value="soft"><span>Soft</span></label>
+            <label><input type="radio" name="level" value="normal" checked><span>Normal</span></label>
+            <label><input type="radio" name="level" value="strong"><span>Strong</span></label>
+          </fieldset>
+          <button id="shake" class="action shake" type="button" disabled><span class="wave-icon" aria-hidden="true">∿</span><span class="caption">Shake</span></button>
+        </section>
+        <div class="utilities">
+          <button id="empty-tray" type="button" disabled>Empty tray</button>
+        </div>
+      </aside>
+    </div>
+    <nav class="tray-dock" aria-label="Tray actions">
+      <button id="toggle-controls" type="button" aria-expanded="false" aria-controls="control-drawer"><span class="settings-icon" aria-hidden="true"></span>Controls</button>
+    </nav>
+    <button class="drawer-scrim" type="button" tabindex="-1" aria-label="Close controls" hidden></button>
+    <section id="control-drawer" aria-labelledby="drawer-title" hidden>
+      <header class="drawer-head"><h2 id="drawer-title">Controls</h2><button id="close-controls" type="button">Done</button></header>
+      <div class="drawer-actions"></div>
+      <button id="return-robot" type="button" hidden>Robot control</button>
+    </section>
+    <noscript><p>Enable JavaScript to run the feeder.</p></noscript>
+  </main>
+</body>
+</html>
