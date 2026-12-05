@@ -34,6 +34,10 @@ way to learn how faults look without involving hardware.
 | Program visually, from the terminal or through a plugin | [Blocks](block-programming.md), [CLI](cli.md), [plugins](plugin-system.md) |
 | Commission a program on a machine | [Acceptance checklist](gscript-acceptance-checklist.md) |
 
+To try the tray preview, save a point set named `PickPositions` in tray
+coordinates and a transform named `TrayToRobot` in Geometry. The example
+maps the first point into robot XY and logs the result without moving the robot.
+
 Search by command, variable or task. Select a matching topic or example;
 Enter finds the next occurrence on that page. Examples in this reader are
 read-only. Before opening one in Program, check its first lines and the

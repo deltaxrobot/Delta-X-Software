@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QFile>
 #include <QHBoxLayout>
+#include <QIcon>
 #include <QLineEdit>
 #include <QSignalBlocker>
 #include <QStyle>

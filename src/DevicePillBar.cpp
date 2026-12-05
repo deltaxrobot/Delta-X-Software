@@ -1,6 +1,7 @@
 #include "DevicePillBar.h"
 
 #include <QContextMenuEvent>
+#include <QIcon>
 #include <QKeyEvent>
 #include <QPainter>
 #include <QSignalBlocker>
