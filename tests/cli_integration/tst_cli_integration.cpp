@@ -238,6 +238,8 @@ private slots:
             QTest::mouseClick(tabs->tabBar(), Qt::LeftButton, Qt::NoModifier, add);
             auto* project = current();
             QVERIFY(project);
+            QCOMPARE(project->window(), static_cast<QWidget*>(&window));
+            QVERIFY(project->isVisibleTo(tabs));
             QCOMPARE(project->ProjectName, QString("project%1").arg(index));
             QTimer::singleShot(0, &window, [label = name(index)] {
                 auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());

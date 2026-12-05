@@ -5,6 +5,13 @@ semantic versioning after the first governed public release.
 
 ## Unreleased
 
+## [2.3.2] - 2026-12-05
+
+### Fixed
+
+- On macOS, opening a project could show its tab name but leave the workspace
+  blank. The device controls and program editor now appear inside the tab.
+
 ## [2.3.1] - 2026-12-05
 
 ### Added

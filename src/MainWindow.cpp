@@ -500,6 +500,8 @@ RobotWindow* MainWindow::openProject(const QString& id)
     }
     auto* stack = new QStackedWidget;
     auto* project = new RobotWindow(stack, id);
+    // QMainWindow defaults to a top-level window even with a parent.
+    project->setWindowFlags(Qt::Widget);
     project->SetMainStackedWidgetAndPages(ui->stackedWidget, ui->page, ui->pFullTabDisplay, ui->layoutFullTabDisplay);
     project->SetSubStackedWidget(ui->swPageStack);
     stack->addWidget(project);
