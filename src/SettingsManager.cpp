@@ -7,7 +7,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSaveFile>
-#include <QTemporaryFile>
+#include <QTemporaryDir>
 #include <QTextStream>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -371,11 +371,13 @@ bool SettingsManager::backupSettings(const QString& backupPath, QString* error)
     if (QFileInfo(target) == QFileInfo(m_settingsPath))
         return settingsFileError(error, tr("Choose a different file for the backup."));
 
-    QTemporaryFile staging;
-    if (!staging.open())
+    // QSettings atomically replaces the INI on sync. An open temporary file
+    // handle prevents that replacement on Windows, so give it a private path.
+    QTemporaryDir staging;
+    if (!staging.isValid())
         return settingsFileError(error, staging.errorString());
-    staging.close();
-    QSettings backup(staging.fileName(), QSettings::IniFormat);
+    const QString iniPath = staging.filePath(QStringLiteral("preferences.ini"));
+    QSettings backup(iniPath, QSettings::IniFormat);
     for (const auto& category : getSettingsCategories())
         saveCategory(category, backup);
     backup.sync();
@@ -383,7 +385,7 @@ bool SettingsManager::backupSettings(const QString& backupPath, QString* error)
         return settingsFileError(error, tr("Could not prepare the settings backup."));
 
     // Reopen by path because QSettings replaces the staging file on sync.
-    QFile source(staging.fileName());
+    QFile source(iniPath);
     if (!source.open(QIODevice::ReadOnly))
         return settingsFileError(error, source.errorString());
     const auto bytes = source.readAll();
@@ -410,11 +412,10 @@ bool SettingsManager::restoreSettings(const QString& backupPath, QString* error)
     if (backup.status() != QSettings::NoError)
         return settingsFileError(error, tr("The backup file is invalid."));
 
-    QTemporaryFile schemaFile;
-    if (!schemaFile.open())
-        return settingsFileError(error, schemaFile.errorString());
-    schemaFile.close();
-    QSettings schema(schemaFile.fileName(), QSettings::IniFormat);
+    QTemporaryDir staging;
+    if (!staging.isValid())
+        return settingsFileError(error, staging.errorString());
+    QSettings schema(staging.filePath(QStringLiteral("schema.ini")), QSettings::IniFormat);
     for (const auto& category : getSettingsCategories())
         saveCategory(category, schema);
 

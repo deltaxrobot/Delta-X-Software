@@ -74,6 +74,7 @@ jobs:
         shell: pwsh
         run: |
           python tools/check-repository.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($env:RELEASE_TAG) {
             python tools/check-release.py --tag $env:RELEASE_TAG
           } else {
