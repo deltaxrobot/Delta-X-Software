@@ -1,5 +1,6 @@
 #include "robot.h"
 #include "DeviceReplies.h"
+#include "SerialPortIdentity.h"
 #include <QRegularExpression>
 #include <algorithm>
 #include <cmath>
@@ -10,7 +11,14 @@ namespace {
 constexpr int kSyncIterationLimit = 64;
 }
 
-Robot::Robot(QString COM, int baudrate, bool is_open, QObject *parent) : Device(COM, baudrate, "IsDelta", "YesDelta", is_open, parent)
+Robot::Robot(QString COM, int baudrate, bool is_open, QObject *parent) : Device(COM, baudrate, "IsDelta", "YesDelta", is_open, parent),
+    m_serialScan(new SerialIdentityScan(this, "IsDelta\n", "YesDelta", tr("Robot"),
+        [this](QSerialPort* port, const QString& error) {
+            if (port)
+                adoptSerialPort(port);
+            else
+                publishConnection("connect", error);
+        }))
 {
 //    qDebug() << "Robot init";
     connect(this, SIGNAL(receivedMsg(QString, QString)), this, SLOT(ProcessResponse(QString, QString)));
@@ -50,6 +58,55 @@ Robot::Robot(QString COM, int baudrate, bool is_open, QObject *parent) : Device(
 Robot::~Robot()
 {
 
+}
+
+void Robot::Connect()
+{
+    if (GetSerialPortName().compare(QStringLiteral("auto"), Qt::CaseInsensitive) != 0) {
+        m_serialScan->cancel();
+        Device::Connect();
+        return;
+    }
+    if (IsOpen() || m_serialScan->active())
+        return;
+
+    const auto& vars = VariableManager::instance();
+    const QString key = idName + ".COM.";
+    const QString savedPath = SerialPorts::pathKey(vars.getVarScoped(ProjectName,
+        key + "LastSerialPort", vars.getVarScoped(ProjectName, key + "Name")).toString());
+    const QString savedIdentity = vars.getVarScoped(ProjectName, key + "SerialIdentity").toString();
+    QStringList candidates, matchingIdentity;
+    QString preferred;
+    for (const auto& port : SerialPorts::available()) {
+        if (!SerialPorts::isScanCandidate(port))
+            continue;
+        const auto path = SerialPorts::path(port);
+        const auto identity = SerialPorts::identity(port);
+        candidates.append(path);
+        if (!savedIdentity.isEmpty() && identity == savedIdentity)
+            matchingIdentity.append(path);
+        if (SerialPorts::pathKey(path) == savedPath &&
+            (savedIdentity.isEmpty() || identity.isEmpty() || savedIdentity == identity))
+            preferred = path;
+    }
+    if (matchingIdentity.size() == 1)
+        preferred = matchingIdentity.first();
+    ScanSerialPaths(candidates, preferred, GetSerialPortBaudrate());
+}
+
+void Robot::ScanSerialPaths(QStringList paths, const QString& preferred, int baudrate)
+{
+    if (!IsOpen())
+        m_serialScan->start(std::move(paths), preferred, baudrate);
+}
+
+void Robot::Disconnect()
+{
+    if (m_serialScan->active()) {
+        m_serialScan->cancel();
+        return;
+    }
+    Device::Disconnect();
 }
 
 QString Robot::SendGcode(QString gcode, bool is_wait, int time_out)
@@ -785,28 +842,16 @@ void Robot::Sleep(int time_ms=1000, bool sync=false)
     SendGcode(QString("G04 P%1%2").arg(time_ms).arg(sync ? " SYNC" : ""));
 }
 
-void Robot::Move(float x = 0, float y = 0, float z = 0, float w = 0, float u = 0, float v = 0, float f = 0, float a = 0, float s = 0, float e = 0, float j = 0, bool sync = false, float time_offset = 0)
+void Robot::Move(float x, float y, float z, float w = 0, float u = 0, float v = 0, float f = 0, float a = 0, float s = 0, float e = 0, float j = 0, bool sync = false, float time_offset = 0)
 {
-    QString gcode = "G01";
     old_X = X;
     old_Y = Y;
     old_Z = Z;
 
-    if (x != NULL)
-    {
-        X = x;
-        gcode += " X" + QString::number(X);
-    }
-    if (y != NULL)
-    {
-        Y = y;
-        gcode += " Y" + QString::number(Y);
-    }
-    if (z != NULL)
-    {
-        Z = z;
-        gcode += " Z" + QString::number(Z);
-    }
+    X = x;
+    Y = y;
+    Z = z;
+    QString gcode = QStringLiteral("G01 X%1 Y%2 Z%3").arg(X).arg(Y).arg(Z);
     if (w != NULL)
     {
         W = w;

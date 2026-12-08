@@ -20,6 +20,7 @@ public:
     std::optional<QPointF> reference(int index) const;
     void selectReference(int index);
     void setVerificationMode(bool enabled);
+    void setVerificationPoint(QPointF pixel) { m_verifyPoint = pixel; viewport()->update(); }
     void setPickingEnabled(bool enabled);
     void setReferenceOutlineVisible(bool visible) { m_outlineVisible = visible; viewport()->update(); }
     void fitFrame();

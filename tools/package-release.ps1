@@ -259,7 +259,8 @@ $scriptOutput = Join-Path $stagingDirectory 'script-example'
 New-Item -ItemType Directory -Path $scriptOutput | Out-Null
 foreach ($relativePath in @(
     'script-example\cli-smoke.gcode',
-    'script-example\dxv1_client.py',
+    'script-example\deltax_vision.py',
+    'script-example\opencv_detect.py',
     'script-example\receive_image_json.py',
     'script-example\yolov8_detect.py'
 )) {
@@ -269,6 +270,20 @@ foreach ($relativePath in @(
     }
     Copy-Item -LiteralPath $sourcePath -Destination $scriptOutput
 }
+$yoloRuntime = Join-Path $scriptOutput 'yolo-runtime'
+New-Item -ItemType Directory -Path $yoloRuntime | Out-Null
+foreach ($name in @('pyproject.toml', 'uv.lock', 'UV-LICENSE')) {
+    Copy-Item -LiteralPath (Join-Path $repositoryRoot "script-example/yolo-runtime/$name") -Destination $yoloRuntime
+}
+python (Join-Path $repositoryRoot "tools/stage-yolo-installer.py") $yoloRuntime --platform win_amd64
+if ($LASTEXITCODE -ne 0) { throw "Could not stage the YOLO runtime installer." }
+
+$trainingKit = Join-Path $scriptOutput 'yolo-training'
+New-Item -ItemType Directory -Path $trainingKit | Out-Null
+foreach ($name in @('README.md', 'train_pose.py', 'requirements.txt')) {
+    Copy-Item -LiteralPath (Join-Path $repositoryRoot "script-example/yolo-training/$name") -Destination $trainingKit
+}
+
 $sortingExample = Join-Path $repositoryRoot 'script-example\multi-robot-sorting'
 if (-not (Test-Path -LiteralPath $sortingExample -PathType Container)) {
     throw "Multi-robot G-Script example not found: $sortingExample"
@@ -314,6 +329,7 @@ $releaseDocs = @(
     'external-vision.md',
     'gscript-runtime.md',
     'programming-start.md',
+    'programming-start-vi.md',
     'programming-gcode.md',
     'programming-commands.md',
     'command-signatures.md',

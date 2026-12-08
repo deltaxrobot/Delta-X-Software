@@ -2966,18 +2966,21 @@ bool GcodeScript::executeCurrentStatement()
                 if (functionName == "assert")
                 {
                     if (paramList.isEmpty() || paramList.size() > 2) {
-                        faultExecution("assert requires: condition[, message].");
+                        finishExecution(false, "assert requires: condition[, message].", ExecutionState::Failed);
                         return true;
                     }
-                    const bool passed = !qFuzzyIsNull(static_cast<float>(
-                        finiteNumber(conditionNumber(calculateExpressions(paramList[0])), "assert condition")));
-                    if (!passed) {
-                        const QString message = paramList.size() > 1
-                            ? textParameter(paramList[1]) : QStringLiteral("G-Script assertion failed.");
-                        faultExecution(message.isEmpty()
-                                           ? QStringLiteral("G-Script assertion failed.")
-                                           : message,
-                                       true);
+                    try {
+                        const bool passed = !qFuzzyIsNull(static_cast<float>(
+                            finiteNumber(conditionNumber(calculateExpressions(paramList[0])), "assert condition")));
+                        if (!passed) {
+                            const QString message = paramList.size() > 1 ? textParameter(paramList[1]) : QString();
+                            finishExecution(false, message.isEmpty() ? QStringLiteral("G-Script assertion failed.")
+                                                                     : message,
+                                            ExecutionState::Failed);
+                            return true;
+                        }
+                    } catch (const GScriptEvaluationError& error) {
+                        finishExecution(false, QString::fromUtf8(error.what()), ExecutionState::Failed);
                         return true;
                     }
                     gcodeOrder++;

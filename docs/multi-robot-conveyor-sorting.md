@@ -94,7 +94,8 @@ Image-space result:
 ```json
 {
   "type": "objects",
-  "protocol": "DXV1",
+  "protocol": "DXV2",
+  "schemaVersion": 2,
   "frameId": "41",
   "requestId": "9001",
   "trackingId": 0,
@@ -111,7 +112,8 @@ Already calibrated conveyor-space result:
 ```json
 {
   "type": "objects",
-  "protocol": "DXV1",
+  "protocol": "DXV2",
+  "schemaVersion": 2,
   "frameId": "41",
   "requestId": "9001",
   "trackingId": 0,
@@ -123,7 +125,7 @@ Already calibrated conveyor-space result:
 }
 ```
 
-Echo `frameId`, `requestId`, and `trackingId` exactly from the DXV1 image message. Type is a stable integer defined by the model. Delta X assigns the tracking UID after association; the detector never sends it. See `docs/external-vision.md` or click **?** in External Script.
+Echo `frameId`, `requestId`, and `trackingId` exactly from the DXV2 image message. Type is a stable integer defined by the model. Delta X assigns the tracking UID after association; the detector never sends it. See `docs/external-vision.md` or click **?** in External Script.
 
 ## 6. G-Script tracking primitives
 

@@ -20,7 +20,7 @@ testing and saving a transform does not replace the mapping in Vision.
    Configure lens correction, Perspective and Crop before mapping. Keep
    automatic motion stopped while collecting points.
 2. In **Vision**, select the camera and job, then
-   choose **Calibrate XY…**. The dialog stays in Vision.
+   choose **Calibrate XY…**. Manual control remains available beside the image.
    Use **4-Point Planar** for a tilted camera on a flat working plane.
    **2-Point Similarity** is for negligible residual perspective and includes
    **Flip image Y** to select the correct handedness.
@@ -29,12 +29,13 @@ testing and saving a transform does not replace the mapping in Vision.
    robot X/Y in millimeters. Keep the marks spread out, on the height of the
    feature being detected, and in the same robot work frame. The draft solves
    automatically when the pairs are complete; **Matrix** exposes its values.
-4. Choose **Verify point** and click another physical reference not used to
-   solve the transform. Enter its independently measured X/Y. Compare the
+4. To measure the error before applying, select **Check point** (optional).
+   Click another mark not used to solve the transform. Jog to the same mark,
+   stop, and click **Record XY → Check**, or enter its measured X/Y. Compare the
    displayed Euclidean XY error with the tolerance required by your cell.
    Use several independent locations to validate the full working area; a
    single passing point does not prove the whole plane is accurate.
-5. Choose **Apply mapping** after the independent check passes. This updates
+5. Choose **Apply mapping** when the references are valid. If **Check point** is enabled, complete the check within tolerance or switch it off. This updates
    mapping for the selected job and camera, including the Cell 3D
    coverage. No transform name or named variable is needed. **Cancel** leaves the
    active mapping unchanged. A source or processing change requires a fresh
@@ -60,9 +61,11 @@ For example, name a similarity transform `TrayToRobot` with both frames in mm:
 | Reference 2 | 10 | 0 | 100 | 210 |
 | Independent check | 4 | 3 | 97 | 204 |
 
-Enter an independently measured check pair, set **Max. check error** in target
-units, then **Save as variable** once the displayed XY error is within that
-limit. The matrix and frame details are stored in the current project. A
+Choose **Save as variable** once the reference pairs define a valid transform.
+For an optional accuracy check, enter an independently measured source and target
+in **Check point**. When using a check point, the XY error must be within
+**Max. check error** (in target units) to save. Clear all four check fields to
+skip the check. The matrix and frame details are stored in the current project. A
 single passing check does not establish accuracy across the entire work area.
 
 GScript can apply the saved matrix without moving a device:

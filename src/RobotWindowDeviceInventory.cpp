@@ -217,7 +217,7 @@ QString RobotWindow::inventoryRemovalBlock(const QString& id) const
             return tr("This device is no longer in the project.");
         if (m_openingInventoryDevices.contains(id))
             return tr("Wait for the connection attempt to finish.");
-        if (m_onlineDevices.contains(id) || m_localJogDevices.contains(id))
+        if (m_onlineDevices.contains(id) || m_localJogDevice == id)
             return tr("Disconnect this device before removing it.");
     } else {
         if (CellScene::cameraIdentity(ProjectName, id).isEmpty())
@@ -389,7 +389,7 @@ void RobotWindow::setupDeviceInventory()
 
     auto* empty = new QLabel(tr("Add a device to get started."), m_deviceNavigation);
     empty->setAlignment(Qt::AlignCenter);
-    empty->setProperty("robotHint", true);
+    empty->setProperty("textRole", "hint");
     m_deviceNavigation->addWidget(empty);
     ui->GeometryTabManagerLayout->removeWidget(ui->twDevices);
     m_deviceNavigation->addWidget(ui->twDevices);
@@ -448,10 +448,6 @@ void RobotWindow::selectInventoryDevice(const QString& id)
     const QString action = online ? tr("Disconnect") : tr("Connect");
     const QString port = m_inventoryPorts.value(id, QStringLiteral("NONE"));
     updateConnectionSummary(id, port);
-    if (t == DeviceManager::ROBOT) {
-        if (auto* tabs = ui->tRobot->findChild<QTabWidget*>("robotControlTabs"))
-            tabs->setCurrentIndex(online ? 0 : 2);
-    }
     switch (t) {
     case DeviceManager::ROBOT:
         ui->pbConnectRobot->setText(action); break;

@@ -7,7 +7,7 @@ python tools/run-tests.py
 ```
 
 The runner locates Qt/MSVC, creates out-of-source builds under `build-tests/`,
-executes every QtTest binary, then runs the DXV1 Python protocol tests. Use
+executes every QtTest binary, then runs the DXV2 Python protocol tests. Use
 `python tools/run-tests.py --help` for filtering and CI options.
 
 The `mouse_jog` suite exercises jerk-limited look-ahead, corner speeds, ordered

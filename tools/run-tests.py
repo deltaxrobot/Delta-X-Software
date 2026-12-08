@@ -398,7 +398,8 @@ def main() -> int:
 
     if not args.build_only:
         python_test = run(
-            [sys.executable, str(repo_root / "tests/vision_protocol/test_dxv1.py"), "-v"],
+            [sys.executable, "-m", "unittest", "discover", "-s",
+             str(repo_root / "tests/vision_protocol"), "-p", "test_*.py", "-v"],
             repo_root,
             environment,
             capture=True,

@@ -42,7 +42,7 @@ Save any unsaved editor content first. See [CLI usage](cli.md).
 | `13-plugin.gcode` | Registered plugin primitive and result assignment | Isolated runner with `test.runtime` provider |
 | `14-legacy-area-query.gcode` | GetObjectInArea on X and Y | Isolated runner only |
 | `20-robot-readonly.gcode` | Position and model queries via send; replies stored in variables and printed | Connected robot0; no motion or output commands |
-| `90-expected-assert-failure.gcode` | Assertion failure and prevention of subsequent statements | Isolated runner only; intentionally faults |
+| `90-expected-assert-failure.gcode` | Assertion failure and prevention of subsequent statements | Isolated runner. Stops the worker and reports the line. |
 | `91-expected-wait-timeout.gcode` | Condition timeout and prevention of subsequent statements | Isolated runner only; intentionally faults |
 
 The examples exercise language keywords, built-in calls, math and cloud-point

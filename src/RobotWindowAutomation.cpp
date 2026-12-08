@@ -151,7 +151,7 @@ QJsonObject RobotWindow::automationOperation(const QString& name, const QJsonObj
             if (id.isEmpty()) return failure("No USB camera has this identity. Refresh list_ports.");
             camera = id;
             refreshDeviceInventory();
-            refreshCameraDevices();
+            selectFirstCameraIfUnset(id);
         } else {
             const auto identity = CellScene::cameraIdentity(ProjectName,camera);
             if (!identity.startsWith("webcam:") && !identity.startsWith("webcam-index:"))
@@ -216,7 +216,7 @@ QJsonObject RobotWindow::automationOperation(const QString& name, const QJsonObj
         if (action != "connect" && (args.contains("address") || args.contains("baudrate")))
             return failure("address and baudrate are only valid for connect.");
         if (!cameraEditsAllowed() || !m_pendingGScriptStarts.isEmpty() || m_detectorTracking ||
-            m_localJogDevices.contains(device) || (m_remoteControl && m_remoteControl->ownsJog(device)) ||
+            m_localJogDevice == device || (m_remoteControl && m_remoteControl->ownsJog(device)) ||
             (m_deviceCommandBroker && m_deviceCommandBroker->pendingCommandCount(device)))
             return failure("Device configuration is in use.");
         if (action == "add") {

@@ -1,7 +1,7 @@
 # Host-side G-code motion engine
 
-This implementation generates ordinary Delta X 3 G01 commands. It neither
-modifies nor flashes firmware. Mouse control uses it now; the ordered-path API
+This implementation generates firmware-specific G01 commands. Mouse control
+uses it now. The ordered-path API
 is available for future drawing/process integrations, not yet wired into those
 screens. Conveyor prediction and dispensing/extrusion synchronization are not
 implemented by this change.
@@ -11,8 +11,9 @@ implemented by this change.
 - `GcodeMotionPlanner`: pure path-to-segments calculation, with no device I/O.
 - `GcodeMotionStream`: latest-target or ordered-path input, bounded transmission,
   replanning, acknowledgements, and braking/close lifecycle.
-- `DeviceCommandBroker::SubmitMotion`: exclusive transport for at most two
-  outstanding G01 commands and a standalone final M205 S0 reset.
+- `DeviceCommandBroker::SubmitMotion`: exclusive transport. Delta X 2 sends one
+  XYZ/F move followed by a G04 completion fence. Delta X 3 and Delta X S can
+  use two outstanding moves and a final M205 S0 reset.
 - `MouseJogController`: reads initial position and adapts cursor displacement.
 - `LiveTargetTracker`: estimates input velocity from timestamped intent; this
   is not robot position feedback.
@@ -57,8 +58,8 @@ The stream is parented to the broker, not the caller's dialog.
   order and requires every segment to be representable. Feed changes during a
   fixed path are deferred to a future path.
 - `stop()` cancels uncommitted intent and adds a finite tangent brake if needed.
-- `close()` also drains the stream, resets modal S/E with M205 S0, releases the
-  lease and destroys the stream. Closing the UI does not abandon a braking tail.
+- `close()` drains the stream, resets modal S/E for the models that use edge
+  speeds, releases the lease and destroys the stream.
 
 Replanning from a nonzero committed speed can fail when the target reverses,
 the stopping distance is too short, or a lower feed is requested. In those

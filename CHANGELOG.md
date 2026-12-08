@@ -5,6 +5,38 @@ semantic versioning after the first governed public release.
 
 ## Unreleased
 
+### Changed
+
+- Mouse Control is now a map of the robot's reach seen from above, with a Z
+  bar beside it. Hold the left button on the map and the tool goes to the point
+  under the pointer; release and it stops. Targets outside the reach stop at
+  its edge instead of ending the session, and the wheel never takes the tool
+  below the Z floor set under **Settings**. The map shows where the robot is
+  before you press. Delta X 1 and Delta X S need their reach entered once.
+  The click-to-start pad, the Normal/Fine sensitivity and Windows screen-edge
+  tracking are removed.
+- Mouse Control has a **Place** mode: click the map to set a target, then
+  press **Go** or Enter, or double-click. The robot moves only on Go, and Esc
+  or **Stop** halts it. Targets snap to the points taught under Geometry and to
+  a grid; hold Alt to place freely. In **Follow** mode, holding the Z bar moves
+  Z only. The map can be turned in 90° steps to match where the operator
+  stands.
+
+- A robot no longer has to be reconnected after **Stop**, a timeout or an
+  interrupted query. The software checks the robot (`DeltaState`), throws away
+  late replies, and accepts commands again once the robot is idle, usually
+  within a second. Reconnecting reset the Delta X 2 controller and lost its
+  position. **Reconnect robot** appears only if the robot does not answer or
+  reports Stop or Pause.
+- On Delta X 2 and Delta X 3, a slow move that runs past the 5-second command
+  timeout no longer faults the cell while the robot reports that it is still
+  moving.
+
+### Fixed
+
+- With **Wheel Z** on, moving the pointer no longer makes Z drift further on
+  each move: the wheel offset now counts from the Z where the hold started.
+
 ## [2.3.2] - 2026-12-05
 
 ### Fixed

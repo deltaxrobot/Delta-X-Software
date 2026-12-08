@@ -22,6 +22,7 @@ struct Inputs {
     QString sourceName;         // camera name shown in the Image step
     QString fault;              // camera fault reported by the pipeline
 
+    QString detectorIssue;       // detector setup belongs to Parts
     QString method;             // detection method of the job
     int partCount = -1;         // parts taught in a Multi-Tool job, -1 for other methods
     bool hasFrame = false;      // a processed frame is on screen

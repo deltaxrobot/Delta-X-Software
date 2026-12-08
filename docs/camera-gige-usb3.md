@@ -35,8 +35,10 @@ track a live camera, choose the destination under **Send to**, calibrate the
 input, and click **Start tracking**. For a tilted view of a flat conveyor, open
 **Vision → Calibration → Calibrate XY…**, select **4-Point Planar** and capture an image. Click each
 reference on the frozen processing image and enter the corresponding robot
-XY in the same row. Drag a numbered marker to refine it. Use **Verify point**
-with measured XY, then click **Apply mapping**. Check additional independent points across
+XY in the same row. Drag a numbered marker to refine it. Once the references are
+valid, click **Apply mapping**. For an optional check, enable **Check point**,
+click an independent mark, and enter its measured XY or use **Record XY → Check**.
+With the check enabled, apply after the error is within tolerance. Check additional independent points across
 the conveyor before picking. Changing the effective resize, warp or crop
 invalidates the calibration.
 
@@ -71,13 +73,14 @@ If Auto cannot find it, turn on **Specify size** for a standard chessboard, or
 click four corners clockwise starting at top-left. The automatic rectangle
 spans the outermost inner corners and assumes square cells. For four manually
 placed points, set **Rectangle W/H** to the intended width divided by height.
-Use **Preview** to compare **Original** and **Rectified**, then **Apply**. The
+Click **Apply** as soon as the outline and ratio are correct. To compare
+**Original** and **Rectified** first, click **Preview**. The
 four points define the transformation, not a crop boundary. The rectified image
 fits the entire camera frame into the same output resolution, with black padding
 where needed. **Crop Area** is a separate tool. If the camera is too steeply
 tilted to fit a finite full frame, use a less tilted view.
 
-Old saves retain their original framing until you preview and apply again.
+Old saves retain their original framing until you apply again.
 Use **Turn off** to return to the original view. Redo the camera-to-robot
 calibration after changing the framing or turning off Perspective.
 

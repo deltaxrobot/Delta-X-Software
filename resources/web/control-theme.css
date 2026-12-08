@@ -1,0 +1,40 @@
+/* Shared operator controls for Web Control, Phone Camera and Tablet Feeder.
+   The tray's physical materials and vision annotations have their own colors. */
+:root, :host {
+  color-scheme: light;
+  --dx-font: system-ui, -apple-system, "Segoe UI", sans-serif;
+  --dx-window: #f3f5f7;
+  --dx-surface: #fff;
+  --dx-raised: #e9edf2;
+  --dx-text: #1f252d;
+  --dx-muted: #53606d;
+  --dx-border: #b6c1ca;
+  --dx-rule: #788895;
+  --dx-action: #146fa8;
+  --dx-on-action: #fff;
+  --dx-focus: #125e99;
+  --dx-success: #25683e;
+  --dx-success-bg: #e0efe5;
+  --dx-warning: #815306;
+  --dx-warning-bg: #fff1d4;
+  --dx-danger: #ad3232;
+}
+@media (prefers-color-scheme: dark) {
+  :root, :host {
+    color-scheme: dark;
+    --dx-window: #171a1f;
+    --dx-surface: #1e232a;
+    --dx-raised: #272e37;
+    --dx-text: #e6edf3;
+    --dx-muted: #a4b1bc;
+    --dx-border: #475460;
+    --dx-rule: #758595;
+    --dx-action: #176ba6;
+    --dx-focus: #80c4ff;
+    --dx-success: #78d9a2;
+    --dx-success-bg: #19382b;
+    --dx-warning: #f2c46d;
+    --dx-warning-bg: #3d311e;
+    --dx-danger: #ff9292;
+  }
+}

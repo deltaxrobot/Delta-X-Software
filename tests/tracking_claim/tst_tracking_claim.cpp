@@ -4,6 +4,7 @@
 
 #include "TrackingManager.h"
 #include "CellCalibration.h"
+#include "DetectorMapping.h"
 #include "MonotonicSampleClock.h"
 
 class TrackingClaimTest : public QObject
@@ -33,6 +34,7 @@ private slots:
     void newTracksRequireConfirmation();
     void removedObjectSuppressesRedetectionWhileItMoves();
     void rectangleAndPoseCorrectionRespectOwnership();
+    void directedPoseSurvivesMappingTrackingAndPickOffset();
     void globalAssignmentIsIndependentOfDetectionOrder();
     void labelJitterPreservesUidAndUsesTypeHysteresis();
     void missedFramesExpireOnlyUnclaimedTracks();
@@ -687,6 +689,45 @@ void TrackingClaimTest::rectangleAndPoseCorrectionRespectOwnership()
     QCOMPARE(tracking.ObjectsInRectangleSnapshot(20, 40, 0, 20, 2).value("Count").toInt(), 0);
     QVERIFY(tracking.CompleteObject(uid, "worker"));
     QVERIFY(tracking.getTrackedObjectsCopy().first().isPicked);
+}
+
+void TrackingClaimTest::directedPoseSurvivesMappingTrackingAndPickOffset()
+{
+    ObjectInfo pixel(-1, 0, {30, 30, 0}, 14, 20, 0);
+    pixel.angleDirected = true;
+    pixel.imageHeading = QLineF(18, 22, 38, 38);
+    const QTransform perspective(1, 0.04, 0.003, 0.1, 1, 0.001, 2, 5, 1);
+    const auto head = perspective.map(QPointF(38, -38));
+    const auto tail = perspective.map(QPointF(18, -22));
+    const auto expected = std::fmod(360 + qRadiansToDegrees(std::atan2(head.y() - tail.y(),
+                                                                     head.x() - tail.x())), 360.0);
+    auto mapped = pixel;
+    QVERIFY(DetectorMapping::map(perspective, true, mapped));
+    QVERIFY(qAbs(mapped.angle - expected) < 1.e-8);
+    QVERIFY(mapped.angle > 180);
+    pixel.imageHeading = QLineF(pixel.imageHeading.p2(), pixel.imageHeading.p1());
+    QVERIFY(DetectorMapping::map(perspective, true, pixel));
+    QVERIFY(qAbs(mapped.angle - pixel.angle - 180) < 1.e-8);
+
+    Tracking tracking;
+    tracking.OnReceiveEncoderPosition(0);
+    tracking.AddObjectDirectly(mapped);
+    tracking.UpdateTrackedObjects({mapped}, tracking.ListName);
+    const auto area = tracking.ObjectsInRectangleSnapshot(-100, 100, -100, 100, 0);
+    QCOMPARE(area.value("Count").toInt(), 1);
+    QVERIFY(area.value("0.AngleDirected").toBool());
+    QVERIFY(qAbs(area.value("0.A").toDouble() - expected) < 1.e-8);
+    const auto claim = tracking.ClaimObject("worker", -100, 100, -100, 100, 0);
+    QVERIFY(claim.value("Found").toBool());
+    QVERIFY(claim.value("AngleDirected").toBool());
+    QVERIFY(claim.value("AngleKnown").toBool());
+    QVERIFY(qAbs(claim.value("A").toDouble() - expected) < 1.e-8);
+    QVERIFY(tracking.SetObjectOffset(claim.value("UID").toInt(), "worker", {}, 180));
+    const auto corrected = tracking.ClaimObject("worker", -100, 100, -100, 100, 0);
+    QVERIFY(qAbs(corrected.value("A").toDouble() - pixel.angle) < 1.e-8);
+    mapped.angleKnown = false;
+    tracking.UpdateTrackedObjects({mapped}, tracking.ListName);
+    QVERIFY(!tracking.ClaimObject("worker", -100, 100, -100, 100, 0).value("AngleKnown").toBool());
 }
 
 void TrackingClaimTest::globalAssignmentIsIndependentOfDetectionOrder()

@@ -5,9 +5,9 @@
 using namespace GcodeMotion;
 
 GcodeMotionStream::GcodeMotionStream(DeviceCommandBroker* broker, QString owner, QString device,
-                                   QVector3D position)
+                                   QVector3D position, Profile profile)
     : QObject(broker), m_broker(broker), m_owner(std::move(owner)), m_device(std::move(device)),
-      m_completed{position, {}, 0}, m_target(position)
+      m_profile(profile), m_completed{position, {}, 0}, m_target(position)
 {
     m_inputClock.start();
     m_tracker.reset(position, 0);
@@ -84,6 +84,21 @@ QVector<Segment> GcodeMotionStream::nextPlan(const Limits& limits, QString* erro
     const State start = boundary();
     if (m_stopping) return start.speed ? QVector<Segment>{brake(start, limits)} : QVector<Segment>{};
     if (m_pathMode) return m_path;
+    if (m_profile != Profile::EdgeSpeeds) {
+        const auto delta = m_target - start.position;
+        const double distance = delta.length();
+        // Leave room for coordinate rounding on controllers with a minimum
+        // move length, and finish in one step when a split would leave a stub.
+        const double minimum = limits.minimumLength + 0.002;
+        if (distance < minimum)
+            return {};
+        const double step = qMin(limits.segmentLength, qMax(2 * minimum, limits.speed * 0.06));
+        const auto destination = distance <= step + minimum ? m_target
+            : start.position + delta.normalized() * float(step);
+        auto singleMove = limits;
+        singleMove.segmentLength = step + minimum + 0.002;
+        return plan(start, {destination}, singleMove, error);
+    }
     return follow(start, m_target, m_tracker.velocity(m_inputClock.elapsed(), float(limits.speed)),
                   remainingSeconds(), limits, error);
 }
@@ -96,7 +111,9 @@ void GcodeMotionStream::pump()
     }
     m_pumping = true;
     int dispatched = 0;
-    while (!m_failed && m_following && m_inflight.size() < 2 && dispatched < 2 &&
+    const bool edgeSpeeds = m_profile == Profile::EdgeSpeeds;
+    const int capacity = edgeSpeeds ? 2 : 1;
+    while (!m_failed && m_following && m_inflight.size() < capacity && dispatched < capacity &&
            !(m_drainAfterDelay && !m_inflight.isEmpty())) {
         // Keep the second slot replaceable on the host until near completion.
         // Filling it immediately would commit a stale short target/brake before
@@ -113,7 +130,7 @@ void GcodeMotionStream::pump()
         if (!error.isEmpty()) { fail(error); break; }
         if (planned.isEmpty()) {
             // Revisit after prediction expires, even with no further input.
-            m_following = !m_stopping && !m_pathMode &&
+            m_following = edgeSpeeds && !m_stopping && !m_pathMode &&
                           !m_tracker.velocity(m_inputClock.elapsed(), float(m_limits.speed)).isNull();
             break;
         }
@@ -134,7 +151,12 @@ void GcodeMotionStream::pump()
         if (!error.isEmpty()) { fail(error); break; }
         if (planned.isEmpty()) break;
         if (committedTime() > m_limits.queuedSeconds && !m_inflight.isEmpty()) break;
-        if (!std::isfinite(move.seconds) || move.gcode().size() > 79) {
+        if (!edgeSpeeds) {
+            move.entry = move.exit = 0;
+            move.seconds = duration((move.end - move.start).length(), 0, 0, limits);
+        }
+        const auto command = move.gcode(edgeSpeeds);
+        if (!std::isfinite(move.seconds) || command.size() > 79) {
             fail(tr("Cannot generate a finite controller motion.")); break;
         }
         // One indivisible profile may exceed the nominal budget (e.g. a fixed
@@ -143,7 +165,7 @@ void GcodeMotionStream::pump()
         if (m_inflight.isEmpty()) m_headAge.restart();
         m_inflight.append(move); // Providers may complete synchronously.
         ++dispatched;
-        if (!m_broker->SubmitMotion(m_owner, m_device, move.gcode())) {
+        if (!m_broker->SubmitMotion(m_owner, m_device, command)) {
             fail(tr("Motion stream rejected the next segment.")); break;
         }
     }
@@ -163,6 +185,15 @@ void GcodeMotionStream::response(const QString& text)
         return;
     }
     if (m_inflight.isEmpty()) { fail(tr("Unexpected motion acknowledgement.")); return; }
+    if (m_profile == Profile::DeltaX2 && !m_completionFencePending) {
+        // X2 acknowledges G01 before the motion can be assumed finished.
+        // Its queued dwell waits for the active move before acknowledging.
+        m_completionFencePending = true;
+        if (!m_broker->SubmitMotion(m_owner, m_device, QStringLiteral("G04 P1")))
+            fail(tr("Could not confirm the end of the Delta X 2 move."));
+        return;
+    }
+    m_completionFencePending = false;
     double queuedDuration = 0;
     for (const auto& move : m_inflight) queuedDuration += move.seconds + m_commandOverhead;
     if (m_inflight.size() > 1 && m_headAge.elapsed() / 1000.0 > queuedDuration + 0.02)
@@ -211,7 +242,7 @@ void GcodeMotionStream::close()
 void GcodeMotionStream::finishClose()
 {
     if (m_closing && (m_failed || (m_inflight.isEmpty() && !m_following))) {
-        if (!m_failed && !m_resetDone) {
+        if (!m_failed && m_profile == Profile::EdgeSpeeds && !m_resetDone) {
             if (!m_resetPending) {
                 m_resetPending = true;
                 // Do not leave nonzero modal S for the next manual/program move.

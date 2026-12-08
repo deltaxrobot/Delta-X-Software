@@ -16,6 +16,7 @@ SOURCES += \
     $$PWD/tst_vision_pipeline.cpp \
     $$PWD/../tracking_claim/UnityTool_stub.cpp \
     $$PWD/../../src/CameraCalibration.cpp \
+    $$PWD/../../src/ConveyorCaptureSelector.cpp \
     $$PWD/../../src/ColorMask.cpp \
     $$PWD/../../src/DetectorTools.cpp \
     $$PWD/../../src/CalibrationMath.cpp \

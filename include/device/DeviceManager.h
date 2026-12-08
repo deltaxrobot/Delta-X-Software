@@ -23,7 +23,7 @@ public:
         DEVICE
     };
 
-    DeviceManager();
+    explicit DeviceManager(QString project = QStringLiteral("project0"));
     ~DeviceManager();
 
     QList<Robot*> Robots;

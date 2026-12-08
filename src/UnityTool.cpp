@@ -1,3 +1,4 @@
+#include "ActivityLog.h"
 #include <UnityTool.h>
 #include "RobotWindow.h"
 #include <qlist.h>
@@ -63,35 +64,22 @@ void Debug(int id, QString msg)
 
 void SoftwareLog(QString msg, bool isNewLine)
 {
-    if (msg == "")
-        return;
+    recordActivity({msg}, isNewLine);
+}
 
+void recordActivity(const ActivityEntry& entry, bool isNewLine)
+{
+    if (entry.message.isEmpty()) return;
+    emit ActivityLog::instance().recorded(entry);
+    const auto& msg = entry.message;
     if (teSoftwareLog) {
-        static bool s_fontInitialized = false;
-        if (!s_fontInitialized) {
-            QFont logFont = teSoftwareLog->font();
-            if (logFont.pointSize() > 0) {
-                logFont.setPointSize(13);
-            } else {
-                logFont.setPointSizeF(13.0);
-            }
-            teSoftwareLog->setFont(logFont);
-            s_fontInitialized = true;
-        }
+        teSoftwareLog->document()->setMaximumBlockCount(500);
+        QTextCursor cursor(teSoftwareLog->document());
+        cursor.movePosition(QTextCursor::End);
+        cursor.insertText(msg);
+        if (isNewLine && !msg.endsWith(QLatin1Char('\n')))
+            cursor.insertText(QStringLiteral("\n"));
     }
-
-    if (teSoftwareLog->document()->blockCount() > 200)
-        teSoftwareLog->setText("");
-
-    if (isNewLine == true)
-    {
-        if (!msg.endsWith(QLatin1Char('\n')))
-            msg += QLatin1Char('\n');
-    }
-
-    teSoftwareLog->moveCursor (QTextCursor::End);
-    teSoftwareLog->insertPlainText(msg);
-    teSoftwareLog->moveCursor(QTextCursor::End);
 }
 
 QString GetValueInGcode(QString key, QString gcode)

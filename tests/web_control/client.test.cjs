@@ -25,7 +25,7 @@ class Element {
 }
 
 function browserStub({hash = "", paired = true, connected = true, cell = "Ready",
-                      homeError = "", deferHome = false, chooseRobot = true} = {}) {
+                      homeError = "", deferHome = false, chooseRobot = true, stepReply} = {}) {
     const elements = {};
     const requests = [];
     const replacedURLs = [];
@@ -80,6 +80,7 @@ function browserStub({hash = "", paired = true, connected = true, cell = "Ready"
                 "device.command": {commandId: "known-home"},
                 "command.status": {state: "completed"}
             };
+            if (data.op === "jog.step" && stepReply) results["jog.step"] = await stepReply(data);
             if (data.op === "jog.prepare" && deferPrepare) await new Promise(resolve => { resolvePrepare = resolve; });
             if (data.op === "device.command" && homeError) return {ok: true, json: async () =>
                 ({ok: false, error: {code: "rejected", message: homeError}})};
@@ -98,6 +99,51 @@ function browserStub({hash = "", paired = true, connected = true, cell = "Ready"
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const pointer = {button: 0, isPrimary: true, pointerId: 41, preventDefault() {}};
+
+test("rapid Step taps keep only the latest direction, with one robot move at a time", async () => {
+    let finish;
+    const app = browserStub({stepReply: ({id}) => new Promise(resolve => {
+        finish = () => resolve({commandId: id, state: "completed", step: 10});
+    })});
+    await flush();
+    const axis = dir => app.buttons().find(b => b.dataset.mode === "step" && b.dataset.direction === dir);
+    const moves = () => app.requests.filter(r => r.op === "jog.step");
+    const moving = axis("X+").handlers.click();
+    assert.equal(axis("X+").disabled, false);
+    for (const dir of ["X+", "X+", "Y-"]) await axis(dir).handlers.click();
+    assert.equal(app.get("cell-status").textContent, "Next Y-");
+    assert.equal(moves().length, 1);
+    assert.equal(moves()[0].expectedStep, 10);
+    finish();
+    await flush();
+    assert.deepEqual(moves().map(r => r.direction), ["X+", "Y-"]);
+    assert.notEqual(moves()[0].id, moves()[1].id);
+    finish();
+    await moving;
+    assert.equal(app.get("cell-status").textContent, "Ready");
+    assert.equal(app.requests.filter(r => r.op === "command.status").length, 0);
+});
+
+test("stale taps, leaving the pad and failed steps discard the next move", async () => {
+    for (const action of ["expire", "blur", "pagehide", "offline", "hidden", "tools", "failed"]) {
+        let finish;
+        const app = browserStub({stepReply: ({id}) => new Promise(resolve => {
+            finish = () => resolve({commandId: id, state: action === "failed" ? "failed" : "completed"});
+        })});
+        await flush();
+        const btn = app.buttons().find(b => b.dataset.mode === "step");
+        const moving = btn.handlers.click();
+        await btn.handlers.click();
+        if (action === "expire") await new Promise(resolve => setTimeout(resolve, 270));
+        else if (action === "hidden") app.run("document.hidden = true");
+        else if (action === "tools") app.get("robot-tools").open = true;
+        else if (action !== "failed") app.run(`window.handlers.${action}()`);
+        finish();
+        await moving;
+        assert.equal(app.requests.filter(r => r.op === "jog.step").length, 1, action);
+        if (action === "failed") assert.equal(app.get("messages").textContent, "The command failed.");
+    }
+});
 
 test("QR pairs automatically and only reads status, without sending motion", async () => {
     const app = browserStub({hash: "#pair=test-code", paired: false});

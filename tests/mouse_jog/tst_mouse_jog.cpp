@@ -2,31 +2,24 @@
 #include <QLabel>
 #include <QCheckBox>
 #include <QDoubleSpinBox>
-#ifdef Q_OS_WIN
-#include <qt_windows.h>
-#endif
-#include "RelativeMouseCapture.h"
 #include <limits>
 #include <cmath>
 #include "MouseJogController.h"
 #include "MouseJogPanel.h"
+#include "MouseReach.h"
+#include "MouseWorkspaceMap.h"
 #include <QPushButton>
+#include <QComboBox>
+#include <QToolButton>
 #include <QTabWidget>
 #include <QTabBar>
+#include <QVector2D>
 #include <QVBoxLayout>
 #include "GcodeMotionPlanner.h"
+#include "DeltaX2MotionModel.h"
 
 using namespace GcodeMotion;
 namespace {
-class FakeMouseCapture : public RelativeMouseCapture {
-public:
-    bool available() const override { return true; }
-    bool start(QWidget*) override { m_active = canStart; return m_active; }
-    void stop() override { m_active = false; }
-    void move(QPoint counts) { if (m_active) emit moved(counts); }
-    void scroll(int angleDelta) { if (m_active) emit scrolled(angleDelta); }
-    bool canStart = true;
-};
 double value(const QString& command, QChar key)
 {
     for (const auto& token : command.split(' '))
@@ -41,36 +34,55 @@ QVector3D endpoint(const QString& command)
 // Time estimates only model the protocol; these tests do not prove real motion.
 class RobotEmulator : public QObject {
 public:
-    explicit RobotEmulator(DeviceCommandBroker& broker) : broker(broker) {
+    explicit RobotEmulator(DeviceCommandBroker& broker, bool deltaX2 = false)
+        : broker(broker), deltaX2(deltaX2) {
+        broker.setDeltaX2Robot("robot1", deltaX2);
         connect(&broker, &DeviceCommandBroker::DispatchCommand, this,
             [this](const QString& device, const QString& command) {
-                if (device == "robot1" && command == "M205 S0") {
-                    QTimer::singleShot(1, Qt::PreciseTimer, this, [this]() { this->broker.HandleDeviceResponse("robot1", "Ok"); });
+                if (device != "robot1") return;
+                if (command == "M205 S0" || command == "G04 P1") {
+                    if (command == "G04 P1" && !queue.isEmpty()) fenceWaiting = true;
+                    else acknowledge(1);
                     return;
                 }
-                if (device != "robot1" || !command.startsWith("G01 ")) return;
+                if (!command.startsWith("G01 ")) return;
                 commands.append(command);
                 if (queue.isEmpty() && value(command, 'S') != 0) restartedFromRest = false;
                 Limits limits;
                 limits.speed = int(value(command, 'F'));
-                limits.acceleration = int(value(command, 'A'));
-                limits.jerk = int(value(command, 'J'));
+                if (command.contains(" A")) limits.acceleration = int(value(command, 'A'));
+                if (command.contains(" J")) limits.jerk = int(value(command, 'J'));
                 const auto dest = endpoint(command);
-                const double seconds = duration((dest - tail).length(), int(value(command, 'S')),
-                                                int(value(command, 'E')), limits);
+                const auto distance = (dest - tail).length();
+                double seconds = duration(distance, int(value(command, 'S')), int(value(command, 'E')), limits);
+                if (this->deltaX2) {
+                    Delta::Motion::X2::Settings settings;
+                    settings.velocity = limits.speed;
+                    seconds = Delta::Motion::X2::FirmwareModel::estimateDistanceUs(distance, settings) / 1e6;
+                }
                 finite = finite && std::isfinite(seconds);
-                queue.append({dest, std::isfinite(seconds) ? qMax(1, qCeil(seconds * 1000)) : 1});
+                queue.append({dest, std::isfinite(seconds) ? qMax(minimumMoveMs, qCeil(seconds * 1000)) : 1});
                 tail = dest;
                 maxDepth = qMax(maxDepth, queue.size());
                 if (queue.size() == 1) next();
+                // X2 can reply while still moving. S is the output command,
+                // including S0, on that firmware's G01.
+                if (this->deltaX2) {
+                    vacuumOn |= command.contains(" S");
+                    acknowledge(1);
+                }
             });
+    }
+    void acknowledge(int delay) {
+        QTimer::singleShot(delay, Qt::PreciseTimer, this, [this]() { broker.HandleDeviceResponse("robot1", "Ok"); });
     }
     void next() {
         if (queue.isEmpty()) return;
         QTimer::singleShot(queue.first().second, Qt::PreciseTimer, this, [this]() {
             position = queue.takeFirst().first;
             next();
-            QTimer::singleShot(ackDelayMs, Qt::PreciseTimer, this, [this]() { broker.HandleDeviceResponse("robot1", "Ok"); });
+            if (!deltaX2 || fenceWaiting) acknowledge(ackDelayMs);
+            fenceWaiting = false;
         });
     }
     DeviceCommandBroker& broker;
@@ -80,7 +92,61 @@ public:
     qsizetype maxDepth = 0;
     bool finite = true;
     int ackDelayMs = 0;
+    int minimumMoveMs = 1;
     bool restartedFromRest = true;
+    const bool deltaX2;
+    bool fenceWaiting = false;
+    bool vacuumOn = false;
+};
+QString reply(QVector3D p)
+{
+    return QString("%1,%2,%3").arg(p.x()).arg(p.y()).arg(p.z());
+}
+// The Robot tab in miniature: the panel on one tab page, a second page to switch to.
+struct PanelRig {
+    explicit PanelRig(const QString& model = "Delta X 2")
+        : robot(broker, model == "Delta X 2") {
+        auto* page = new QWidget;
+        auto* layout = new QVBoxLayout(page);
+        panel = new MouseJogPanel(&broker);
+        layout->addWidget(panel);
+        tabs.addTab(page, "Manual");
+        tabs.addTab(new QWidget, "Setup");
+        tabs.resize(460, 520);
+        panel->setRobotModel(model);
+        panel->setRobot("robot1", true);
+        map = panel->findChild<MouseWorkspaceMap*>();
+    }
+    // Replies to the next dispatch of this command that has not been answered yet.
+    bool answer(const QString& command, const QString& text) {
+        int found = -1;
+        const bool sentIt = QTest::qWaitFor([&] {
+            for (int i = seen; i < sent.size(); ++i)
+                if (sent[i][1].toString() == command) { found = i; return true; }
+            return false;
+        }, 1500);
+        if (!sentIt) return false;
+        seen = found + 1;
+        broker.HandleDeviceResponse("robot1", text);
+        return true;
+    }
+    bool probe() { return answer("PositionOffset", reply(robot.position)) && answer("Position", reply(robot.position)); }
+    bool startSession() {
+        return answer("jogging (0, 0, 0)", "Ok") && answer("G90", "Ok") && probe();
+    }
+    QPoint at(QPointF mm) const { return map->pixelAt(mm).toPoint(); }
+    QVector3D aimed(QPointF mm, float z = -300) const {
+        const auto p = map->millimetresAt(at(mm));
+        return {float(p.x()), float(p.y()), z};
+    }
+    bool idle() const { return broker.findChildren<GcodeMotionStream*>().isEmpty(); }
+    DeviceCommandBroker broker;
+    RobotEmulator robot;
+    QSignalSpy sent{&broker, &DeviceCommandBroker::DispatchCommand};
+    QTabWidget tabs;
+    MouseJogPanel* panel = nullptr;
+    MouseWorkspaceMap* map = nullptr;
+    int seen = 0;
 };
 }
 
@@ -88,11 +154,17 @@ class MouseJogTest : public QObject
 {
     Q_OBJECT
     static void initialize(DeviceCommandBroker& broker, MouseJogController& control) {
+        control.setLimits({1000, -2000, 0}, -2000);
         QVERIFY(control.start());
         broker.HandleDeviceResponse("robot1", "Ok");
         broker.HandleDeviceResponse("robot1", "Ok");
         broker.HandleDeviceResponse("robot1", "10,20,-300");
+        broker.HandleDeviceResponse("robot1", "10,20,-300");
         QVERIFY(control.ready());
+    }
+    // Moves the absolute target by a displacement, as a pointer drag would.
+    static void nudge(MouseJogController& control, float x, float y, float z) {
+        QVERIFY(control.aim(control.target() + QVector3D(x, y, z)));
     }
 private slots:
     void targetVelocityIsBoundedAndExpires() {
@@ -171,7 +243,7 @@ private slots:
         QFETCH(bool, curved);
         DeviceCommandBroker broker;
         RobotEmulator robot(broker);
-        MouseJogController control(&broker, "robot1");
+        MouseJogController control(&broker, "robot1", "Delta X 3");
         initialize(broker, control);
         QVERIFY(control.beginHold());
         const auto origin = robot.position;
@@ -197,7 +269,7 @@ private slots:
             const QVector3D target(float((curved ? 45 : 80) * seconds),
                                    curved ? float(6 * std::sin(4 * seconds)) : 0, 0);
             const auto delta = target - last;
-            control.addInput(delta.x(), delta.y(), 0);
+            nudge(control, delta.x(), delta.y(), 0);
             last = target;
             if (seconds > 0.3) {
                 lag += (origin + target - robot.position).length();
@@ -305,6 +377,21 @@ private slots:
         QCOMPARE(replies[1][3].toULongLong(), b);
         QVERIFY(broker.acquireManualControl("other", "robot1"));
     }
+    void x2BrokerRejectsToolWordInMouseMove() {
+        DeviceCommandBroker broker;
+        broker.setDeltaX2Robot("robot1", true);
+        QVERIFY(broker.acquireManualControl("mouse", "robot1"));
+        QSignalSpy sent(&broker, &DeviceCommandBroker::DispatchCommand);
+        QVERIFY(!broker.SubmitMotion("mouse", "robot1", "G01 X8 F100 S0"));
+        QCOMPARE(sent.size(), 0);
+        QVERIFY(broker.SubmitMotion("mouse", "robot1", "G01 X8 F100"));
+        QVERIFY(!broker.SubmitMotion("mouse", "robot1", "G01 X16 F100"));
+        broker.HandleDeviceResponse("robot1", "Ok");
+        QVERIFY(broker.SubmitMotion("mouse", "robot1", "G04 P1"));
+        QCOMPARE(sent.size(), 2);
+        broker.HandleDeviceResponse("robot1", "Ok");
+        QVERIFY(!broker.needsReconnect("robot1"));
+    }
     void brokerFaultQuarantinesLateReplies_data() {
         QTest::addColumn<QString>("kind");
         QTest::newRow("error") << QString("error");
@@ -332,16 +419,17 @@ private slots:
     void startupAndLease() {
         DeviceCommandBroker broker;
         QSignalSpy sent(&broker, &DeviceCommandBroker::DispatchCommand);
-        MouseJogController control(&broker, "robot1");
+        MouseJogController control(&broker, "robot1", "Delta X 3");
         initialize(broker, control);
-        QCOMPARE(sent.count(), 3);
+        QCOMPARE(sent.count(), 4);
         QCOMPARE(sent[0][1].toString(), QString("jogging (0, 0, 0)"));
         QCOMPARE(sent[1][1].toString(), QString("G90"));
         QCOMPARE(sent[2][1].toString(), QString("PositionOffset"));
+        QCOMPARE(sent[3][1].toString(), QString("Position"));
         QVERIFY(!broker.Submit("script", "robot1", "G28", DeviceCommandBroker::Origin::GScript));
-        control.addInput(10, 10, 10);
+        QVERIFY(!control.aim({20, 30, -290}));
         QTest::qWait(40);
-        QCOMPARE(sent.count(), 3);
+        QCOMPARE(sent.count(), 4);
     }
     void mouseDisplacement_data() {
         QTest::addColumn<int>("events");
@@ -352,10 +440,10 @@ private slots:
         QFETCH(int, events);
         DeviceCommandBroker broker;
         RobotEmulator robot(broker);
-        MouseJogController control(&broker, "robot1");
+        MouseJogController control(&broker, "robot1", "Delta X 3");
         initialize(broker, control);
         QVERIFY(control.beginHold());
-        for (int i = 0; i < events; ++i) control.addInput(15.0f / events, -6.0f / events, 3.0f / events);
+        for (int i = 0; i < events; ++i) nudge(control, 15.0f / events, -6.0f / events, 3.0f / events);
         QTRY_VERIFY_WITH_TIMEOUT((robot.position - QVector3D(25, 14, -297)).length() < 0.01f, 5000);
         QVERIFY(robot.maxDepth == 2);
         QVERIFY(robot.finite);
@@ -370,23 +458,23 @@ private slots:
     void subThresholdAccumulates() {
         DeviceCommandBroker broker;
         RobotEmulator robot(broker);
-        MouseJogController control(&broker, "robot1");
+        MouseJogController control(&broker, "robot1", "Delta X 3");
         initialize(broker, control);
         QVERIFY(control.beginHold());
-        control.addInput(0.1f, 0, 0);
+        nudge(control, 0.1f, 0, 0);
         QTest::qWait(50);
         QVERIFY(robot.commands.isEmpty());
-        control.addInput(0.2f, 0, 0);
+        nudge(control, 0.2f, 0, 0);
         QTRY_VERIFY((robot.position - QVector3D(10.3f, 20, -300)).length() < 0.001f);
     }
     void stoppedInputSettlesWithoutReleasing() {
         DeviceCommandBroker broker;
         RobotEmulator robot(broker);
-        MouseJogController control(&broker, "robot1");
+        MouseJogController control(&broker, "robot1", "Delta X 3");
         initialize(broker, control);
         QVERIFY(control.beginHold());
         for (int i = 0; i < 40; ++i) {
-            control.addInput(0.2f, 0, 0);
+            nudge(control, 0.2f, 0, 0);
             QTest::qWait(10);
         }
         QTRY_VERIFY_WITH_TIMEOUT((robot.position - QVector3D(18, 20, -300)).length() < 0.201f, 3000);
@@ -403,11 +491,11 @@ private slots:
     void releaseCancelsPrediction() {
         DeviceCommandBroker broker;
         RobotEmulator robot(broker);
-        MouseJogController control(&broker, "robot1");
+        MouseJogController control(&broker, "robot1", "Delta X 3");
         initialize(broker, control);
         QVERIFY(control.beginHold());
         for (int i = 0; i < 10; ++i) {
-            control.addInput(1, 0, 0);
+            nudge(control, 1, 0, 0);
             QTest::qWait(10);
         }
         QVERIFY(!robot.commands.isEmpty());
@@ -425,16 +513,16 @@ private slots:
     void reversalAndReleaseBrake() {
         DeviceCommandBroker broker;
         RobotEmulator robot(broker);
-        MouseJogController control(&broker, "robot1");
+        MouseJogController control(&broker, "robot1", "Delta X 3");
         initialize(broker, control);
         QVERIFY(control.beginHold());
-        control.addInput(30, 0, 0);
+        nudge(control, 30, 0, 0);
         QTRY_VERIFY(robot.commands.size() >= 2);
-        control.addInput(-40, 0, 0);
+        nudge(control, -40, 0, 0);
         QTRY_VERIFY2_WITH_TIMEOUT((robot.position - QVector3D(0, 20, -300)).length() < 0.01f,
             qPrintable(QString("x=%1; ready=%2; %3").arg(robot.position.x()).arg(control.ready()).arg(robot.commands.mid(qMax(0, robot.commands.size() - 6)).join("; "))), 6000);
         const auto before = robot.commands.size();
-        control.addInput(100, 0, 0);
+        nudge(control, 100, 0, 0);
         QTRY_VERIFY(robot.commands.size() >= before + 2);
         const auto committed = robot.commands.size();
         control.endHold();
@@ -450,7 +538,8 @@ private slots:
         DeviceCommandBroker broker;
         RobotEmulator robot(broker);
         QVERIFY(broker.acquireManualControl("path", "robot1"));
-        auto* stream = new GcodeMotionStream(&broker, "path", "robot1", robot.position);
+        auto* stream = new GcodeMotionStream(&broker, "path", "robot1", robot.position,
+                                             GcodeMotionStream::Profile::EdgeSpeeds);
         QString error;
         QVERIFY2(stream->setPath({{15, 20, -300}, {15, 25, -300}, {10, 25, -300}}, &error), qPrintable(error));
         QTRY_VERIFY_WITH_TIMEOUT((robot.position - QVector3D(10, 25, -300)).length() < 0.01f, 5000);
@@ -466,10 +555,10 @@ private slots:
         DeviceCommandBroker broker;
         RobotEmulator robot(broker);
         robot.ackDelayMs = 200;
-        MouseJogController control(&broker, "robot1");
+        MouseJogController control(&broker, "robot1", "Delta X 3");
         initialize(broker, control);
         QVERIFY(control.beginHold());
-        control.addInput(8, 0, 0);
+        nudge(control, 8, 0, 0);
         QTRY_VERIFY_WITH_TIMEOUT((robot.position - QVector3D(18, 20, -300)).length() < 0.01f, 6000);
         QVERIFY(robot.restartedFromRest);
         QVERIFY(robot.maxDepth <= 2);
@@ -478,26 +567,28 @@ private slots:
     void lowFeedFitsLiveBudget() {
         DeviceCommandBroker broker;
         RobotEmulator robot(broker);
-        MouseJogController control(&broker, "robot1");
+        MouseJogController control(&broker, "robot1", "Delta X 3");
         initialize(broker, control);
         control.setSpeed(10);
-        QSignalSpy metrics(&control, &MouseJogController::streamMetricsChanged);
+        auto* stream = broker.findChild<GcodeMotionStream*>();
+        QVERIFY(stream);
+        QSignalSpy metrics(stream, &GcodeMotionStream::progress);
         QVERIFY(control.beginHold());
-        control.addInput(3, 0, 0);
+        nudge(control, 3, 0, 0);
         QTRY_VERIFY_WITH_TIMEOUT((robot.position - QVector3D(13, 20, -300)).length() < 0.01f, 4000);
         for (const auto& row : metrics) {
-            QVERIFY(row[0].toInt() <= 2);
-            QVERIFY(row[1].toDouble() <= 0.255);
+            QVERIFY(row[2].toInt() <= 2);
+            QVERIFY(row[3].toDouble() <= 0.255);
         }
         QVERIFY(robot.finite);
     }
     void closeKeepsBrakingTailAndOwnership() {
         DeviceCommandBroker broker;
         RobotEmulator robot(broker);
-        auto* control = new MouseJogController(&broker, "robot1");
+        auto* control = new MouseJogController(&broker, "robot1", "Delta X 3");
         initialize(broker, *control);
         QVERIFY(control->beginHold());
-        control->addInput(30, 0, 0);
+        nudge(*control, 30, 0, 0);
         QTRY_VERIFY(robot.commands.size() >= 2);
         delete control;
         QVERIFY(!broker.acquireManualControl("other", "robot1"));
@@ -508,7 +599,10 @@ private slots:
     }
     void invalidPositionAndMissingReply() {
         DeviceCommandBroker broker;
-        MouseJogController control(&broker, "robot1");
+        MouseJogController control(&broker, "robot1", "Delta X 3");
+        QVERIFY(!control.start());
+        QVERIFY(!broker.hasActiveCommand("robot1"));
+        control.setLimits({1000, -2000, 0}, -2000);
         QVERIFY(control.start());
         broker.HandleDeviceResponse("robot1", "Ok");
         broker.HandleDeviceResponse("robot1", "Ok");
@@ -520,14 +614,14 @@ private slots:
         QVERIFY(broker.ResetDeviceCommunication("robot1"));
         initialize(broker, control);
         QVERIFY(control.beginHold());
-        control.addInput(20, 0, 0);
+        nudge(control, 20, 0, 0);
         QTRY_VERIFY(broker.hasActiveCommand("robot1"));
         QTRY_VERIFY_WITH_TIMEOUT(!control.ready(), 4000);
         QVERIFY(!control.start());
     }
     void cellStateAndSafetyPreempt() {
         DeviceCommandBroker broker;
-        MouseJogController control(&broker, "robot1");
+        MouseJogController control(&broker, "robot1", "Delta X 3");
         initialize(broker, control);
         broker.SetCellState("AutoRunning");
         QTRY_VERIFY(!control.ready());
@@ -536,175 +630,334 @@ private slots:
         QVERIFY(broker.Submit("safety", "robot1", "M112", DeviceCommandBroker::Origin::Safety, false));
         QVERIFY(!control.ready());
     }
-    void panelStopsAndRestarts_data() {
+    void initTestCase() {
+        QCoreApplication::setOrganizationName("DeltaXTests");
+        QCoreApplication::setApplicationName("tst_mouse_jog");
+    }
+    void init() { QSettings().remove("MouseControl"); }
+    void reachClampsToCylinderAndFloor() {
+        const auto x2 = MouseReach::forModel("Delta X 2");
+        QVERIFY(x2.valid());
+        QCOMPARE(x2.radius, 160.0);
+        QVERIFY(MouseReach::forModel("Delta X 3").valid());
+        QVERIFY(!MouseReach::forModel("Delta X 1").valid());
+        QVERIFY(!MouseReach::forModel("Delta X S").valid());
+        QVector3D out;
+        bool clamped = true;
+        QVERIFY(clampMouseTarget(x2, {}, -450, {10, 20, -300}, &out, &clamped));
+        QCOMPARE(out, QVector3D(10, 20, -300));
+        QVERIFY(!clamped);
+        QVERIFY(clampMouseTarget(x2, {}, -450, {300, 0, -300}, &out, &clamped));
+        QVERIFY(clamped);
+        QVERIFY(qAbs(out.x() - 160) < 0.001f && qAbs(out.y()) < 0.001f);
+        QVERIFY(clampMouseTarget(x2, {}, -320, {0, 0, -400}, &out));
+        QCOMPARE(out.z(), -320.0f);
+        QVERIFY(clampMouseTarget(x2, {}, -450, {0, 0, -100}, &out));
+        QCOMPARE(out.z(), -235.0f);
+        // Origin moved 50 mm along X and 10 mm up: the robot axis sits at G-code X -50.
+        QVERIFY(clampMouseTarget(x2, {50, 0, 10}, -450, {200, 0, -240}, &out, &clamped));
+        QVERIFY(clamped);
+        QVERIFY(qAbs(out.x() - 110) < 0.001f);
+        QCOMPARE(out.z(), -245.0f);
+        QVERIFY(!clampMouseTarget(x2, {}, -200, {0, 0, -300}, &out));
+        QVERIFY(!clampMouseTarget(x2, {}, -450, {float(qQNaN()), 0, -300}, &out));
+        QVERIFY(!clampMouseTarget({}, {}, -450, {0, 0, -300}, &out));
+    }
+    void mapMapsPixelsAndHolds() {
+        MouseWorkspaceMap map;
+        map.resize(400, 300);
+        map.setReach(MouseReach::forModel("Delta X 2"), {20, -10, 0}, -450);
+        const auto back = map.millimetresAt(map.pixelAt({40, -25}));
+        QVERIFY(qAbs(back.x() - 40) < 1e-6 && qAbs(back.y() + 25) < 1e-6);
+        QVERIFY(map.pixelAt({10, 0}).x() > map.pixelAt({0, 0}).x());
+        QVERIFY(map.pixelAt({0, 10}).y() < map.pixelAt({0, 0}).y());
+        QSignalSpy pressed(&map, &MouseWorkspaceMap::pressed);
+        QSignalSpy released(&map, &MouseWorkspaceMap::released);
+        const QPoint point = map.pixelAt({0, 0}).toPoint();
+        QTest::mousePress(&map, Qt::LeftButton, {}, point);
+        QTest::mouseRelease(&map, Qt::LeftButton, {}, point);
+        QCOMPARE(pressed.size(), 0);
+        map.setActive(true);
+        QTest::mousePress(&map, Qt::LeftButton, {}, point);
+        QCOMPARE(pressed.size(), 1);
+        map.setActive(false);
+        QCOMPARE(released.size(), 1);
+        QTest::mouseRelease(&map, Qt::LeftButton, {}, point);
+        QCOMPARE(released.size(), 1);
+    }
+    void panelHoldFollowsAndReleaseStops() {
+        PanelRig rig;
+        rig.tabs.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&rig.tabs));
+        QVERIFY(rig.probe());
+        auto* position = rig.panel->findChild<QLabel*>("mouseJogPosition");
+        QTRY_VERIFY(position->text().contains("X 10.0"));
+        QVERIFY(rig.robot.commands.isEmpty());
+
+        const auto first = rig.aimed({40, 20});
+        QTest::mousePress(rig.map, Qt::LeftButton, {}, rig.at({40, 20}));
+        QVERIFY(rig.startSession());
+        const bool reached = QTest::qWaitFor([&] { return (rig.robot.position - first).length() < 0.01f; }, 4000);
+        QVERIFY2(reached, qPrintable(QString("Expected %1, got %2. Status: %3")
+            .arg(reply(first), reply(rig.robot.position),
+                 rig.panel->findChild<QLabel*>("mouseJogStatus")->text())));
+        const auto second = rig.aimed({-30, 50});
+        QTest::mouseMove(rig.map, rig.at({-30, 50}));
+        QTRY_VERIFY_WITH_TIMEOUT((rig.robot.position - second).length() < 0.01f, 4000);
+        QVERIFY(rig.robot.maxDepth <= 2);
+
+        QTest::mouseRelease(rig.map, Qt::LeftButton, {}, rig.at({-30, 50}));
+        QTRY_VERIFY(rig.idle());
+        QCOMPARE(value(rig.robot.commands.last(), 'E'), 0.0);
+        QVERIFY(rig.probe());
+        QTRY_VERIFY(position->text().contains(QString("X %1").arg(second.x(), 0, 'f', 1)));
+        QTRY_VERIFY(!rig.broker.hasActiveCommand("robot1"));
+        QVERIFY(rig.broker.acquireManualControl("other", "robot1"));
+        rig.broker.releaseManualControl("other", "robot1");
+        // A drag after release moves nothing.
+        const auto commands = rig.robot.commands.size();
+        QTest::mouseMove(rig.map, rig.at({0, 0}));
+        QTest::qWait(60);
+        QCOMPARE(rig.robot.commands.size(), commands);
+    }
+    void panelStopsWhileHeld_data() {
         QTest::addColumn<QString>("method");
-        for (const char* method : {"escape", "second-click", "other-button", "tab-click", "tab-change", "deactivate", "leave-window", "disconnect"})
+        for (const char* method : {"escape", "deactivate", "tab-change", "disconnect"})
             QTest::newRow(method) << QString::fromLatin1(method);
     }
-    void panelStopsAndRestarts() {
-        QFETCH(QString, method);
-        const auto originalCursor = QCursor::pos();
-        const auto restoreCursor = qScopeGuard([originalCursor] { QCursor::setPos(originalCursor); });
-        DeviceCommandBroker broker;
-        RobotEmulator robot(broker);
-        QTabWidget tabs;
-        auto* page = new QWidget;
-        auto* layout = new QVBoxLayout(page);
-        auto* panel = new MouseJogPanel(&broker);
-        auto* other = new QPushButton("Outside pad");
-        layout->addWidget(panel);
-        layout->addWidget(other);
-        tabs.addTab(page, "Manual");
-        tabs.addTab(new QWidget, "Setup");
-        tabs.resize(420, 300);
-        tabs.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&tabs));
-        tabs.raise();
-        tabs.activateWindow();
-        QTRY_VERIFY(tabs.isActiveWindow());
-        panel->setRobot("robot1", true);
-        QSignalSpy sent(&broker, &DeviceCommandBroker::DispatchCommand);
-        QSignalSpy otherClicks(other, &QPushButton::clicked);
-        auto* pad = panel->findChild<QPushButton*>("mouseJogPad");
-        QVERIFY(pad && pad->isVisible());
-        QCOMPARE(sent.size(), 0);
-        const QPoint origin = pad->mapToGlobal(pad->rect().center());
-        QCursor::setPos(origin);
-        QTRY_COMPARE(QCursor::pos(), origin);
-        QTest::mouseClick(pad, Qt::LeftButton);
-        QCOMPARE(sent.size(), 1);
-        broker.HandleDeviceResponse("robot1", "Ok");
-        broker.HandleDeviceResponse("robot1", "Ok");
-        broker.HandleDeviceResponse("robot1", "10,20,-300");
-        QVERIFY(pad->text().contains("Following"));
-        const auto pos = other->rect().center();
-        const auto global = other->mapToGlobal(pos);
-        QVERIFY(!pad->rect().contains(pad->mapFromGlobal(global)));
-        QCursor::setPos(global);
-        QTRY_COMPARE(QCursor::pos(), global);
-        QWheelEvent wheel(pos, global, {}, QPoint(0, 120), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
-        QApplication::sendEvent(other, &wheel);
-        QTRY_VERIFY(!robot.commands.isEmpty());
-        QVERIFY(value(robot.commands.first(), 'Y') < 20);
-        QCOMPARE(value(robot.commands.first(), 'Z'), -300.0);
-
-        if (method == "escape") QTest::keyClick(other, Qt::Key_Escape);
-        if (method == "second-click") QTest::mouseClick(pad, Qt::LeftButton);
-        if (method == "other-button") QTest::mouseClick(other, Qt::LeftButton);
-        if (method == "tab-click") {
-            QTest::mouseClick(tabs.tabBar(), Qt::LeftButton, Qt::NoModifier, tabs.tabBar()->tabRect(1).center());
-            QCOMPARE(tabs.currentIndex(), 1);
+    void x2WaitsForPhysicalCompletionWithoutTouchingVacuum() {
+        PanelRig rig;
+        rig.robot.minimumMoveMs = 120;
+        rig.tabs.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&rig.tabs));
+        QVERIFY(rig.probe());
+        const auto point = rig.at({100, 40});
+        QTest::mousePress(rig.map, Qt::LeftButton, {}, point);
+        QVERIFY(rig.startSession());
+        QTRY_VERIFY(rig.robot.commands.size() > 1);
+        QTRY_VERIFY(rig.robot.fenceWaiting);
+        const auto moves = rig.robot.commands.size();
+        QTest::mouseRelease(rig.map, Qt::LeftButton, {}, point);
+        QVERIFY(!rig.broker.acquireManualControl("next", "robot1"));
+        QTRY_VERIFY(rig.idle());
+        QVERIFY(rig.robot.queue.isEmpty());
+        QCOMPARE(rig.robot.maxDepth, 1);
+        QCOMPARE(rig.robot.commands.size(), moves);
+        QVERIFY(!rig.robot.vacuumOn);
+        for (const auto& dispatch : rig.sent) {
+            const auto command = dispatch[1].toString();
+            QVERIFY(!command.startsWith("M03") && !command.startsWith("M05") &&
+                    !command.startsWith("M205") && !command.startsWith("M360"));
+            if (command.startsWith("G01"))
+                QVERIFY(QRegularExpression("^G01(?: [XYZF]-?[0-9]+(?:\\.[0-9]+)?)+$").match(command).hasMatch());
         }
-        if (method == "tab-change") tabs.setCurrentIndex(1);
+        QVERIFY(!rig.broker.needsReconnect("robot1"));
+    }
+    void panelStopsWhileHeld() {
+        QFETCH(QString, method);
+        PanelRig rig;
+        rig.tabs.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&rig.tabs));
+        rig.tabs.activateWindow();
+        QVERIFY(rig.probe());
+        QTest::mousePress(rig.map, Qt::LeftButton, {}, rig.at({150, 20}));
+        QVERIFY(rig.startSession());
+        QTRY_VERIFY(rig.robot.commands.size() >= 2);
+
+        if (method == "escape") QTest::keyClick(rig.map, Qt::Key_Escape);
         if (method == "deactivate") {
             QEvent deactivate(QEvent::WindowDeactivate);
-            QApplication::sendEvent(&tabs, &deactivate);
+            QApplication::sendEvent(&rig.tabs, &deactivate);
         }
-        if (method == "leave-window") {
-            QCursor::setPos(tabs.mapToGlobal(QPoint(-10, -10)));
-            QTRY_VERIFY(!pad->text().contains("Following"));
+        if (method == "tab-change") rig.tabs.setCurrentIndex(1);
+        if (method == "disconnect") rig.panel->setRobot("robot1", false);
+        QTRY_VERIFY(rig.idle());
+        QVERIFY(rig.robot.position.x() < 140);
+        const auto stopped = rig.robot.position;
+        QTest::qWait(60);
+        QCOMPARE(rig.robot.position, stopped);
+        QTest::mouseRelease(rig.map, Qt::LeftButton, {}, rig.at({150, 20}));
+
+        if (method == "tab-change") rig.tabs.setCurrentIndex(0);
+        if (method == "disconnect") rig.panel->setRobot("robot1", true);
+        QVERIFY(rig.probe());
+        QTest::mousePress(rig.map, Qt::LeftButton, {}, rig.at({0, 0}));
+        QVERIFY(rig.startSession());
+        QTRY_VERIFY_WITH_TIMEOUT((rig.robot.position - rig.aimed({0, 0})).length() < 0.01f, 4000);
+        QTest::mouseRelease(rig.map, Qt::LeftButton, {}, rig.at({0, 0}));
+        QTRY_VERIFY(rig.idle());
+    }
+    void panelHoldsAtEdgeAndFloor() {
+        PanelRig rig;
+        rig.panel->findChild<QDoubleSpinBox*>("mouseJogFloor")->setValue(-310);
+        rig.panel->findChild<QCheckBox*>("mouseJogWheel")->setChecked(true);
+        rig.tabs.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&rig.tabs));
+        QVERIFY(rig.probe());
+        QTest::mousePress(rig.map, Qt::LeftButton, {}, rig.at({400, 0}));
+        QVERIFY(rig.startSession());
+        auto* status = rig.panel->findChild<QLabel*>("mouseJogStatus");
+        QTRY_VERIFY(status->text().contains("edge"));
+        QTRY_VERIFY_WITH_TIMEOUT(qAbs(QVector2D(rig.robot.position.toVector2D()).length() - 160) < 0.01f, 5000);
+        const QPoint point = rig.at({400, 0});
+        for (int i = 0; i < 30; ++i) {
+            QWheelEvent wheel(point, rig.map->mapToGlobal(point), {}, QPoint(0, -120), Qt::LeftButton,
+                              Qt::NoModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(rig.map, &wheel);
         }
-        if (method == "disconnect") panel->setRobot("robot1", false);
-        QCOMPARE(otherClicks.size(), 0);
-        QVERIFY(!pad->text().contains("Following"));
-        QTRY_VERIFY(broker.findChildren<GcodeMotionStream*>().isEmpty());
-        QVERIFY(broker.acquireManualControl("other", "robot1"));
-        broker.releaseManualControl("other", "robot1");
-        const auto stopped = sent.size();
-        tabs.setCurrentIndex(0);
-        panel->setRobot("robot1", true);
-        QTest::mouseMove(other);
-        QTest::qWait(35);
-        QCOMPARE(sent.size(), stopped);
-        QVERIFY(pad->isEnabled());
-        QTest::mouseClick(pad, Qt::LeftButton);
-        QCOMPARE(sent.size(), stopped + 1);
-        // Cancel during the handshake. A late response cannot reactivate input.
-        QTest::keyClick(other, Qt::Key_Escape);
-        broker.HandleDeviceResponse("robot1", "Ok");
-        QCOMPARE(sent.size(), stopped + 1);
-        QVERIFY(!QWidget::mouseGrabber());
-        QCursor::setPos(origin);
-        QTest::mouseClick(pad, Qt::LeftButton);
-        broker.HandleDeviceResponse("robot1", "Ok");
-        broker.HandleDeviceResponse("robot1", "Ok");
-        broker.HandleDeviceResponse("robot1", "15,20,-300");
-        QVERIFY(pad->text().contains("Following"));
-        QTest::keyClick(pad, Qt::Key_Escape);
-        QTRY_VERIFY(broker.findChildren<GcodeMotionStream*>().isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(qAbs(rig.robot.position.z() + 310) < 0.01f, 5000);
+        QTest::qWait(60);
+        QVERIFY(rig.robot.position.z() >= -310.01f);
+        QTest::mouseRelease(rig.map, Qt::LeftButton, {}, point);
+        QTRY_VERIFY(rig.idle());
     }
-    void rawCaptureFailureCanRetry() {
-        DeviceCommandBroker broker;
-        RobotEmulator robot(broker);
-        auto* capture = new FakeMouseCapture;
-        capture->canStart = false;
-        MouseJogPanel panel(&broker, nullptr, capture);
-        panel.setRobot("robot1", true);
-        panel.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&panel));
-        for (auto* box : panel.findChildren<QCheckBox*>()) box->setChecked(true);
-        auto* pad = panel.findChild<QPushButton*>("mouseJogPad");
-        QTest::mouseClick(pad, Qt::LeftButton);
-        broker.HandleDeviceResponse("robot1", "Ok");
-        broker.HandleDeviceResponse("robot1", "Ok");
-        broker.HandleDeviceResponse("robot1", "10,20,-300");
-        QTRY_VERIFY(broker.findChildren<GcodeMotionStream*>().isEmpty());
-        QVERIFY(!capture->active());
-        QVERIFY(robot.commands.isEmpty());
-        QVERIFY(pad->isEnabled());
-        QVERIFY(panel.findChild<QLabel*>("mouseJogStatus")->text().contains("retry"));
+    void unknownModelNeedsReach() {
+        PanelRig rig("Delta X 1");
+        rig.tabs.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&rig.tabs));
+        QVERIFY(rig.probe());
+        auto* reach = rig.panel->findChild<QLabel*>("mouseJogReach");
+        QCOMPARE(reach->text(), QString("Reach not set"));
+        QTest::mousePress(rig.map, Qt::LeftButton, {}, rig.at({0, 0}));
+        QTest::mouseRelease(rig.map, Qt::LeftButton, {}, rig.at({0, 0}));
+        QTest::qWait(30);
+        QVERIFY(!rig.answer("jogging (0, 0, 0)", "Ok"));
+
+        rig.panel->findChild<QDoubleSpinBox*>("mouseJogRadius")->setValue(150);
+        rig.panel->findChild<QDoubleSpinBox*>("mouseJogZMin")->setValue(-400);
+        rig.panel->findChild<QDoubleSpinBox*>("mouseJogZMax")->setValue(-250);
+        QCOMPARE(rig.panel->findChild<QDoubleSpinBox*>("mouseJogFloor")->value(), -400.0);
+        QVERIFY(reach->text().contains("R 150"));
+        const auto target = rig.aimed({20, 0});
+        QTest::mousePress(rig.map, Qt::LeftButton, {}, rig.at({20, 0}));
+        QVERIFY(rig.startSession());
+        QTRY_VERIFY_WITH_TIMEOUT((rig.robot.position - target).length() < 0.01f, 4000);
+        QTest::mouseRelease(rig.map, Qt::LeftButton, {}, rig.at({20, 0}));
+        QTRY_VERIFY(rig.idle());
+
+        // The entered reach is kept for this robot and model.
+        MouseJogPanel again(&rig.broker);
+        again.setRobotModel("Delta X 1");
+        again.setRobot("robot1", true);
+        QVERIFY(again.findChild<QLabel*>("mouseJogReach")->text().contains("R 150"));
     }
-    void rawInputAndStop() {
-        DeviceCommandBroker broker;
-        RobotEmulator robot(broker);
-        auto* capture = new FakeMouseCapture;
-        MouseJogPanel panel(&broker, nullptr, capture);
-        panel.setRobot("robot1", true);
-        panel.show();
-        QVERIFY(QTest::qWaitForWindowExposed(&panel));
-        for (auto* box : panel.findChildren<QCheckBox*>()) box->setChecked(true);
-        auto* pad = panel.findChild<QPushButton*>("mouseJogPad");
-        QTest::mouseClick(pad, Qt::LeftButton);
-        broker.HandleDeviceResponse("robot1", "Ok");
-        broker.HandleDeviceResponse("robot1", "Ok");
-        broker.HandleDeviceResponse("robot1", "10,20,-300");
-        QVERIFY(capture->active());
-        for (int i = 0; i < 60; ++i) capture->move({1, 0});
-        capture->scroll(120);
-        QTRY_VERIFY_WITH_TIMEOUT((robot.position - QVector3D(19, 20, -299)).length() < 0.01f, 4000);
-        for (int i = 0; i < 2000; ++i) capture->move({1, 0});
-        QTest::keyClick(pad, Qt::Key_Escape);
-        QVERIFY(!capture->active());
-        QTRY_VERIFY(broker.findChildren<GcodeMotionStream*>().isEmpty());
-        QVERIFY((robot.position - QVector3D(19, 20, -299)).length() < 0.01f);
+    void mapRotatesAndDragsZ() {
+        MouseWorkspaceMap map;
+        map.resize(400, 300);
+        map.setReach(MouseReach::forModel("Delta X 2"), {20, -10, 0}, -450);
+        map.setActive(true);
+        map.setRotation(1);
+        // A quarter turn counterclockwise: +X points up, +Y points left.
+        QVERIFY(map.pixelAt({10, 0}).y() < map.pixelAt({0, 0}).y());
+        QVERIFY(map.pixelAt({0, 10}).x() < map.pixelAt({0, 0}).x());
+        for (int turns = 0; turns < 4; ++turns) {
+            map.setRotation(turns);
+            const auto back = map.millimetresAt(map.pixelAt({40, -25}));
+            QVERIFY(qAbs(back.x() - 40) < 1e-6 && qAbs(back.y() + 25) < 1e-6);
+        }
+        QVERIFY(qAbs(map.zAt(map.pixelForZ(-300)) + 300) < 1e-6);
+        QSignalSpy zPressed(&map, &MouseWorkspaceMap::zPressed);
+        QSignalSpy zDragged(&map, &MouseWorkspaceMap::zDragged);
+        QSignalSpy zReleased(&map, &MouseWorkspaceMap::zReleased);
+        QSignalSpy pressed(&map, &MouseWorkspaceMap::pressed);
+        const int x = int(map.zBar().center().x());
+        QTest::mousePress(&map, Qt::LeftButton, {}, QPoint(x, int(map.pixelForZ(-400))));
+        QTest::mouseMove(&map, QPoint(x, int(map.pixelForZ(-300))));
+        QTest::mouseRelease(&map, Qt::LeftButton, {}, QPoint(x, int(map.pixelForZ(-300))));
+        QCOMPARE(pressed.size(), 0);
+        QCOMPARE(zPressed.size(), 1);
+        QVERIFY(qAbs(zPressed[0][0].toDouble() + 400) < 1.5);
+        QCOMPARE(zDragged.size(), 1);
+        QVERIFY(qAbs(zDragged[0][0].toDouble() + 300) < 1.5);
+        QCOMPARE(zReleased.size(), 1);
     }
-    void nativeWindowsCaptureDoesNotLockTheCursor() {
-#ifdef Q_OS_WIN
-        RelativeMouseCapture capture;
-        if (!capture.available()) QSKIP("Requires the native Windows Qt platform.");
-        QWidget pad;
-        pad.resize(160, 100);
-        pad.show();
-        pad.activateWindow();
-        const auto window = reinterpret_cast<HWND>(pad.winId());
-        if (!QTest::qWaitFor([window] { return GetForegroundWindow() == window; }, 2000))
-            QSKIP("Windows did not grant foreground focus to the test window.");
-        if (GetAsyncKeyState(VK_LBUTTON) & 0x8000) QSKIP("Run with the physical mouse button released.");
-        RECT before{}, after{};
-        QVERIFY(GetClipCursor(&before));
-        QSignalSpy released(&capture, &RelativeMouseCapture::released);
-        QVERIFY(capture.start(&pad));
-        QVERIFY(GetClipCursor(&after));
-        QVERIFY(EqualRect(&before, &after));
-        QVERIFY(QWidget::mouseGrabber() != &pad);
-        QTest::qWait(80);
-        QCOMPARE(released.size(), 0);
-        QVERIFY(capture.active());
-        capture.stop();
-        QVERIFY(!capture.active());
-#else
-        QSKIP("Windows only.");
-#endif
+    void placeSnapsAndGoesOnlyOnGo() {
+        PanelRig rig;
+        rig.panel->setPointSource([] { return QVector<MousePoint>{{"Pick 1", {60, -40, -320}}}; });
+        rig.panel->findChild<QComboBox*>("mouseJogRotation")->setCurrentIndex(1);
+        QCOMPARE(rig.map->rotation(), 1);
+        rig.panel->findChild<QToolButton*>("mouseJogPlace")->click();
+        QCOMPARE(rig.panel->mode(), MouseJogPanel::Mode::Place);
+        rig.tabs.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&rig.tabs));
+        QVERIFY(rig.probe());
+        auto* go = rig.panel->findChild<QPushButton*>("mouseJogGo");
+        QVERIFY(!go->isEnabled());
+
+        // Near a taught point: its XYZ. Nothing moves before Go.
+        QTest::mouseClick(rig.map, Qt::LeftButton, {}, rig.at({60, -40}) + QPoint(3, -2));
+        QCOMPARE(*rig.panel->placeTarget(), QVector3D(60, -40, -320));
+        QVERIFY(rig.panel->findChild<QLabel*>("mouseJogTarget")->text().startsWith("Pick 1"));
+        // Elsewhere: the 5 mm grid, keeping the target Z.
+        QTest::mouseClick(rig.map, Qt::LeftButton, {}, rig.at({33.4, 21.7}));
+        QCOMPARE(*rig.panel->placeTarget(), QVector3D(35, 20, -320));
+        // Alt places freely.
+        QTest::mouseClick(rig.map, Qt::LeftButton, Qt::AltModifier, rig.at({33.4, 21.7}));
+        const auto free = *rig.panel->placeTarget();
+        QVERIFY(qAbs(free.x() - 33.4f) < 1 && free.x() != 35.0f);
+        QTest::mouseClick(rig.map, Qt::LeftButton, {}, rig.at({33.4, 21.7}));
+        // The wheel sets Z without holding, and stops at the Z floor.
+        rig.panel->findChild<QDoubleSpinBox*>("mouseJogFloor")->setValue(-325);
+        const QPoint over = rig.at({0, 0});
+        for (int i = 0; i < 12; ++i) {
+            QWheelEvent wheel(over, rig.map->mapToGlobal(over), {}, QPoint(0, -120), Qt::NoButton,
+                              Qt::NoModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(rig.map, &wheel);
+        }
+        QCOMPARE(*rig.panel->placeTarget(), QVector3D(35, 20, -325));
+        QTest::qWait(30);
+        QVERIFY(rig.robot.commands.isEmpty());
+        QVERIFY(!rig.answer("jogging (0, 0, 0)", "Ok"));
+
+        QVERIFY(go->isEnabled());
+        QTest::keyClick(rig.map, Qt::Key_Return);
+        QVERIFY(rig.startSession());
+        QTRY_VERIFY_WITH_TIMEOUT((rig.robot.position - QVector3D(35, 20, -325)).length() < 0.01f, 5000);
+        QTRY_VERIFY(rig.idle());
+        QTRY_COMPARE(go->text(), QString("Go"));
+        QVERIFY(rig.probe());
+    }
+    void placeStopsOnEscape() {
+        PanelRig rig;
+        rig.robot.minimumMoveMs = 120;
+        rig.panel->setMode(MouseJogPanel::Mode::Place);
+        rig.tabs.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&rig.tabs));
+        rig.tabs.activateWindow();
+        QVERIFY(rig.probe());
+        QTest::mouseDClick(rig.map, Qt::LeftButton, {}, rig.at({150, 20}));
+        QVERIFY(rig.startSession());
+        QTRY_VERIFY(rig.robot.commands.size() >= 2);
+        QCOMPARE(rig.panel->findChild<QPushButton*>("mouseJogGo")->text(), QString("Stop"));
+        QTest::keyClick(rig.map, Qt::Key_Escape);
+        QTRY_VERIFY(rig.idle());
+        QVERIFY(rig.robot.position.x() < 140);
+        const auto stopped = rig.robot.position;
+        QTest::qWait(60);
+        QCOMPARE(rig.robot.position, stopped);
+        // The target stays for another Go.
+        QCOMPARE(*rig.panel->placeTarget(), QVector3D(150, 20, -300));
+    }
+    void followZBarMovesOnlyZ() {
+        PanelRig rig;
+        rig.tabs.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&rig.tabs));
+        QVERIFY(rig.probe());
+        const int x = int(rig.map->zBar().center().x());
+        const QPoint low(x, int(rig.map->pixelForZ(-350)));
+        QTest::mousePress(rig.map, Qt::LeftButton, {}, low);
+        QVERIFY(rig.startSession());
+        const float lowZ = float(rig.map->zAt(low.y()));
+        QTRY_VERIFY_WITH_TIMEOUT(qAbs(rig.robot.position.z() - lowZ) < 0.01f, 5000);
+        QVERIFY(qAbs(lowZ + 350) < 1.5f);
+        QCOMPARE(rig.robot.position.toVector2D(), QVector2D(10, 20));
+        const QPoint high(x, int(rig.map->pixelForZ(-280)));
+        QTest::mouseMove(rig.map, high);
+        const float highZ = float(rig.map->zAt(high.y()));
+        QTRY_VERIFY_WITH_TIMEOUT(qAbs(rig.robot.position.z() - highZ) < 0.01f, 5000);
+        QCOMPARE(rig.robot.position.toVector2D(), QVector2D(10, 20));
+        QTest::mouseRelease(rig.map, Qt::LeftButton, {}, high);
+        QTRY_VERIFY(rig.idle());
     }
 };
 QTEST_MAIN(MouseJogTest)

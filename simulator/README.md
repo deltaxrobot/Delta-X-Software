@@ -25,6 +25,7 @@ What it emulates:
 - `robot`
   - `IsDelta` -> `YesDelta`
   - `Position` -> `X,Y,Z,W,U,V`
+  - `DeltaState` -> `Running` while a move is in progress, otherwise `Free`
   - `G28`, `M85`, `M84`, `G0/G00/G1/G01`, `M03`, `M05`, `M203`, `M204`, `M205`
 - `conveyor`
   - Choose the matching **Conveyor type** in **Linear devices**. The simulator defaults to **X Conveyor**.

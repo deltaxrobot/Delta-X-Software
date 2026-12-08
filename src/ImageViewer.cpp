@@ -279,6 +279,8 @@ void ImageViewer::SetQuadrangle(QPolygonF poly)
 }
 
 void ImageViewer::DrawObjects(QList<QPolygonF> polygons) {
+    m_detectionBoxes.clear();
+    viewport()->update();
     QList<QPolygonF> pls;
     QMap<QString, QPointF> texts;
 
@@ -297,6 +299,89 @@ void ImageViewer::DrawObjects(QList<QPolygonF> polygons) {
 
     DrawPolygons(pls);
     DrawTexts(texts);
+}
+
+void ImageViewer::setDetectionBoxes(const QList<DetectionBoxOverlay>& boxes)
+{
+    if (visiblePolygon || visibleText) {
+        DrawPolygons({});
+        DrawTexts({});
+    }
+    m_detectionBoxes = boxes;
+    m_showDetectionBoxes = true;
+    viewport()->update();
+}
+
+void ImageViewer::paintDetectionBoxes(QPainter& painter) const
+{
+    const auto transform = viewportTransform();
+    const QRectF image = transform.mapRect(ImageItem->sceneBoundingRect())
+                             .intersected(viewport()->rect());
+    if (image.isEmpty())
+        return;
+    painter.save();
+    painter.resetTransform();
+    painter.setClipRect(image, Qt::IntersectClip);
+    painter.setRenderHint(QPainter::Antialiasing);
+    QFont font = this->font();
+    font.setPixelSize(13);
+    font.setWeight(QFont::DemiBold);
+    painter.setFont(font);
+    const QFontMetricsF metrics(font);
+    // Rejected candidates follow accepted detections in the frame. Paint them underneath.
+    for (auto it = m_detectionBoxes.crbegin(); it != m_detectionBoxes.crend(); ++it) {
+        const auto polygon = transform.map(it->outline);
+        const QRectF bounds = polygon.boundingRect().intersected(image);
+        if (bounds.isEmpty())
+            continue;
+        const QColor edge = it->belowThreshold ? QColor(255, 196, 100) : QColor(72, 235, 183);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(edge, 2, it->belowThreshold ? Qt::DashLine : Qt::SolidLine));
+        painter.drawPolygon(polygon);
+
+        if (!it->heading.isNull()) {
+            const QLineF arrow = transform.map(it->heading);
+            const auto unit = arrow.unitVector();
+            const auto axis = unit.p2() - unit.p1();
+            const QPointF normal(-axis.y(), axis.x());
+            const qreal size = qMin<qreal>(8, arrow.length() * 0.4);
+            painter.setPen(QPen(edge, 2));
+            painter.drawLine(arrow);
+            painter.setBrush(edge);
+            painter.drawPolygon(QPolygonF{arrow.p2(), arrow.p2() - size * axis + size * 0.5 * normal,
+                                           arrow.p2() - size * axis - size * 0.5 * normal});
+        }
+        if (it->pickPoint) {
+            const auto pick = transform.map(*it->pickPoint);
+            painter.setPen(QPen(Qt::black, 3));
+            painter.drawLine(pick - QPointF(5, 0), pick + QPointF(5, 0));
+            painter.drawLine(pick - QPointF(0, 5), pick + QPointF(0, 5));
+            painter.setPen(QPen(Qt::white, 1));
+            painter.drawLine(pick - QPointF(5, 0), pick + QPointF(5, 0));
+            painter.drawLine(pick - QPointF(0, 5), pick + QPointF(0, 5));
+        }
+        const QString suffix = QStringLiteral("  %1%").arg(it->confidence * 100, 0, 'f', 1)
+                               + (!it->rejectionReason.isEmpty() ? QStringLiteral(" · ") + it->rejectionReason :
+                                  (it->belowThreshold ? tr(" · Below") : QString()))
+                               + (it->directed && it->heading.isNull() ? tr(" · Heading unclear") : QString());
+        const QString name = metrics.elidedText(it->className.simplified(), Qt::ElideRight,
+            qMax<qreal>(0, image.width() - metrics.horizontalAdvance(suffix) - 12));
+        const QString label = name + suffix;
+        const qreal width = qMin(image.width(), qCeil(metrics.horizontalAdvance(label)) + 12.0);
+        const qreal height = qMin(image.height(), qCeil(metrics.height()) + 6.0);
+        const qreal x = qBound(image.left(), bounds.left(), image.right() - width);
+        const qreal preferredY = bounds.top() - height;
+        const qreal y = preferredY >= image.top() ? preferredY :
+                        qMin(bounds.top(), image.bottom() - height);
+        const QRectF badge(x, y, width, height);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor(19, 25, 31, 240));
+        painter.drawRoundedRect(badge, 3, 3);
+        painter.setPen(edge);
+        painter.drawText(badge.adjusted(6, 0, -4, 0), Qt::AlignVCenter | Qt::AlignLeft |
+                         Qt::TextSingleLine, label);
+    }
+    painter.restore();
 }
 
 void ImageViewer::HighlightObject(const QPolygonF& outline)
@@ -366,6 +451,8 @@ void ImageViewer::TurnOnTool(bool value)
 
 void ImageViewer::TurnOnObjects(bool value)
 {
+    m_showDetectionBoxes = value;
+    viewport()->update();
     for( int i = 0; i < MAX_DRAWING_OBJECT_NUMBER; i++)
     {
         if (i < visiblePolygon)
@@ -516,6 +603,8 @@ void ImageViewer::drawForeground(QPainter* painter, const QRectF& exposed)
     QGraphicsView::drawForeground(painter, exposed);
     if (cArea.IsVisible() && !ImageItem->pixmap().isNull())
         CropOverlay::paint(*painter, ImageItem->sceneBoundingRect(), cArea.GetValue());
+    if (m_showDetectionBoxes && !m_detectionBoxes.isEmpty() && !ImageItem->pixmap().isNull())
+        paintDetectionBoxes(*painter);
     if (selectedTool != MAPPING_TOOL || !m_mappingMarker || ImageItem->pixmap().isNull())
         return;
 

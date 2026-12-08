@@ -9,7 +9,8 @@
 #include <QScrollArea>
 #include <QSplitter>
 #include <QSpinBox>
-#include <QStackedLayout>
+#include <QGridLayout>
+#include <QStyle>
 #include <QStyledItemDelegate>
 #include <QTabBar>
 #include <cmath>
@@ -31,7 +32,7 @@ public:
 QLabel* stepHint(const QString& text, QWidget* parent)
 {
     auto* hint = new QLabel(text, parent);
-    hint->setProperty("robotHint", true);
+    hint->setProperty("textRole", "hint");
     hint->setWordWrap(true);
     return hint;
 }
@@ -62,9 +63,16 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     workspace->setContentsMargins(8, 8, 8, 8);
     workspace->setSpacing(8);
     workspace->removeWidget(ui->saObjectDetecting);
-    workspace->addWidget(toolbar);
-    workspace->addWidget(createVisionStepBar());
-    workspace->addWidget(ui->splitter, 1);
+    m_visionWorkspace = new QStackedWidget(ui->tObjectDetecting);
+    workspace->addWidget(m_visionWorkspace);
+    auto* normal = new QWidget(m_visionWorkspace);
+    auto* content = new QVBoxLayout(normal);
+    content->setContentsMargins(0, 0, 0, 0);
+    content->setSpacing(workspace->spacing());
+    content->addWidget(toolbar);
+    content->addWidget(createVisionStepBar());
+    content->addWidget(ui->splitter, 1);
+    m_visionWorkspace->addWidget(normal);
 
     // The job is the saved unit of work, so it leads the toolbar.
     auto* toolbarRow = qobject_cast<QBoxLayout*>(toolbar->layout());
@@ -110,37 +118,51 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     tools->addStretch();
     ui->verticalLayout_7->insertLayout(0, tools);
     ui->fImageViewer->installEventFilter(this);
-    updateDetectorImageTools();
 
     auto* preview = new QWidget(ui->fImageViewer);
     preview->setObjectName(QStringLiteral("detectorPreview"));
-    auto* layers = new QStackedLayout(preview);
-    layers->setStackingMode(QStackedLayout::StackAll);
+    auto* layers = new QGridLayout(preview);
+    layers->setContentsMargins(0, 0, 0, 0);
     auto* empty = new QLabel(tr("No image"), preview);
     empty->setObjectName(QStringLiteral("detectorEmptyPreview"));
     empty->setAlignment(Qt::AlignCenter);
-    empty->setProperty("settingsLabel", true);
+    empty->setProperty("textRole", "hint");
     empty->setAttribute(Qt::WA_TransparentForMouseEvents);
     ui->gvImageViewer->setAccessibleName(tr("Camera preview"));
     ui->gvImageViewer->setToolTip(tr("Scroll with Ctrl to zoom. Drag the image to pan."));
-    layers->addWidget(ui->gvImageViewer);
-    layers->addWidget(empty);
+    layers->addWidget(ui->gvImageViewer, 0, 0);
+    layers->addWidget(empty, 0, 0);
     auto* readout = new QWidget(preview);
     readout->setAttribute(Qt::WA_TransparentForMouseEvents);
     setupReadXY(readout);
-    layers->addWidget(readout);
-    layers->setCurrentWidget(readout);
-    empty->raise();
+    layers->addWidget(readout, 0, 0);
+    m_frameState = new ElidedLabel(ui->fImageViewer);
+    m_frameState->setObjectName(QStringLiteral("visionFrameState"));
+    m_frameAction = new QToolButton(ui->fImageViewer);
+    m_frameAction->setObjectName(QStringLiteral("visionFrameAction"));
+    connect(m_frameAction, &QToolButton::clicked, this, [this] {
+        if (detectorHasLiveInput() && !CameraTimer.isActive() && cameraEditsAllowed()) {
+            resumeDetectorView();
+            StartContinuousCapture(true);
+        } else if (m_holdingDetectorView) {
+            resumeDetectorView();
+        } else if (!m_latestDetectorView.image.isNull()) {
+            m_holdingDetectorView = true;
+            updateDetectedObjectsStatus();
+        }
+    });
     ui->horizontalLayout_7->addWidget(preview, 1);
+    ui->verticalLayout_7->setStretchFactor(ui->horizontalLayout_7, 1);
     connect(ui->gvImageViewer, &ImageViewer::imageAvailabilityChanged, empty,
             [empty](bool available) {
         empty->setVisible(!available);
-        if (!available)
-            empty->raise();
     });
 
-    auto* footer = new QHBoxLayout;
-    footer->setSpacing(6);
+    auto* controls = new QHBoxLayout;
+    controls->setSpacing(5);
+    controls->addWidget(m_frameState);
+    controls->addWidget(m_frameAction);
+    controls->addSpacing(5);
     auto* fit = new QToolButton(ui->fImageViewer);
     fit->setObjectName(QStringLiteral("detectorFitImage"));
     fit->setText(tr("Fit"));
@@ -156,21 +178,28 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
         button->setProperty("iconOnly", true);
         button->show();
     }
-    ui->lbDisplayRatio->setProperty("settingsLabel", true);
-    ui->lbMatSize->setProperty("settingsLabel", true);
-    ui->lbMatSize->setToolTip(tr("Original camera resolution"));
-    footer->addWidget(ui->pbZoomOutCameraView);
-    footer->addWidget(fit);
-    footer->addWidget(ui->pbZoomInCameraView);
-    footer->addWidget(ui->lbDisplayRatio);
-    footer->addStretch();
-    footer->addWidget(m_detectorStatus);
-    m_detectorMotionReadout = new QLabel(ui->fImageViewer);
+    ui->lbDisplayRatio->setProperty("textRole", "hint");
+    ui->lbMatSize->setProperty("textRole", "hint");
+    ui->lbMatSize->setToolTip(tr("Detector image size after resize, perspective and crop (pixels)"));
+    controls->addWidget(ui->pbZoomOutCameraView);
+    controls->addWidget(fit);
+    controls->addWidget(ui->pbZoomInCameraView);
+    controls->addWidget(ui->lbDisplayRatio);
+    controls->addStretch();
+    auto* details = new QHBoxLayout;
+    details->setSpacing(6);
+    details->addWidget(m_detectorStatus);
+    m_detectorMotionReadout = new ElidedLabel(ui->fImageViewer);
     m_detectorMotionReadout->setObjectName(QStringLiteral("detectorCameraMotionReadout"));
     m_detectorMotionReadout->hide();
-    footer->addWidget(m_detectorMotionReadout);
-    footer->addWidget(ui->lbMatSize);
-    ui->verticalLayout_7->addLayout(footer);
+    details->addWidget(m_detectorMotionReadout);
+    details->addWidget(ui->lbMatSize);
+    m_detectorFooter = new QBoxLayout(QBoxLayout::LeftToRight);
+    m_detectorFooter->setSpacing(4);
+    m_detectorFooter->addLayout(controls, 1);
+    m_detectorFooter->addLayout(details);
+    ui->verticalLayout_7->addLayout(m_detectorFooter);
+    updateDetectorImageTools();
     connect(ui->gvImageViewer, &ImageViewer::zoomChanged,
             this, &RobotWindow::updateCameraInfoDisplay);
     connect(ui->gvImageViewer, &ImageViewer::imageAvailabilityChanged,
@@ -258,29 +287,13 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     putRow(circles, 2, {ui->label_192, ui->leMinRadius, ui->label_193});
     putRow(circles, 3, {ui->label_194, ui->leMaxRadius, ui->label_195});
 
-    auto* external = ui->gridLayout_28;
-    clearGrid(external);
-    external->addWidget(ui->label_145, 0, 0, 1, 4);
-    external->addWidget(ui->lePythonUrl, 1, 0, 1, 4);
-    putRow(external, 2, {ui->pbExternalScriptOpen, ui->pbRunExternalScript,
-                         ui->pbExternalScriptHelp});
-    external->addWidget(ui->label_146, 3, 0, 1, 4);
-    external->addWidget(ui->cbImageSource, 4, 0, 1, 4);
-    external->addWidget(ui->label_149, 5, 0, 1, 4);
-    external->addWidget(ui->cbSendingImageMethod, 6, 0, 1, 4);
-    external->addWidget(ui->pbOpenScriptExample, 7, 0, 1, 4);
-    for (auto* widget : QList<QWidget*>{ui->label_145, ui->lePythonUrl, ui->label_146,
-                                        ui->cbImageSource, ui->label_149, ui->cbSendingImageMethod,
-                                        ui->pbOpenScriptExample})
-        widget->show();
-
     auto* extraTools = new QWidget;
     auto* extraRow = new QHBoxLayout(extraTools);
     extraRow->setContentsMargins(0, 0, 0, 0);
     extraRow->addWidget(ui->pbGetSizeTool);
     extraRow->addStretch();
     addSection(VisionWorkflow::title(VisionWorkflow::Parts),
-               {stepHint(tr("Choose how parts are found. Teach their look with the button above the image."),
+               {stepHint(tr("Choose how to detect parts."),
                          settings),
                 ui->fObjectDetectingTitle, extraTools, ui->gbCameraObject});
     ui->verticalLayout_39->setContentsMargins(5, 5, 5, 5);
@@ -447,7 +460,7 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     ui->pbClearDetectObjects->setToolTip(tr("Clear objects from the selected tracking list."));
     ui->lblObjectCount->setStyleSheet({});
     ui->lblObjectCount->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    ui->lblObjectCount->setProperty("settingsLabel", true);
+    ui->lblObjectCount->setProperty("textRole", "hint");
     ui->lblObjectCount->setText(tr("0 tracked"));
     auto* objectActions = new QHBoxLayout;
     objectActions->addWidget(ui->lblObjectCount, 1);
@@ -494,12 +507,6 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     m_detectedObjectsStatus->setObjectName(QStringLiteral("detectedObjectsStatus"));
     m_detectedObjectsStatus->setWordWrap(true);
     detectedHeader->addWidget(m_detectedObjectsStatus, 1);
-    m_liveDetectionsButton = new QToolButton(m_detectedObjectsPane);
-    m_liveDetectionsButton->setObjectName(QStringLiteral("resumeDetectedView"));
-    m_liveDetectionsButton->setText(tr("Live"));
-    m_liveDetectionsButton->setToolTip(tr("Return to the latest frame."));
-    m_liveDetectionsButton->hide();
-    detectedHeader->addWidget(m_liveDetectionsButton);
     detectedLayout->addLayout(detectedHeader);
 
     m_detectedObjectsTable = new QTableWidget(0, 4, m_detectedObjectsPane);
@@ -524,7 +531,6 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     objectsLayout->setStretchFactor(ui->gbCameraVariable, 1);
     connect(m_detectorObjectModes, &QTabBar::currentChanged, this,
             [this](int index) { showTrackedObjectList(index == 1); });
-    connect(m_liveDetectionsButton, &QToolButton::clicked, this, &RobotWindow::resumeDetectorView);
     connect(m_detectedObjectsTable, &QTableWidget::itemSelectionChanged, this, [this] {
         // Detection row numbers only identify objects within this image.
         const auto selection = m_detectedObjectsTable->selectedItems();
@@ -534,15 +540,12 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
         ui->gvImageViewer->HighlightObject(outline);
         if (!outline.isEmpty()) {
             m_holdingDetectorView = true;
-            m_liveDetectionsButton->show();
             updateDetectedObjectsStatus();
         }
     });
     showTrackedObjectList(false);
     updateDetectedObjectsStatus();
-    connect(settings, &QTabWidget::currentChanged, this, [this, settings, objectsScroll] {
-        if (settings->currentWidget() != objectsScroll)
-            resumeDetectorView();
+    connect(settings, &QTabWidget::currentChanged, this, [this] {
         refreshVisionSteps();
     });
     settings->setCurrentIndex(VisionWorkflow::Image);
@@ -637,6 +640,8 @@ VisionWorkflow::Inputs RobotWindow::visionInputs() const
     in.sourceName = m_detectorCamera ? m_detectorCamera->currentText() : QString();
     in.fault = m_detectorFault;
     in.method = ui->cbDetectingAlgorithm->currentText();
+    if (in.method == "YOLO" && !externalVisionConnected)
+        in.detectorIssue = tr("Check YOLO model");
     in.partCount = in.method == QLatin1String(DetectorTools::Mode) ? m_visionPartCount : -1;
     in.hasFrame = m_readXYHasFrame;
     in.foundCount = m_detectedObjectsTable ? m_detectedObjectsTable->rowCount() : 0;
@@ -737,8 +742,6 @@ void RobotWindow::showTrackedObjectList(bool tracked)
     }
     m_detectedObjectsPane->setVisible(!tracked);
     ui->gbCameraVariable->setVisible(tracked);
-    if (tracked)
-        resumeDetectorView();
 }
 
 void RobotWindow::showDetectorView(const DetectorViewFrame& frame)
@@ -750,7 +753,10 @@ void RobotWindow::showDetectorView(const DetectorViewFrame& frame)
         return;
 
     const quint64 revision = m_imagePipelineController->revision();
+    const bool sizeChanged = ui->gvImageViewer->GetImageSize() != frame.image.size();
     ui->gvImageViewer->SetImage(frame.image);
+    if (sizeChanged)
+        updateCameraInfoDisplay();
     if (m_imagePipelineController->revision() != revision)
         return;
     if (m_readXYHasFrame != !frame.image.isNull()) {
@@ -758,7 +764,10 @@ void RobotWindow::showDetectorView(const DetectorViewFrame& frame)
         refreshReadXYAvailability();
     }
     m_displayedDetectorOutlines = frame.outlines;
-    ui->gvImageViewer->DrawObjects(m_displayedDetectorOutlines);
+    if (frame.boxLabels.isEmpty())
+        ui->gvImageViewer->DrawObjects(m_displayedDetectorOutlines);
+    else
+        ui->gvImageViewer->setDetectionBoxes(frame.boxLabels);
     const QSignalBlocker block(m_detectedObjectsTable);
     m_detectedObjectsTable->clearSelection();
     m_detectedObjectsTable->setCurrentItem(nullptr);
@@ -796,11 +805,11 @@ void RobotWindow::clearDetectorView()
     if (!m_detectedObjectsTable)
         return;
     m_latestDetectorView = {};
+    if (m_holdingDetectorView)
+        return;
     m_readXYHasFrame = false;
     refreshReadXYAvailability();
     m_displayedDetectorOutlines.clear();
-    m_holdingDetectorView = false;
-    m_liveDetectionsButton->hide();
     ui->gvImageViewer->DrawObjects({});
     ui->gvImageViewer->HighlightObject({});
     m_detectedObjectsTable->setRowCount(0);
@@ -812,7 +821,6 @@ void RobotWindow::resumeDetectorView()
     if (!m_holdingDetectorView)
         return;
     m_holdingDetectorView = false;
-    m_liveDetectionsButton->hide();
     ui->gvImageViewer->HighlightObject({});
     const auto frame = m_latestDetectorView;
     showDetectorView(frame);
@@ -822,6 +830,25 @@ void RobotWindow::updateDetectedObjectsStatus()
 {
     if (!m_detectedObjectsStatus)
         return;
+    const bool hasFrame = !m_latestDetectorView.image.isNull();
+    const bool paused = detectorHasLiveInput() && !CameraTimer.isActive();
+    m_frameState->setText(m_holdingDetectorView ? tr("Frozen") :
+        !m_detectorFault.isEmpty() ? tr("Camera issue") :
+        paused ? tr("Preview paused") :
+        CameraTimer.isActive() ? (hasFrame ? tr("Live") : tr("Waiting for frame")) :
+        hasFrame ? tr("Still") : tr("No feed"));
+    const QString action = paused ? tr("Start preview") :
+        m_holdingDetectorView ? tr("Resume live") : tr("Freeze frame");
+    if (m_frameAction->text() != action) {
+        m_frameAction->setText(action);
+        m_frameAction->setAccessibleName(action);
+        m_frameAction->setIcon(style()->standardIcon(paused || m_holdingDetectorView ?
+            QStyle::SP_MediaPlay : QStyle::SP_MediaPause));
+        m_frameAction->setToolTip(paused ? tr("Start taking new frames from this camera.") :
+            m_holdingDetectorView ? tr("Show the latest frame. Tracking is unchanged.") :
+            tr("Hold this image and its detections. Tracking continues independently."));
+    }
+    m_frameAction->setEnabled(paused ? cameraEditsAllowed() : (m_holdingDetectorView || hasFrame));
     QString status = tr("%n detected", nullptr, m_detectedObjectsTable->rowCount());
     if (m_holdingDetectorView)
         status += tr(" · Frame held");
@@ -933,6 +960,11 @@ void RobotWindow::GetMappingPointFromImage(QPointF pixel)
 void RobotWindow::updateDetectorImageTools()
 {
     const bool compact = ui->fImageViewer->width() < 520;
+    if (m_detectorFooter) {
+        m_detectorFooter->setDirection(ui->fImageViewer->width() < 680
+            ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
+        m_frameAction->setToolButtonStyle(compact ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
+    }
     if (compact == m_compactDetectorTools)
         return;
     m_compactDetectorTools = compact;

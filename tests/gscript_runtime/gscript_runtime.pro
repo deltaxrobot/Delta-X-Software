@@ -28,6 +28,7 @@ SOURCES += \
     $$PWD/../../src/VariableManager.cpp
 
 HEADERS += \
+    $$PWD/../../include/ActivityLog.h \
     $$PWD/../../include/GcodeScript.h \
     $$PWD/../../include/GScriptAnalyzer.h \
     $$PWD/../../include/PluginExtensionRegistry.h \

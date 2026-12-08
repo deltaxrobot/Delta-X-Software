@@ -13,7 +13,7 @@ and macOS.
 | macOS | Supported target | Build, tests, and DMG | Unsigned DMG | GigE Vision via optional Aravis plugin |
 
 The core application includes serial devices, G-Script, tracking, USB/UVC
-cameras, and the external DXV1 vision protocol. Vendor camera SDK support is an
+cameras, and the external DXV2 vision protocol. Vendor camera SDK support is an
 optional plugin and never prevents the core application from starting.
 
 Android, iOS, and BSD are not supported targets.

@@ -10,6 +10,9 @@ class ControlPlaneTest : public QObject
     Q_OBJECT
 
 private slots:
+    void vacuumRequiresTwoAcknowledgements();
+    void vacuumFailureDoesNotConfirm_data();
+    void vacuumFailureDoesNotConfirm();
     void commandsAreSerializedAndResponsesReachOnlyTheirOwner();
     void manualMotionIsBlockedInAutoAndStopPreempts();
     void controlledStopCoversKnownActuators();
@@ -36,11 +39,89 @@ private slots:
     void xConveyorEncoderUsesNativeReplies();
     void xConveyorVelocityStopPreservesTheSession();
     void remoteHoldIsLeasedAndStepUsesSavedPreset();
+    void webStepRepliesOnCompletionOrReturnsPending();
     void remoteHoldExpiresAndOldPulsesCannotRestart();
     void remoteHoldBelongsToThePairedSession();
     void remoteCommandIsAcknowledgedAndNotDuplicated();
     void remoteHomeDispatchesOnceAndWaitsForPosition();
+    void lockedRobotResyncsWithoutReconnect();
+    void resyncWaitsForQuietAfterFree();
+    void resyncGivesUpWhenTheRobotIsSilent();
+    void resyncStopsWhenTheTransportCloses();
+    void overdueMoveWaitsWhileTheRobotIsBusy();
+    void overdueMoveOnIdleRobotTimesOut();
+    void lateStateReplyCannotCompleteTheNextCommand();
 };
+
+void ControlPlaneTest::vacuumRequiresTwoAcknowledgements()
+{
+    DeviceCommandBroker broker;
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    QSignalSpy confirmed(&broker, &DeviceCommandBroker::RobotVacuumConfirmed);
+    QSignalSpy replies(&broker, &DeviceCommandBroker::ResponseForOwner);
+    for (bool on : {true, false}) {
+        const auto id = broker.requestRobotVacuum("robot0", on);
+        QVERIFY(id);
+        QVERIFY(!broker.requestRobotVacuum("robot0", !on));
+        QCOMPARE(writes.count(), 1);
+        QCOMPARE(writes.takeFirst().at(1).toString(), QString("M360 E0"));
+        broker.HandleDeviceResponse("robot1", "OK");
+        broker.HandleDeviceResponse("robot0", "I0 V1");
+        QVERIFY(writes.isEmpty());
+        broker.HandleDeviceResponse("robot0", " Ok ");
+        QCOMPARE(writes.count(), 1);
+        QCOMPARE(writes.takeFirst().at(1).toString(), on ? QString("M03") : QString("M05"));
+        broker.HandleDeviceResponse("robot0", "Running");
+        QVERIFY(replies.isEmpty());
+        QVERIFY(confirmed.isEmpty());
+        QVERIFY(!broker.requestRobotVacuum("robot0", on));
+        broker.HandleDeviceResponse("robot0", "OK");
+        QCOMPARE(confirmed.count(), 1);
+        QCOMPARE(confirmed.takeFirst(), QVariantList({QString("robot0"), on}));
+        QCOMPARE(replies.count(), 1);
+        QCOMPARE(replies.takeFirst().at(3).toULongLong(), id);
+        QCOMPARE(broker.pendingCommandCount("robot0"), 0);
+        QVERIFY(writes.isEmpty());
+    }
+}
+
+void ControlPlaneTest::vacuumFailureDoesNotConfirm_data()
+{
+    QTest::addColumn<bool>("afterSelection");
+    QTest::addColumn<QString>("failure");
+    for (const QString& failure : {QString("error"), QString("disconnect"), QString("timeout")})
+        for (bool selected : {false, true})
+            QTest::newRow(qPrintable(failure + (selected ? "-actuate" : "-select"))) << selected << failure;
+    QTest::newRow("no-longer-ready") << false << QString("auto");
+}
+
+void ControlPlaneTest::vacuumFailureDoesNotConfirm()
+{
+    QFETCH(bool, afterSelection);
+    QFETCH(QString, failure);
+    DeviceCommandBroker broker;
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    QSignalSpy confirmed(&broker, &DeviceCommandBroker::RobotVacuumConfirmed);
+    QSignalSpy replies(&broker, &DeviceCommandBroker::ResponseForOwner);
+    QVERIFY(broker.requestRobotVacuum("robot0", true));
+    if (afterSelection)
+        broker.HandleDeviceResponse("robot0", "OK");
+    if (failure == "disconnect")
+        broker.HandleDeviceUnavailable("robot0", "disconnected");
+    else if (failure == "timeout") {
+        QTRY_COMPARE_WITH_TIMEOUT(replies.count(), 1, 7000);
+        QVERIFY(broker.needsReconnect("robot0"));
+    } else if (failure == "auto") {
+        broker.SetCellState("AutoRunning");
+        broker.HandleDeviceResponse("robot0", "OK");
+    } else
+        broker.HandleDeviceResponse("robot0", "error: rejected");
+    QCOMPARE(replies.count(), 1);
+    broker.HandleDeviceResponse("robot0", "OK");
+    QCOMPARE(writes.count(), afterSelection ? 2 : 1);
+    QVERIFY(confirmed.isEmpty());
+    QCOMPARE(broker.pendingCommandCount("robot0"), 0);
+}
 
 namespace {
 RemoteControlApi::Ports remoteTestPorts(float& step, float& shown)
@@ -98,6 +179,51 @@ void ControlPlaneTest::remoteHoldIsLeasedAndStepUsesSavedPreset()
     broker.HandleDeviceResponse("robot0", "Ok");
     QCOMPARE(api.handle({{"op", "command.status"}, {"commandId", "test_step_00001"}})
         .value("result").toObject().value("state").toString(), QString("completed"));
+}
+
+void ControlPlaneTest::webStepRepliesOnCompletionOrReturnsPending()
+{
+    DeviceCommandBroker broker;
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    float step = 1, shown = step;
+    RemoteControlApi api(&broker, remoteTestPorts(step, shown));
+    QSignalSpy replies(&api, &RemoteControlApi::webReply);
+    QJsonObject tap{{"op", "jog.step"}, {"id", "phone_step_001"}, {"device", "robot0"},
+                    {"direction", "X+"}, {"expectedStep", 1}, {"waitForCompletion", true}};
+    const auto send = [&](quint64 ticket) {
+        api.handleWebRequest(ticket, tap, QDeadlineTimer(350, Qt::PreciseTimer).deadlineNSecs(), "phone");
+    };
+    send(1);
+    QVERIFY(replies.isEmpty());
+    broker.HandleDeviceResponse("robot0", "Ok");
+    broker.HandleDeviceResponse("robot0", "3,0,-250");
+    QCOMPARE(writes.last().at(1).toString(), QString("G01 X4.0000"));
+    send(2); // An early duplicate must not displace the original waiter.
+    QCOMPARE(replies.takeFirst().at(1).toJsonObject()["result"].toObject()["state"].toString(), QString("pending"));
+    QCOMPARE(writes.count(), 3);
+    broker.HandleDeviceResponse("robot0", "Ok");
+    QCOMPARE(replies.count(), 1);
+    const auto first = replies.takeFirst();
+    QCOMPARE(first.at(0).toULongLong(), 1ULL);
+    QCOMPARE(first.at(1).toJsonObject()["result"].toObject()["state"].toString(), QString("completed"));
+
+    tap["id"] = "phone_step_002";
+    send(3);
+    QTRY_COMPARE_WITH_TIMEOUT(replies.count(), 1, 1200);
+    QCOMPARE(replies.takeFirst().at(1).toJsonObject()["result"].toObject()["state"].toString(), QString("pending"));
+    broker.HandleDeviceResponse("robot0", "Ok");
+    broker.HandleDeviceResponse("robot0", "4,0,-250");
+    QCOMPARE(writes.last().at(1).toString(), QString("G01 X5.0000"));
+    broker.HandleDeviceResponse("robot0", "Ok");
+    QVERIFY(replies.isEmpty()); // Only one HTTP reply per ticket.
+    QCOMPARE(api.handle({{"op", "command.status"}, {"commandId", "phone_step_002"}})
+             .value("result").toObject()["state"].toString(), QString("completed"));
+
+    tap["id"] = "phone_step_003";
+    step = 10; // Desktop changed the preset between taps.
+    send(4);
+    QCOMPARE(replies.takeFirst().at(1).toJsonObject()["error"].toObject()["code"].toString(), QString("step_changed"));
+    QCOMPARE(writes.count(), 6);
 }
 
 void ControlPlaneTest::remoteHoldExpiresAndOldPulsesCannotRestart()
@@ -629,24 +755,39 @@ void ControlPlaneTest::lockedRobotRejectionNamesTheOriginalCause()
         return id == 0 && !rejected.isEmpty() ? rejected.takeLast().at(3).toString() : QString();
     };
 
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    // The robot is checked first; a robot halted by its firmware stays locked.
+    auto failCheck = [&broker, &writes]() {
+        QTRY_VERIFY(!writes.isEmpty() && writes.last().at(1).toString() == QStringLiteral("DeltaState"));
+        writes.clear();
+        broker.HandleDeviceResponse(QStringLiteral("robot0"), QStringLiteral("Stop"));
+        QVERIFY(!broker.isResyncing(QStringLiteral("robot0")));
+    };
+
     broker.RequestControlledStop(QStringLiteral("Operator pressed Stop"));
     QString reason = submitMove();
+    QVERIFY2(reason == QStringLiteral("robot0 is checking its connection after an interruption. Try again in a moment."),
+             qPrintable(reason));
+    failCheck();
+    reason = submitMove();
     QVERIFY2(reason.startsWith(QStringLiteral("robot0 is locked since ")), qPrintable(reason));
-    QVERIFY2(reason.contains(QStringLiteral("(Operator pressed Stop). ")), qPrintable(reason));
+    QVERIFY2(reason.contains(QStringLiteral("(Operator pressed Stop; the robot reported Stop). ")), qPrintable(reason));
     QVERIFY2(reason.endsWith(QStringLiteral("Use the recovery button in Device or Program to reconnect robot0.")),
              qPrintable(reason));
 
     // The fault raised by that rejection stops the cell again; the cause stays the first one.
     broker.RequestControlledStop(QStringLiteral("Line 6: Device robot0 rejected 'G01 Y-100 F800'"));
+    failCheck();
     reason = submitMove();
-    QVERIFY2(reason.contains(QStringLiteral("(Operator pressed Stop)")), qPrintable(reason));
+    QVERIFY2(reason.contains(QStringLiteral("(Operator pressed Stop;")), qPrintable(reason));
     QVERIFY2(!reason.contains(QStringLiteral("Line 6")), qPrintable(reason));
 
     // Recovery clears the lock; the next one records its own cause.
     QVERIFY(broker.ResetDeviceCommunication(QStringLiteral("robot0")));
     broker.RequestControlledStop(QStringLiteral("Cell paused"));
+    failCheck();
     reason = submitMove();
-    QVERIFY2(reason.contains(QStringLiteral("(Cell paused)")), qPrintable(reason));
+    QVERIFY2(reason.contains(QStringLiteral("(Cell paused;")), qPrintable(reason));
     QVERIFY2(!reason.contains(QStringLiteral("Operator pressed Stop")), qPrintable(reason));
 }
 
@@ -876,4 +1017,174 @@ void ControlPlaneTest::xConveyorVelocityStopPreservesTheSession()
 }
 
 QTEST_MAIN(ControlPlaneTest)
+namespace {
+bool lastWriteIs(const QSignalSpy& writes, const QString& command)
+{
+    return !writes.isEmpty() && writes.last().at(1).toString() == command;
+}
+}
+
+void ControlPlaneTest::lockedRobotResyncsWithoutReconnect()
+{
+    using Origin = DeviceCommandBroker::Origin;
+    DeviceCommandBroker broker;
+    broker.RegisterDevice("robot0");
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    QSignalSpy responses(&broker, &DeviceCommandBroker::ResponseForOwner);
+    QSignalSpy resynced(&broker, &DeviceCommandBroker::CommunicationResynced);
+
+    // A stop leaves a move in flight: its late Ok must not reach new work.
+    QVERIFY(broker.Submit("manual/ui", "robot0", "G01 X10", Origin::Manual));
+    QVERIFY(broker.Submit("manual/ui", "robot0", "M410", Origin::Manual));
+    QVERIFY(broker.needsReconnect("robot0"));
+    QVERIFY(broker.isResyncing("robot0"));
+    QCOMPARE(broker.Submit("manual/ui", "robot0", "G01 X20", Origin::Manual), quint64(0));
+
+    QTRY_VERIFY(lastWriteIs(writes, "DeltaState"));
+    broker.HandleDeviceResponse("robot0", "Running");
+    writes.clear();
+    QTRY_VERIFY(lastWriteIs(writes, "DeltaState"));
+    broker.HandleDeviceResponse("robot0", "Ok"); // the stopped move's late reply
+    broker.HandleDeviceResponse("robot0", "Free");
+    QTRY_VERIFY(!broker.needsReconnect("robot0"));
+    QVERIFY(!broker.isResyncing("robot0"));
+    QCOMPARE(resynced.size(), 1);
+
+    responses.clear();
+    QVERIFY(broker.Submit("manual/ui", "robot0", "G01 X20", Origin::Manual));
+    QVERIFY(responses.isEmpty());
+    broker.HandleDeviceResponse("robot0", "Ok");
+    QCOMPARE(responses.size(), 1);
+    QCOMPARE(responses.first().at(2).toString(), QString("Ok"));
+}
+
+void ControlPlaneTest::resyncWaitsForQuietAfterFree()
+{
+    DeviceCommandBroker broker;
+    broker.RegisterDevice("robot0");
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    broker.RequestControlledStop("Operator pressed Stop");
+    writes.clear();
+    QTRY_VERIFY(lastWriteIs(writes, "DeltaState"));
+    broker.HandleDeviceResponse("robot0", "Free");
+    // A reply after Free means more may follow: ask again.
+    broker.HandleDeviceResponse("robot0", "Ok");
+    writes.clear();
+    QTRY_VERIFY(lastWriteIs(writes, "DeltaState"));
+    QVERIFY(broker.needsReconnect("robot0"));
+    broker.HandleDeviceResponse("robot0", "Free");
+    QTRY_VERIFY(!broker.needsReconnect("robot0"));
+}
+
+void ControlPlaneTest::resyncGivesUpWhenTheRobotIsSilent()
+{
+    DeviceCommandBroker broker;
+    broker.RegisterDevice("robot0");
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    QSignalSpy reconnect(&broker, &DeviceCommandBroker::ReconnectRequiredChanged);
+    broker.RequestControlledStop("Operator pressed Stop");
+    reconnect.clear();
+    QTRY_VERIFY_WITH_TIMEOUT(!broker.isResyncing("robot0"), 10000);
+    QVERIFY(broker.needsReconnect("robot0"));
+    QVERIFY(!reconnect.isEmpty());
+    int asked = 0;
+    for (const auto& write : writes)
+        asked += write.at(1).toString() == "DeltaState";
+    QCOMPARE(asked, 3);
+
+    QSignalSpy rejected(&broker, &DeviceCommandBroker::CommandRejected);
+    QCOMPARE(broker.Submit("manual/ui", "robot0", "G01 X1", DeviceCommandBroker::Origin::Manual), quint64(0));
+    QVERIFY(rejected.last().at(3).toString().contains("did not answer DeltaState"));
+    // Reconnecting still clears it.
+    QVERIFY(broker.ResetDeviceCommunication("robot0"));
+    QVERIFY(!broker.needsReconnect("robot0"));
+}
+
+void ControlPlaneTest::resyncStopsWhenTheTransportCloses()
+{
+    DeviceCommandBroker broker;
+    broker.RegisterDevice("robot0");
+    broker.RequestControlledStop("Operator pressed Stop");
+    QVERIFY(broker.isResyncing("robot0"));
+    broker.HandleDeviceUnavailable("robot0", "Device is not connected");
+    QVERIFY(!broker.isResyncing("robot0"));
+    QVERIFY(broker.needsReconnect("robot0"));
+    // Other devices are not checked: their protocols have no state query.
+    broker.RegisterDevice("conveyor0");
+    broker.RequestControlledStop("Operator pressed Stop");
+    QVERIFY(!broker.isResyncing("conveyor0"));
+    QVERIFY(broker.needsReconnect("conveyor0"));
+}
+
+void ControlPlaneTest::overdueMoveWaitsWhileTheRobotIsBusy()
+{
+    using Origin = DeviceCommandBroker::Origin;
+    DeviceCommandBroker broker;
+    broker.setRobotStateQuery("robot0", true);
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    QSignalSpy responses(&broker, &DeviceCommandBroker::ResponseForOwner);
+    QSignalSpy timedOut(&broker, &DeviceCommandBroker::CommandTimedOut);
+    QVERIFY(broker.Submit("manual/ui", "robot0", "G01 X100 F10", Origin::Manual, true, 100));
+    QTRY_VERIFY(lastWriteIs(writes, "DeltaState"));
+    broker.HandleDeviceResponse("robot0", "Running");
+    QVERIFY(broker.hasActiveCommand("robot0"));
+    writes.clear();
+    QTRY_VERIFY(lastWriteIs(writes, "DeltaState")); // asked again after the grace
+    broker.HandleDeviceResponse("robot0", "AlmostDone");
+    QVERIFY(responses.isEmpty());
+    broker.HandleDeviceResponse("robot0", "Ok");
+    QCOMPARE(responses.size(), 1);
+    QCOMPARE(responses.first().at(2).toString(), QString("Ok"));
+    QVERIFY(timedOut.isEmpty());
+    QVERIFY(!broker.needsReconnect("robot0"));
+
+    // Robots without the state query keep the plain timeout.
+    DeviceCommandBroker plain;
+    QSignalSpy plainTimeout(&plain, &DeviceCommandBroker::CommandTimedOut);
+    QVERIFY(plain.Submit("manual/ui", "robot0", "G01 X100 F10", Origin::Manual, true, 100));
+    QTRY_COMPARE(plainTimeout.size(), 1);
+}
+
+void ControlPlaneTest::overdueMoveOnIdleRobotTimesOut()
+{
+    using Origin = DeviceCommandBroker::Origin;
+    DeviceCommandBroker broker;
+    broker.setRobotStateQuery("robot0", true);
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    QSignalSpy timedOut(&broker, &DeviceCommandBroker::CommandTimedOut);
+    QVERIFY(broker.Submit("manual/ui", "robot0", "G01 X100", Origin::Manual, true, 100));
+    QTRY_VERIFY(lastWriteIs(writes, "DeltaState"));
+    broker.HandleDeviceResponse("robot0", "Free"); // idle without an Ok: the reply was lost
+    QTRY_COMPARE(timedOut.size(), 1);
+    QVERIFY(broker.needsReconnect("robot0"));
+    QVERIFY(broker.isResyncing("robot0"));
+
+    // No answer at all also times out, one second later.
+    DeviceCommandBroker silent;
+    silent.setRobotStateQuery("robot0", true);
+    QSignalSpy silentTimeout(&silent, &DeviceCommandBroker::CommandTimedOut);
+    QVERIFY(silent.Submit("manual/ui", "robot0", "G01 X100", Origin::Manual, true, 100));
+    QTRY_COMPARE(silentTimeout.size(), 1);
+}
+
+void ControlPlaneTest::lateStateReplyCannotCompleteTheNextCommand()
+{
+    using Origin = DeviceCommandBroker::Origin;
+    DeviceCommandBroker broker;
+    broker.setRobotStateQuery("robot0", true);
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    QSignalSpy responses(&broker, &DeviceCommandBroker::ResponseForOwner);
+    QVERIFY(broker.Submit("manual/ui", "robot0", "G01 X100", Origin::Manual, true, 100));
+    QTRY_VERIFY(lastWriteIs(writes, "DeltaState"));
+    broker.HandleDeviceResponse("robot0", "Ok"); // the move ends before the state reply
+    QCOMPARE(responses.size(), 1);
+    // A custom query accepts any reply; the late state answer is not it.
+    QVERIFY(broker.Submit("manual/ui", "robot0", "TempState", Origin::Manual));
+    broker.HandleDeviceResponse("robot0", "Done");
+    QCOMPARE(responses.size(), 1);
+    broker.HandleDeviceResponse("robot0", "T:25");
+    QCOMPARE(responses.size(), 2);
+    QCOMPARE(responses.last().at(2).toString(), QString("T:25"));
+}
+
 #include "tst_control_plane.moc"

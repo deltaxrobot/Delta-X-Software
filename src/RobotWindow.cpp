@@ -1,4 +1,6 @@
-﻿#include "DevicePillBar.h"
+﻿#include "ActivityLog.h"
+#include "YoloDetectorPanel.h"
+#include "DevicePillBar.h"
 #include "RobotWindow.h"
 #include "ui_RobotWindow.h"
 #include "SoftwareManager.h"
@@ -33,7 +35,6 @@
 #include <QDir>
 #include <QTextStream>
 #include <QCoreApplication>
-#include <QDeadlineTimer>
 #include <QRegularExpression>
 #include <cmath>      // ? For Z-plane calculations
 #include <algorithm>
@@ -142,6 +143,17 @@ QList<QPair<QString, QHostAddress>> webControlNetworks()
         result.append({candidate.name, candidate.address});
     }
     return result;
+}
+
+QString defaultGcodeDirectory()
+{
+#ifdef Q_OS_MACOS
+    // A signed .app must stay immutable when the operator edits programs.
+    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
+        .filePath(QStringLiteral("gcode"));
+#else
+    return QCoreApplication::applicationDirPath() + QStringLiteral("/gcode");
+#endif
 }
 
 QString programPathKey(const QString& path)
@@ -389,7 +401,7 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     m_deviceCommandBroker = new DeviceCommandBroker(this);
     m_cellSupervisor = new CellSupervisor(this);
 
-    SoftwareLog("Load project: " + ProjectName);
+    logProjectActivity("Load project: " + ProjectName);
     
     // Initialize batch update timer
     m_batchUpdateTimer->setSingleShot(true);
@@ -435,6 +447,28 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     auto* mouseHost = findChild<QWidget*>(QStringLiteral("mouseControlHost"));
     m_mouseJog = new MouseJogPanel(m_deviceCommandBroker, mouseHost);
     mouseHost->layout()->addWidget(m_mouseJog);
+    // Taught point lists (Geometry → Points) are drawn on the mouse map and are snap targets.
+    m_mouseJog->setPointSource([this] {
+        const auto values = m_variableManager->readGroupScoped(ProjectName, QStringLiteral("Geometry.Points"));
+        QStringList lists;
+        for (auto it = values.cbegin(); it != values.cend(); ++it)
+            if (it.key().endsWith(QStringLiteral(".Count"))) lists.append(it.key().chopped(6));
+        lists.sort(Qt::CaseInsensitive);
+        QVector<MousePoint> points;
+        for (const auto& list : lists) {
+            const int count = qBound(0, values.value(list + QStringLiteral(".Count")).toInt(), 1000);
+            for (int i = 0; i < count; ++i) {
+                const QString key = list + '.' + QString::number(i) + '.';
+                bool okX = false, okY = false, okZ = false;
+                const double x = values.value(key + 'X').toDouble(&okX);
+                const double y = values.value(key + 'Y').toDouble(&okY);
+                const double z = values.value(key + 'Z').toDouble(&okZ);
+                if (okX && okY && okZ && std::isfinite(x) && std::isfinite(y) && std::isfinite(z))
+                    points.append({QStringLiteral("%1 %2").arg(list).arg(i + 1), QVector3D(float(x), float(y), float(z))});
+            }
+        }
+        return points;
+    });
     updateHomeAvailability();
     connect(ui->twModule, &QTabWidget::currentChanged, m_mouseJog, &MouseJogPanel::stop);
     const QList<QWidget*> primaryActions = {
@@ -446,7 +480,7 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
         UiTheme::setControlRole(action, QStringLiteral("primary"));
 
     const QList<QWidget*> startActions = {
-        ui->pbStartAcquisition, ui->pbStartScheduledEncoder,
+        ui->pbStartScheduledEncoder,
         ui->pbStartCustomConveyor1, ui->pbStartCustomConveyor2,
         ui->pbStartCustomConveyor3
     };
@@ -474,6 +508,7 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
 RobotWindow::~RobotWindow()
 {
     qDebug() << "RobotWindow::~RobotWindow" << ProjectName;
+    if (m_yoloPanel) m_yoloPanel->shutdown();
     delete m_mouseJog;
     m_mouseJog = nullptr;
     if (m_remoteControl) m_remoteControl->cancelJog();
@@ -512,18 +547,14 @@ RobotWindow::~RobotWindow()
         GcodeScripts.at(i)->thread()->wait();
     }
 
-    // Clean up Python process
-    if (process != nullptr && process->state() == QProcess::Running) {
-        qDebug() << "Terminating Python process on application close...";
-        process->terminate();
-        
-        // �?i process terminate, n?u kh�ng th�nh c�ng th� kill
-        if (!process->waitForFinished(2000)) { // �?i 2 gi�y
-            process->kill();
-            process->waitForFinished(1000); // �?i th�m 1 gi�y cho kill
+    if (process && process->state() != QProcess::NotRunning) {
+        QProcess* child = process;
+        disconnect(child, nullptr, this, nullptr);
+        child->terminate();
+        if (!child->waitForFinished(2000)) {
+            child->kill();
+            child->waitForFinished(1000);
         }
-        
-        qDebug() << "Python process terminated";
     }
 
     // Clean up Point Tool Controller
@@ -532,7 +563,7 @@ RobotWindow::~RobotWindow()
     if (m_pluginManager) {
         QSettings settings;
         m_pluginManager->saveSettings(settings, ProjectName);
-        SoftwareLog(QStringLiteral("Plugin System: unloading %1 plugins")
+        logProjectActivity(QStringLiteral("Plugin System: unloading %1 plugins")
                         .arg(m_pluginManager->loadedPluginIds().size()));
         m_pluginManager->shutdown();
     }
@@ -673,8 +704,7 @@ void RobotWindow::InitVariables()
 void RobotWindow::InitOtherThreadObjects()
 {
     //------ Device Managers ----------
-    DeviceManagerInstance = new DeviceManager();
-    DeviceManagerInstance->ProjectName = ProjectName;
+    DeviceManagerInstance = new DeviceManager(ProjectName);
 
     QThread* thread = new QThread(this);
     DeviceManagerInstance->moveToThread(thread);
@@ -690,7 +720,7 @@ void RobotWindow::InitOtherThreadObjects()
             updateConveyorConnectionButton();
         if (!error.isEmpty()) {
             statusBar()->showMessage(error, 7000);
-            SoftwareLog(tr("%1: %2").arg(device, error));
+            recordDeviceError(device, error);
         }
     });
     for (const auto& id : std::as_const(m_removedSerialDevices))
@@ -989,6 +1019,16 @@ void RobotWindow::InitControlPlane()
         updateConveyorControls();
     });
     connect(m_deviceCommandBroker, &DeviceCommandBroker::QueueDepthChanged, this, refreshConveyor);
+    connect(m_deviceCommandBroker, &DeviceCommandBroker::RobotVacuumConfirmed, this,
+            [this](const QString& device, bool on) {
+        m_confirmedVacuum.insert(device, on);
+        updateVacuumControls();
+    });
+    connect(m_deviceCommandBroker, &DeviceCommandBroker::QueueDepthChanged, this,
+            [this](const QString& device) {
+        if (device == selectedDeviceName(DeviceManager::ROBOT))
+            updateVacuumControls();
+    });
 
     connect(this, &RobotWindow::Send, this,
             [this](int deviceType, const QString& command) {
@@ -1037,7 +1077,7 @@ void RobotWindow::InitControlPlane()
                    const QString& command, const QString& reason) {
         const QString message = tr("Command rejected [%1 → %2]: %3 (%4)")
                                     .arg(owner, device, command, reason);
-        SoftwareLog(message);
+        recordDeviceError(device, message);
         if (owner.startsWith("manual/") && (device.startsWith("conveyor") || device.startsWith("robot")))
             statusBar()->showMessage(reason, 6000);
         QHash<QString, QVariant> values;
@@ -1064,6 +1104,8 @@ void RobotWindow::InitControlPlane()
             finishRobotRecovery(DeviceReplies::position(response) ? QString() : response);
             return;
         }
+        if (owner == "manual/vacuum" && response.trimmed().compare("Ok", Qt::CaseInsensitive) != 0)
+            statusBar()->showMessage(tr("Vacuum not confirmed (%1): %2").arg(device, response), 8000);
         if (owner == "manual/conveyor-origin" && device == ui->cbSelectedConveyor->currentText()) {
             const bool reset = response.trimmed().compare("Ok", Qt::CaseInsensitive) == 0;
             QString message = tr("Position reset interrupted. %1").arg(response);
@@ -1087,7 +1129,7 @@ void RobotWindow::InitControlPlane()
                    const QString& command) {
         const QString fault = tr("Command broker timeout [%1 → %2]: %3")
                                   .arg(owner, device, command);
-        SoftwareLog(fault);
+        recordDeviceError(device, fault);
         if (owner.startsWith(QStringLiteral("plugin/"))) {
             PluginExtensionRegistry::instance().publishEvent(
                 QStringLiteral("host"), QStringLiteral("devices.timeout"),
@@ -1170,18 +1212,26 @@ void RobotWindow::updateHomeAvailability()
     if (!ui || !ui->pbHome)
         return;
 
+    updateVacuumControls();
+    refreshHomographyEditor();
     const bool cellReady = m_cellSupervisor &&
         m_cellSupervisor->state() == CellSupervisor::State::Ready;
     const auto robot = selectedDeviceName(DeviceManager::ROBOT);
     const bool recoveryRequired = m_reconnectingRobot == robot ||
         (m_deviceCommandBroker && m_deviceCommandBroker->needsReconnect(robot));
+    const bool resyncing = m_deviceCommandBroker && m_deviceCommandBroker->isResyncing(robot);
+    if (m_mouseJog)
+        m_mouseJog->setRobotModel(ui->cbRobotModel->currentText());
     if (m_mouseJog)
         m_mouseJog->setRobot(robot, m_selectedRobotConnected && cellReady && !recoveryRequired,
                             !m_selectedRobotConnected ? tr("Connect the robot") :
+                            resyncing ? tr("Checking the robot connection…") :
                             recoveryRequired ? tr("Recover the robot connection") : tr("Cell must be Ready"));
     ui->pbHome->setEnabled(m_selectedRobotConnected && cellReady && !recoveryRequired);
 
-    if (recoveryRequired) {
+    if (resyncing) {
+        ui->pbHome->setToolTip(tr("Checking the robot connection…"));
+    } else if (recoveryRequired) {
         ui->pbHome->setToolTip(tr("Recover the robot connection before homing"));
     } else if (!m_selectedRobotConnected) {
         ui->pbHome->setToolTip(tr("Connect the selected robot before homing"));
@@ -1194,10 +1244,11 @@ void RobotWindow::updateHomeAvailability()
 
     const bool deltaX2 = ui->cbRobotModel->currentText() == "Delta X 2";
     ui->tbDisableRobot->setCheckable(!deltaX2);
-    ui->tbDisableRobot->setToolButtonStyle(deltaX2 ? Qt::ToolButtonTextOnly : Qt::ToolButtonTextBesideIcon);
-    ui->tbDisableRobot->setText(deltaX2 ? tr("Release motors") : tr("Motor hold"));
+    const QString motorAction = deltaX2 ? tr("Release motors") : tr("Motor hold");
+    ui->tbDisableRobot->setText(motorAction);
+    ui->tbDisableRobot->setAccessibleName(motorAction);
     ui->tbDisableRobot->setToolTip(deltaX2
-        ? tr("Disable the motors. Use Home to enable them again.")
+        ? tr("Release motors. Use Home to enable them again.")
         : tr("Toggle motor holding state (M85 / M84)."));
 }
 
@@ -1210,7 +1261,7 @@ bool RobotWindow::submitManualDeviceCommand(const QString& commandLine,
     const QString line = commandLine.trimmed();
     const int separator = line.indexOf(QRegularExpression(QStringLiteral("\\s")));
     if (separator <= 0) {
-        SoftwareLog(tr("Manual command rejected: use '<device><index> <G-code>', "
+        logProjectActivity(tr("Manual command rejected: use '<device><index> <G-code>', "
                        "for example 'conveyor0 M310 100'."));
         return false;
     }
@@ -1221,7 +1272,7 @@ bool RobotWindow::submitManualDeviceCommand(const QString& commandLine,
         QRegularExpression::CaseInsensitiveOption);
     const QString command = line.mid(separator).trimmed();
     if (!devicePattern.match(device).hasMatch() || command.isEmpty()) {
-        SoftwareLog(tr("Manual command rejected: invalid device-qualified command '%1'.")
+        logProjectActivity(tr("Manual command rejected: invalid device-qualified command '%1'.")
                         .arg(commandLine));
         return false;
     }
@@ -1235,7 +1286,7 @@ bool RobotWindow::submitManualDeviceCommand(const QString& commandLine,
 
 void RobotWindow::performControlledCellStop(const QString& reason)
 {
-    SoftwareLog(tr("Controlled cell stop: %1").arg(reason));
+    logProjectActivity(tr("Controlled cell stop: %1").arg(reason));
     CameraTimer.stop();
     if (m_deviceCommandBroker)
         m_deviceCommandBroker->RequestControlledStop(reason);
@@ -1327,20 +1378,13 @@ void RobotWindow::InitSocketConnection()
             RobotParameters[index].Step = step;
             displayStep(device, step);
         },
-        displayStep,
-        [this](const QString& device) { return !m_localJogDevices.contains(device); }
+        [readStep, displayStep](const QString& device, float) { displayStep(device, readStep(device)); },
+        [this](const QString& device) { return m_localJogDevice != device; }
     }, this);
-    connect(ConnectionManager, &SocketConnectionManager::controlRequest, this,
-            [this](quint64 ticket, const QJsonObject& request, qint64 deadlineNs, const QString& session) {
-        const bool stale = QDeadlineTimer::current(Qt::PreciseTimer).deadlineNSecs() >= deadlineNs;
-        const auto reply = stale && request.value("op").toString() != "jog.stop"
-            ? QJsonObject{{"version", 1}, {"ok", false},
-                          {"error", QJsonObject{{"code", "request_expired"},
-                                                {"message", "The control request arrived too late."}}}}
-            : m_remoteControl->handle(request, session);
-        QMetaObject::invokeMethod(ConnectionManager, "completeControlRequest", Qt::QueuedConnection,
-                                  Q_ARG(quint64, ticket), Q_ARG(QJsonObject, reply));
-    });
+    connect(ConnectionManager, &SocketConnectionManager::controlRequest,
+            m_remoteControl, &RemoteControlApi::handleWebRequest);
+    connect(m_remoteControl, &RemoteControlApi::webReply,
+            ConnectionManager, &SocketConnectionManager::completeControlRequest, Qt::QueuedConnection);
     connect(ConnectionManager, &SocketConnectionManager::controlSessionEnded,
             m_remoteControl, &RemoteControlApi::endSession);
     connect(ConnectionManager, &SocketConnectionManager::phoneControlChanged, this,
@@ -1361,7 +1405,7 @@ void RobotWindow::InitSocketConnection()
     connect(ConnectionManager, &SocketConnectionManager::eventReceived, this, &RobotWindow::ActiveWidgetByName);
     connect(ConnectionManager, &SocketConnectionManager::remoteControlRejected,
             this, [this](const QString& operation, const QString& reason) {
-        SoftwareLog(tr("Remote control rejected [%1]: %2").arg(operation, reason));
+        logProjectActivity(tr("Remote control rejected [%1]: %2").arg(operation, reason));
     });
 
     connect(this, &RobotWindow::projectSettingsRequested, this, [this, prefix, localIP, port](const QString& projectLabel) {
@@ -1472,7 +1516,7 @@ void RobotWindow::InitSocketConnection()
         heading->setObjectName("webPhoneHeading");
         phoneLayout->addWidget(heading);
         auto* hint = new QLabel(tr("Connect both devices to the same Wi-Fi."), phone);
-        hint->setProperty("robotHint", true);
+        hint->setProperty("textRole", "hint");
         hint->setWordWrap(true);
         phoneLayout->addWidget(hint);
 
@@ -1751,12 +1795,15 @@ void RobotWindow::InitObjectDetectingModule()
             VariableManager::instance().updateVarScoped(
                 ProjectName, detectingKey + QStringLiteral(".Calibration.Mapping.IsValid"), false);
             statusBar()->showMessage(reason, 7000);
-            SoftwareLog(QStringLiteral("Camera mapping invalidated: ") + reason);
+            logProjectActivity(QStringLiteral("Camera mapping invalidated: ") + reason);
         }
         refreshDetectorControls();
     });
     connect(m_imagePipelineController, &ImagePipelineController::previewFailed,
             this, [this](const QString& reason) {
+        if (ui->cbDetectingAlgorithm->currentText() == "YOLO" &&
+            reason == QStringLiteral("External Vision detector is not connected"))
+            return;
         m_detectorFault = reason;
         refreshDetectorControls();
     });
@@ -1816,6 +1863,8 @@ void RobotWindow::InitObjectDetectingModule()
         });
         connect(m_imagePipelineController, &ImagePipelineController::externalFrameReady,
                 ConnectionManager, &SocketConnectionManager::sendVisionFrame);
+        connect(m_imagePipelineController, &ImagePipelineController::externalFrameFinished,
+                ConnectionManager, &SocketConnectionManager::retireVisionFrame);
         connect(CameraInstance, &Camera::CaptureFailed, m_imagePipelineController,
                 [pipeline = m_imagePipelineController](int target, quint64 request, const QString& reason) {
             if (target == VisionFrame::DetectionRequest) pipeline->failDetectionRequest(request, reason);
@@ -1854,9 +1903,6 @@ void RobotWindow::InitObjectDetectingModule()
     });
 
     InitExternalVisionUI();
-
-    ui->cbDetectingAlgorithm->setCurrentIndex(0);
-    SelectObjectDetectingAlgorithm(0);
 
     ui->gvImageViewer->ProjectName = ProjectName;
 
@@ -1943,13 +1989,12 @@ void RobotWindow::InitObjectDetectingModule()
     // ---------- Image Provider -------
 
     connect(ui->pbCapture, &QPushButton::clicked, CameraInstance, &Camera::GeneralCapture);
-    connect(ui->pbStartAcquisition, &QPushButton::clicked, this, &RobotWindow::StartContinuousCapture);
     connect(ui->leCaptureInterval, &QLineEdit::returnPressed, this, [this]() {
         bool valid = false;
         const int interval = ui->leCaptureInterval->text().trimmed().toInt(&valid);
         if (!valid || interval < 10 || interval > 10000)
         {
-            SoftwareLog("Capture interval must be between 10 and 10000 ms");
+            logProjectActivity("Capture interval must be between 10 and 10000 ms");
             statusBar()->showMessage(tr("Enter a capture interval from 10 to 10000 ms."), 5000);
             ui->leCaptureInterval->selectAll();
             return;
@@ -1976,7 +2021,7 @@ void RobotWindow::InitObjectDetectingModule()
                                     .arg(interval)
                                     .arg(requestedFps, 0, 'f', 1)
                                     .arg(state);
-        SoftwareLog(message);
+        logProjectActivity(message);
         statusBar()->showMessage(message, 5000);
     });
 
@@ -2159,7 +2204,7 @@ void RobotWindow::InitGcodeEditorModule()
 
     // ------- Gcode Explorer -----
 
-    QString openPath = QCoreApplication::applicationDirPath() + "/gcode";
+    const QString openPath = defaultGcodeDirectory();
 
     QDir dir(openPath);
     if (!dir.exists())
@@ -2203,39 +2248,67 @@ void RobotWindow::InitGcodeEditorModule()
 void RobotWindow::InitExternalVisionUI()
 {
     ui->cbSendingImageMethod->clear();
-    ui->cbSendingImageMethod->addItem(QStringLiteral("DXV1 JSON + JPEG/Base64 (required)"));
+    ui->cbSendingImageMethod->addItem(QStringLiteral("DXV2 · Binary JPEG"));
     ui->cbSendingImageMethod->setEnabled(false);
     ui->cbSendingImageMethod->setToolTip(
-        tr("External Vision tracking always uses the correlated DXV1 protocol."));
+        tr("External Vision tracking always uses the correlated DXV2 protocol."));
     ui->pbExternalScriptHelp->setToolTip(tr("Open the External Vision setup and protocol guide"));
-    ui->pbOpenScriptExample->setToolTip(tr("Open the supplied DXV1 Python examples"));
+    ui->pbOpenScriptExample->setToolTip(tr("Open the supplied DXV2 Python examples"));
     ui->pbRunExternalScript->setToolTip(tr("Start or stop the selected Python detector"));
     ui->pbExternalScriptOpen->setToolTip(tr("Select a Python detector script"));
 
     if (QGridLayout* layout = qobject_cast<QGridLayout*>(ui->fExternalScriptPanel->layout())) {
+        // Build this panel once. Rebuilding its grid when the workspace opens
+        // used to hide the runtime status and the interpreter selector.
+        while (auto* item = layout->takeAt(0)) {
+            if (item->widget())
+                item->widget()->hide();
+            delete item;
+        }
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(5);
+        layout->addWidget(ui->label_145, 0, 0, 1, 4);
+        layout->addWidget(ui->lePythonUrl, 1, 0, 1, 3);
+        layout->addWidget(ui->pbExternalScriptOpen, 1, 3);
+        layout->addWidget(ui->pbRunExternalScript, 2, 0);
+        layout->addWidget(ui->pbOpenScriptExample, 2, 1, 1, 2);
+        layout->addWidget(ui->pbExternalScriptHelp, 2, 3);
+        for (QWidget* widget : QList<QWidget*>{ui->label_145, ui->lePythonUrl,
+                 ui->pbExternalScriptOpen, ui->pbRunExternalScript, ui->pbOpenScriptExample,
+                 ui->pbExternalScriptHelp})
+            widget->show();
         QLabel* statusTitle = new QLabel(tr("Detector status"), ui->fExternalScriptPanel);
         externalVisionStatusLabel = new QLabel(ui->fExternalScriptPanel);
+        externalVisionStatusLabel->setObjectName(QStringLiteral("externalVisionStatus"));
         externalVisionStatusLabel->setWordWrap(true);
         externalVisionMetricsLabel = new QLabel(ui->fExternalScriptPanel);
+        externalVisionMetricsLabel->setWordWrap(true);
         externalVisionMetricsLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
         UiTheme::setStatusRole(externalVisionMetricsLabel, QStringLiteral("muted"));
-        layout->addWidget(statusTitle, 8, 0);
-        layout->addWidget(externalVisionStatusLabel, 8, 1, 1, 4);
-        layout->addWidget(new QLabel(tr("Activity"), ui->fExternalScriptPanel), 9, 0);
-        layout->addWidget(externalVisionMetricsLabel, 9, 1, 1, 4);
+        layout->addWidget(statusTitle, 5, 0, 1, 4);
+        layout->addWidget(externalVisionStatusLabel, 6, 0, 1, 4);
+        layout->addWidget(externalVisionMetricsLabel, 7, 0, 1, 4);
+        externalVisionMetricsLabel->setAccessibleName(tr("Activity"));
 
         externalVisionPythonEdit = new QLineEdit(ui->fExternalScriptPanel);
+#ifdef Q_OS_WIN
+        const QString defaultPython = QStringLiteral("python");
+#else
+        const QString defaultPython = QStringLiteral("python3");
+#endif
+        externalVisionPythonEdit->setObjectName(QStringLiteral("externalDetectorPython"));
         externalVisionPythonEdit->setText(
             QSettings().value(QStringLiteral("ExternalVision/PythonExecutable"),
-                              QStringLiteral("python")).toString());
+                              defaultPython).toString());
         externalVisionPythonEdit->setToolTip(
             tr("Python executable name or full path used by the Play button"));
         QPushButton* pythonBrowse = new QPushButton(QStringLiteral("..."),
                                                     ui->fExternalScriptPanel);
         pythonBrowse->setMaximumWidth(32);
-        layout->addWidget(new QLabel(tr("Python executable"), ui->fExternalScriptPanel), 10, 0);
-        layout->addWidget(externalVisionPythonEdit, 10, 1, 1, 3);
-        layout->addWidget(pythonBrowse, 10, 4);
+        layout->addWidget(new QLabel(tr("Python executable"), ui->fExternalScriptPanel), 3, 0, 1, 4);
+        layout->addWidget(externalVisionPythonEdit, 4, 0, 1, 3);
+        layout->addWidget(pythonBrowse, 4, 3);
+        ui->pbOpenScriptExample->setText(tr("Examples"));
         connect(externalVisionPythonEdit, &QLineEdit::editingFinished, this, [this]() {
             QSettings().setValue(QStringLiteral("ExternalVision/PythonExecutable"),
                                  externalVisionPythonEdit->text().trimmed());
@@ -2258,22 +2331,68 @@ void RobotWindow::InitExternalVisionUI()
 
     const quint16 serverPort = ConnectionManager && ConnectionManager->Server
         ? ConnectionManager->Server->serverPort() : 0;
+    const QString adapterPath = QStringLiteral("script-example/yolov8_detect.py");
+    QString adapter = resolveExternalVisionFile(adapterPath);
+    // Prefer the installed adapter and its adjacent runtime over the working directory.
+    for (const auto& base : {QStringLiteral("../Resources/"), QStringLiteral("./")}) {
+        QFileInfo packaged(QDir(QCoreApplication::applicationDirPath()).filePath(base + adapterPath));
+        if (packaged.isFile()) {
+            adapter = packaged.absoluteFilePath();
+            break;
+        }
+    }
+    auto host = ConnectionManager->hostAddress;
+    if (host == "0.0.0.0" || host == "::")
+        host = "127.0.0.1";
+    m_yoloPanel = new YoloDetectorPanel(adapter, serverPort, host, ui->gbCameraObject);
+    ui->verticalLayout_31->addWidget(m_yoloPanel);
+    connect(m_yoloPanel, &YoloDetectorPanel::datasetRequested, this, &RobotWindow::openYoloDataset);
+    connect(m_yoloPanel, &YoloDetectorPanel::confidenceChanged, m_imagePipelineController,
+            &ImagePipelineController::setYoloConfidence);
+    connect(m_yoloPanel, &YoloDetectorPanel::confidenceChanged, this, [this](int percent) {
+        if (!m_restoringCameraMapping)
+            VariableManager::instance().updateVarScoped(ProjectName,
+                ui->cbSelectedDetecting->currentText() + ".YOLO.ConfidencePercent", percent);
+    });
+    connect(m_yoloPanel, &YoloDetectorPanel::pickRulesChanged, this, [this](const QJsonObject& rules) {
+        m_imagePipelineController->setYoloPickRules(rules);
+        clearDetectorView();
+        VariableManager::instance().updateVarScoped(ProjectName,
+            ui->cbSelectedDetecting->currentText() + ".YOLO.PickRules", QString::fromUtf8(QJsonDocument(rules).toJson(QJsonDocument::Compact)));
+    });
+    connect(m_yoloPanel, &YoloDetectorPanel::modelSelected, this, [this](const QString& path) {
+        VariableManager::instance().updateVarScoped(ProjectName,
+            ui->cbSelectedDetecting->currentText() + ".YOLO.Model", path);
+    });
+    connect(m_yoloPanel, &YoloDetectorPanel::sessionChanged, ConnectionManager,
+            &SocketConnectionManager::setVisionSession, Qt::QueuedConnection);
+    connect(m_yoloPanel, &YoloDetectorPanel::sessionChanged, this, [this] {
+        if (m_detectorFault == QStringLiteral("External Vision detector is not connected"))
+            m_detectorFault.clear();
+        if (m_imagePipelineController)
+            m_imagePipelineController->resetFrameJobs(tr("YOLO model changed"));
+        clearDetectorView();
+    });
+    connect(ConnectionManager, &SocketConnectionManager::externalVisionStatusChanged,
+            m_yoloPanel, &YoloDetectorPanel::detectorConnected);
     setExternalVisionStatus(
         QStringLiteral("NOT CONNECTED"),
         tr("Listening at %1:%2").arg(ConnectionManager->hostAddress).arg(serverPort),
-        QStringLiteral("#e0a030"));
+        QStringLiteral("warning"));
     if (externalVisionMetricsLabel)
         externalVisionMetricsLabel->setText(tr("Frames sent: 0 | Results: 0 | Last latency: --"));
 
     connect(ConnectionManager, &SocketConnectionManager::externalVisionStatusChanged,
             this, [this](bool connected, const QString& peer) {
+        externalVisionConnected = connected;
+        refreshDetectorControls();
         if (connected) {
             setExternalVisionStatus(QStringLiteral("CONNECTED"), peer,
-                                    QStringLiteral("#4caf50"));
+                                    QStringLiteral("success"));
         } else {
             setExternalVisionStatus(QStringLiteral("NOT CONNECTED"),
                                     tr("Detector disconnected: %1").arg(peer),
-                                    QStringLiteral("#e0a030"));
+                                    QStringLiteral("warning"));
         }
     });
     connect(ConnectionManager, &SocketConnectionManager::externalVisionFrameSent,
@@ -2317,7 +2436,7 @@ void RobotWindow::InitExternalVisionUI()
         setExternalVisionStatus(
             QStringLiteral("CONNECTED"),
             tr("Last result: %1 object(s), frame %2").arg(objectCount).arg(frameId),
-            QStringLiteral("#4caf50"));
+            QStringLiteral("success"));
         if (externalVisionMetricsLabel) {
             const QString latency = latencyMs >= 0 ? tr("%1 ms").arg(latencyMs)
                                                    : QStringLiteral("--");
@@ -2331,17 +2450,19 @@ void RobotWindow::InitExternalVisionUI()
             this, [this](const QString& peer, const QString& message) {
         setExternalVisionStatus(QStringLiteral("PROTOCOL ERROR"),
                                 tr("%1: %2").arg(peer, message),
-                                QStringLiteral("#ef5350"));
-        SoftwareLog(QStringLiteral("External Vision error: %1: %2").arg(peer, message));
+                                QStringLiteral("danger"));
+        logProjectActivity(QStringLiteral("External Vision error: %1: %2").arg(peer, message));
     });
     if (m_imagePipelineController) {
+        connect(ConnectionManager, &SocketConnectionManager::externalVisionReplyIgnored,
+                m_imagePipelineController, &ImagePipelineController::externalResponseIgnored);
         connect(m_imagePipelineController, &ImagePipelineController::externalResponseIgnored,
                 this, [this](quint64 frameId, quint64 requestId, int trackingId,
                              const QString& reason) {
             setExternalVisionStatus(
                 QStringLiteral("STALE RESULT IGNORED"),
                 tr("F%1/R%2/T%3: %4").arg(frameId).arg(requestId).arg(trackingId).arg(reason),
-                QStringLiteral("#ff9800"));
+                QStringLiteral("warning"));
         });
     }
 
@@ -2356,12 +2477,12 @@ void RobotWindow::InitExternalVisionUI()
 }
 
 void RobotWindow::setExternalVisionStatus(const QString& state, const QString& detail,
-                                           const QString& color)
+                                           const QString& statusRole)
 {
     QHash<QString, QVariant> values;
     values.insert(QStringLiteral("ExternalVision.State"), state);
     values.insert(QStringLiteral("ExternalVision.Detail"), detail);
-    values.insert(QStringLiteral("ExternalVision.Connected"), state == QStringLiteral("CONNECTED"));
+    values.insert(QStringLiteral("ExternalVision.Connected"), externalVisionConnected);
     values.insert(QStringLiteral("ExternalVision.UpdatedAt"),
                   QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
     VariableManager::instance().updateBatchScoped(
@@ -2371,17 +2492,6 @@ void RobotWindow::setExternalVisionStatus(const QString& state, const QString& d
         return;
     externalVisionStatusLabel->setText(
         detail.isEmpty() ? state : QStringLiteral("%1 — %2").arg(state, detail));
-    QString statusRole = QStringLiteral("info");
-    const QString normalizedColor = color.toLower();
-    if (normalizedColor.contains(QStringLiteral("4caf50")) ||
-        normalizedColor.contains(QStringLiteral("69d18b")))
-        statusRole = QStringLiteral("success");
-    else if (normalizedColor.contains(QStringLiteral("ff6b6b")) ||
-             normalizedColor.contains(QStringLiteral("f44336")))
-        statusRole = QStringLiteral("danger");
-    else if (normalizedColor.contains(QStringLiteral("e0a030")) ||
-             normalizedColor.contains(QStringLiteral("f0b24a")))
-        statusRole = QStringLiteral("warning");
     UiTheme::setStatusRole(externalVisionStatusLabel, statusRole);
 }
 
@@ -2603,6 +2713,11 @@ void RobotWindow::InitGScriptWorkspace()
     });
     connect(m_deviceCommandBroker, &DeviceCommandBroker::ReconnectRequiredChanged,
             this, &RobotWindow::updateRobotRecoveryControls);
+    connect(m_deviceCommandBroker, &DeviceCommandBroker::CommunicationResynced, this,
+            [this](const QString& device) {
+        logProjectActivity(tr("%1 is ready again: its replies are back in step.").arg(device));
+        QMainWindow::statusBar()->showMessage(tr("%1 is ready again.").arg(device), 5000);
+    });
     connect(programReconnectButton, &QPushButton::clicked, this, [this] {
         confirmRobotRecovery(programReconnectButton->property("robot").toString());
     });
@@ -2726,8 +2841,11 @@ void RobotWindow::updateRobotRecoveryControls()
     const bool idle = m_cellSupervisor->activeOwners().isEmpty() &&
         m_cellSupervisor->state() != CellSupervisor::State::Recovering;
     const QString selected = selectedDeviceName(DeviceManager::ROBOT);
+    // A robot being checked unlocks itself in a moment; offer the reconnect
+    // only when the check fails.
     const auto eligible = [this](const QString& robot) {
-        return m_deviceCommandBroker->needsReconnect(robot) && !robotRecoveryAddress(robot).isEmpty();
+        return m_deviceCommandBroker->needsReconnect(robot) && !m_deviceCommandBroker->isResyncing(robot) &&
+               !robotRecoveryAddress(robot).isEmpty();
     };
 
     QString device;
@@ -2910,10 +3028,8 @@ void RobotWindow::RefreshGScriptRuntimePanels()
                 }
                 typeName = QString::fromLatin1(value.typeName() ? value.typeName() : "QVariant");
             }
-            QTableWidgetItem* valueItem = new QTableWidgetItem(displayValue);
+            QTableWidgetItem* valueItem = UiTheme::statusItem(displayValue, value.isValid() ? QString() : QStringLiteral("muted"));
             valueItem->setToolTip(displayValue);
-            if (!value.isValid())
-                valueItem->setForeground(QColor("#888888"));
             gscriptWatchTable->setItem(row, 0, nameItem);
             gscriptWatchTable->setItem(row, 1, valueItem);
             gscriptWatchTable->setItem(row, 2, new QTableWidgetItem(typeName));
@@ -2950,16 +3066,17 @@ void RobotWindow::RefreshGScriptRuntimePanels()
             if (state.compare("Faulted", Qt::CaseInsensitive) == 0 && !error.isEmpty())
                 detail = error;
 
-            QTableWidgetItem* stateItem = new QTableWidgetItem(state);
+            QString stateRole;
             if (state == "Running" || state == "Completed")
-                stateItem->setForeground(QColor("#69d18b"));
+                stateRole = QStringLiteral("success");
             else if (state.startsWith("Waiting"))
-                stateItem->setForeground(QColor("#73b7ff"));
+                stateRole = QStringLiteral("info");
             else if (state == "Faulted")
-                stateItem->setForeground(QColor("#ff6b6b"));
+                stateRole = QStringLiteral("danger");
             else if (state == "Stopping")
-                stateItem->setForeground(QColor("#f0b24a"));
+                stateRole = QStringLiteral("warning");
 
+            auto* stateItem = UiTheme::statusItem(state, stateRole);
             QTableWidgetItem* deviceItem = new QTableWidgetItem(device);
             deviceItem->setToolTip(command);
             auto* workerItem = new QTableWidgetItem(tr("Worker %1").arg(row + 1));
@@ -3226,8 +3343,8 @@ void RobotWindow::InitEvents()
     //---------- End effector -----------
 	connect(ui->hsGripperAngle, SIGNAL(valueChanged(int)), this, SLOT(AdjustGripperAngle(int)));
 	connect(ui->pbGrip, SIGNAL(clicked(bool)), this, SLOT(Grip()));
-	connect(ui->pbPump, SIGNAL(clicked(bool)), this, SLOT(SetPump(bool)));
-    connect(ui->pbPumpX3, SIGNAL(clicked(bool)), this, SLOT(SetPump(bool)));
+    for (auto* button : {ui->pbPump, ui->pbPumpX3})
+        connect(button, &QPushButton::clicked, this, [this](bool confirmed) { SetPump(!confirmed); });
 	connect(ui->pbLaser, SIGNAL(clicked(bool)), this, SLOT(SetLaser(bool)));
 
     //----- Delta X 3 IO -----
@@ -3760,8 +3877,8 @@ void RobotWindow::setupProgramStart()
     titleFont.setBold(true);
     m_programTitle->setFont(titleFont);
     const auto createBlankProgram = [this] { newProgramDocument({}, tr("Untitled")); };
-    auto* newProgram = makeButton(tr("New"), "programNew");
-    newProgram->setAccessibleName(tr("New program"));
+    auto* newProgram = makeButton(tr("New program"), "programNew");
+    UiTheme::setControlRole(newProgram, QStringLiteral("primary"));
     newProgram->setToolTip(tr("Create a new program (%1)")
         .arg(QKeySequence(QKeySequence::New).toString(QKeySequence::NativeText)));
     auto* open = makeButton(tr("Open…"), "programOpen");
@@ -3991,7 +4108,7 @@ void RobotWindow::setupProgramStart()
 
 void RobotWindow::SelectGcodeExplorer()
 {
-    QString path = QApplication::applicationDirPath() + "/gcode";
+    const QString path = defaultGcodeDirectory();
 
     QString dir = QFileDialog::getExistingDirectory(this, tr("Open G-code program directory"),
                                                  path,
@@ -4367,6 +4484,7 @@ bool RobotWindow::startGScript(int workerIndex, const QString& source,
 
     const GScriptAnalysisResult analysis = GScriptAnalyzer::analyze(source);
     if (analysis.hasErrors()) {
+        recordScriptErrors(workerIndex, source, analysis.diagnostics, true);
         if (error) {
             *error = QStringLiteral("G-Script validation failed with %1 error(s)")
                          .arg(analysis.errorCount());
@@ -4517,9 +4635,9 @@ void RobotWindow::LoadPlugin()
 
     m_pluginManager = new PluginManager(this);
     connect(m_pluginManager, &PluginManager::diagnostic, this,
-            [](const QString& message) {
+            [this](const QString& message) {
                 qInfo().noquote() << "Plugin System:" << message;
-                SoftwareLog(QStringLiteral("Plugin System: ") + message);
+                logProjectActivity(QStringLiteral("Plugin System: ") + message);
             });
 
     QSettings settings;
@@ -4849,10 +4967,11 @@ void RobotWindow::LoadPlugin()
             Qt::QueuedConnection);
         return true;
     };
-    hostServices.log = [](const QString& pluginId, const QString& level,
+    hostServices.log = [project = ProjectName](const QString& pluginId, const QString& level,
                           const QString& message) {
-        SoftwareLog(QStringLiteral("Plugin [%1] %2: %3")
-                        .arg(pluginId, level.trimmed().toUpper(), message));
+        ActivityEntry entry{QStringLiteral("Plugin [%1] %2: %3").arg(pluginId, level.trimmed().toUpper(), message), project};
+        entry.error = level.compare("error", Qt::CaseInsensitive) == 0;
+        recordActivity(entry);
     };
     m_pluginManager->setHostServices(hostServices);
 
@@ -4967,7 +5086,7 @@ void RobotWindow::LoadPlugin()
     VariableManager::instance().updateBatchScoped(
         ProjectName, pluginState, VariableManager::Persistence::Runtime);
 
-    SoftwareLog(QStringLiteral("Plugin System: %1 loaded, %2 rejected")
+    logProjectActivity(QStringLiteral("Plugin System: %1 loaded, %2 rejected")
                     .arg(loadedCount)
                     .arg(rejectedCount));
     updateIndustrialCameraAvailability();
@@ -5004,7 +5123,7 @@ void RobotWindow::AddScriptThread()
             return;
         if (m_nonInteractiveRuns.contains(worker)) {
             // A CLI/MCP run must not leave unsaved edits that block its next start.
-            SoftwareLog(tr("Worker %1: values tuned during the CLI run were not written back.").arg(worker + 1));
+            logProjectActivity(tr("Worker %1: values tuned during the CLI run were not written back.").arg(worker + 1));
             return;
         }
         QMap<int, QList<QVariantMap>> byLine;
@@ -5066,7 +5185,7 @@ void RobotWindow::AddScriptThread()
             }
         }
         if (kept > 0)
-            SoftwareLog(tr("Worker %1: kept %n tuned value(s) in the program. Save the file to keep them.",
+            logProjectActivity(tr("Worker %1: kept %n tuned value(s) in the program. Save the file to keep them.",
                            nullptr, kept).arg(worker + 1));
     });
     connect(GcodeScriptThread, &GcodeScript::SendGcodeToDevice,
@@ -5122,6 +5241,7 @@ void RobotWindow::AddScriptThread()
     });
     connect(GcodeScriptThread, &GcodeScript::DiagnosticsReady,
             this, [this, GcodeScriptThread](const QList<GScriptDiagnostic>& diagnostics) {
+        recordScriptErrors(GcodeScripts.indexOf(GcodeScriptThread), GcodeScriptThread->GetGcodeScript(), diagnostics);
         const int threadId = ui->cbProgramThreadID->currentIndex();
         if (threadId >= 0 && threadId < GcodeScripts.size() &&
             GcodeScripts.at(threadId) == GcodeScriptThread)
@@ -5135,6 +5255,8 @@ void RobotWindow::AddScriptThread()
                             state == GcodeScript::ExecutionState::WaitingForTimer ||
                             state == GcodeScript::ExecutionState::WaitingForCondition ||
                             state == GcodeScript::ExecutionState::Stopping;
+        if (state == GcodeScript::ExecutionState::Completed)
+            emit ActivityLog::instance().resolved(ProjectName, {}, GcodeScripts.indexOf(GcodeScriptThread));
         if (m_cellSupervisor) {
             if (state == GcodeScript::ExecutionState::Faulted) {
                 m_cellSupervisor->ReportFault(
@@ -5288,18 +5410,18 @@ void RobotWindow::LoadGscriptFromRemote(QString gcode)
     m_cleanGcodeText.clear();
     updateProgramTitle();
     ui->pteGcodeArea->moveCursor(QTextCursor::Start);
-    SoftwareLog(QString("Received a Blockly script from the web server (%1 characters).").arg(gcode.length()));
+    logProjectActivity(QString("Received a Blockly script from the web server (%1 characters).").arg(gcode.length()));
 }
 
 void RobotWindow::DispatchRemoteGScript(QString gcode)
 {
     const int threadId = ui ? ui->cbProgramThreadID->currentIndex() : -1;
     if (threadId < 0 || threadId >= GcodeScripts.size()) {
-        SoftwareLog(QStringLiteral("Remote G-Script rejected: no selected worker"));
+        logProjectActivity(QStringLiteral("Remote G-Script rejected: no selected worker"));
         return;
     }
     if (m_cellSupervisor && !m_cellSupervisor->automationAllowed()) {
-        SoftwareLog(tr("Remote G-Script rejected while cell is %1")
+        logProjectActivity(tr("Remote G-Script rejected while cell is %1")
                         .arg(m_cellSupervisor->stateName()));
         return;
     }
@@ -5307,7 +5429,7 @@ void RobotWindow::DispatchRemoteGScript(QString gcode)
     GcodeScript* target = GcodeScripts.at(threadId);
     QMetaObject::invokeMethod(target, "ReceivedGcode", Qt::QueuedConnection,
                               Q_ARG(QString, gcode));
-    SoftwareLog(tr("Remote G-Script routed to %1 only").arg(target->ID));
+    logProjectActivity(tr("Remote G-Script routed to %1 only").arg(target->ID));
 }
 
 void RobotWindow::InitTrackingThread()
@@ -5569,7 +5691,7 @@ void RobotWindow::LoadGeneralSettings()
 
                 if (comName.compare(QStringLiteral("auto"), Qt::CaseInsensitive) != 0
                     && !Device::IsTcpAddress(comName) && !savedSerialPortExists(comName)) {
-                    SoftwareLog(tr("%1 is offline. Saved serial port %2 is unavailable. "
+                    logProjectActivity(tr("%1 is offline. Saved serial port %2 is unavailable. "
                                    "Reconnect the device or select a port in Device.")
                                     .arg(name, comName));
                     continue;
@@ -5826,13 +5948,12 @@ void RobotWindow::LoadObjectDetectorSetting()
     ui->leMinRadius->setText(variables.getVar(prefix + "MinRadius", 5).toString());
     ui->leMaxRadius->setText(variables.getVar(prefix + "MaxRadius", 80).toString());
     const QString algorithm = variables.getVar(prefix + "DetectAlgorithm",
-        ui->cbDetectingAlgorithm->currentText()).toString();
-    if (algorithm == QStringLiteral("Find Circles") && algorithm == ui->cbDetectingAlgorithm->currentText())
-        UpdateCircleParameters();
-    else
-        ui->cbDetectingAlgorithm->setCurrentText(algorithm);
-    if (ui->cbDetectingAlgorithm->currentText() == QLatin1String(DetectorTools::Mode))
-        refreshDetectorToolProfile();
+        QStringLiteral("Find Blobs")).toString();
+    {
+        const QSignalBlocker block(ui->cbDetectingAlgorithm);
+        ui->cbDetectingAlgorithm->setCurrentIndex(qMax(0, ui->cbDetectingAlgorithm->findText(algorithm)));
+    }
+    SelectObjectDetectingAlgorithm(ui->cbDetectingAlgorithm->currentIndex());
 
     ui->lePythonUrl->setText(
         VariableManager::instance()
@@ -6179,8 +6300,9 @@ void RobotWindow::updateResponsiveLayout()
     if (!ui || !ui->twModule)
         return;
 
-    // Leave more room for the active module on laptop screens.
-    const bool compactWorkspace = width() < compactWindowWidth;
+    // Keep manual controls reachable when a project opens on a laptop.
+    const bool compactWorkspace = width() < compactWindowWidth &&
+                                  !m_activeInventoryId.startsWith(QStringLiteral("robot"));
     if (!m_deviceDockUserOverride)
         setDeviceDockVisible(!compactWorkspace);
 
@@ -6637,7 +6759,7 @@ void RobotWindow::ActiveWidgetByName(QString type, QString name, QString action)
         };
         name = legacyStepButtons.value(name, name);
     }
-    SoftwareLog(QString("ActiveWidgetByName called: %1 %2 %3").arg(type).arg(name).arg(action));
+    logProjectActivity(QString("ActiveWidgetByName called: %1 %2 %3").arg(type).arg(name).arg(action));
     qDebug() << "ActiveWidgetByName called:" << type << name << action;
     
     bool buttonFound = false;
@@ -6648,7 +6770,7 @@ void RobotWindow::ActiveWidgetByName(QString type, QString name, QString action)
         if (button && action == "click")
         {
             qDebug() << "Clicking QPushButton:" << name;
-            SoftwareLog(QString("Successfully clicked QPushButton: %1").arg(name));
+            logProjectActivity(QString("Successfully clicked QPushButton: %1").arg(name));
             button->click();
             buttonFound = true;
         }
@@ -6660,7 +6782,7 @@ void RobotWindow::ActiveWidgetByName(QString type, QString name, QString action)
             if (toolButton && action == "click")
             {
                 qDebug() << "Fallback: Clicking as QToolButton:" << name;
-                SoftwareLog(QString("Fallback: Successfully clicked QToolButton: %1").arg(name));
+                logProjectActivity(QString("Fallback: Successfully clicked QToolButton: %1").arg(name));
                 toolButton->click();
                 buttonFound = true;
             }
@@ -6672,14 +6794,14 @@ void RobotWindow::ActiveWidgetByName(QString type, QString name, QString action)
         if (button && action == "click")
         {
             qDebug() << "Clicking QToolButton:" << name;
-            SoftwareLog(QString("Successfully clicked QToolButton: %1").arg(name));
+            logProjectActivity(QString("Successfully clicked QToolButton: %1").arg(name));
             button->click();
             buttonFound = true;
         }
         else if (button && action == "toggle")
         {
             qDebug() << "Toggling QToolButton:" << name;
-            SoftwareLog(QString("Successfully toggled QToolButton: %1").arg(name));
+            logProjectActivity(QString("Successfully toggled QToolButton: %1").arg(name));
             button->setChecked(!button->isChecked());
             buttonFound = true;
         }
@@ -6691,7 +6813,7 @@ void RobotWindow::ActiveWidgetByName(QString type, QString name, QString action)
             if (pushButton && action == "click")
             {
                 qDebug() << "Fallback: Clicking as QPushButton:" << name;
-                SoftwareLog(QString("Fallback: Successfully clicked QPushButton: %1").arg(name));
+                logProjectActivity(QString("Fallback: Successfully clicked QPushButton: %1").arg(name));
                 pushButton->click();
                 buttonFound = true;
             }
@@ -6703,14 +6825,14 @@ void RobotWindow::ActiveWidgetByName(QString type, QString name, QString action)
         if (button && action == "toggle")
         {
             qDebug() << "Toggling QRadioButton:" << name;
-            SoftwareLog(QString("Successfully toggled QRadioButton: %1").arg(name));
+            logProjectActivity(QString("Successfully toggled QRadioButton: %1").arg(name));
             button->toggle();
             buttonFound = true;
         }
         else if (button && action == "check")
         {
             qDebug() << "Checking QRadioButton:" << name;
-            SoftwareLog(QString("Successfully checked QRadioButton: %1").arg(name));
+            logProjectActivity(QString("Successfully checked QRadioButton: %1").arg(name));
             if (RobotJogControls::isPreset(*ui, button)) {
                 // A displayed hold preset may not be the stored step. Honor
                 // an explicit browser selection even when it looks selected.
@@ -6858,13 +6980,13 @@ void RobotWindow::ActiveWidgetByName(QString type, QString name, QString action)
     else
     {
         qDebug() << "Unsupported widget type:" << type;
-        SoftwareLog(QString("Unsupported widget type: %1 %2 %3").arg(type).arg(name).arg(action));
+        logProjectActivity(QString("Unsupported widget type: %1 %2 %3").arg(type).arg(name).arg(action));
     }
     
     // Log if no button was found
     if (!buttonFound && (type == "QPushButton" || type == "QToolButton"))
     {
-        SoftwareLog(QString("ERROR: Button not found: %1 %2 %3").arg(type).arg(name).arg(action));
+        logProjectActivity(QString("ERROR: Button not found: %1 %2 %3").arg(type).arg(name).arg(action));
     }
 }
 
@@ -6898,6 +7020,18 @@ void RobotWindow::GetDeviceInfo(QString json)
             addInventoryDevice(transportDevice);
         } else {
             m_onlineDevices.remove(transportDevice);
+            m_confirmedVacuum.remove(transportDevice);
+        }
+        if (!wasOnline && state == QStringLiteral("open")) {
+            emit ActivityLog::instance().resolved(ProjectName, transportDevice, -1);
+            recordActivity({tr("Connected"), ProjectName, transportDevice});
+        }
+        if (wasOnline && state == QStringLiteral("close") && gcode == QStringLiteral("disconnect")) {
+            const auto reason = jsonObject.value("connection_error").toString();
+            if (reason.isEmpty())
+                recordActivity({tr("Disconnected"), ProjectName, transportDevice});
+            else
+                recordDeviceError(transportDevice, reason);
         }
         if (wasOnline != m_onlineDevices.contains(transportDevice) || portChanged) {
             m_inventoryPorts.insert(transportDevice, com_name);
@@ -6917,7 +7051,7 @@ void RobotWindow::GetDeviceInfo(QString json)
         }
     } else if (state == QStringLiteral("close")) {
         m_connectedBrokerTransports.remove(transportDevice);
-        m_localJogDevices.remove(transportDevice);
+        if (m_localJogDevice == transportDevice) m_localJogDevice.clear();
         if (m_deviceCommandBroker)
             m_deviceCommandBroker->HandleDeviceUnavailable(
                 transportDevice, jsonObject.value("connection_error").toString());
@@ -6942,7 +7076,8 @@ void RobotWindow::GetDeviceInfo(QString json)
             VariableManager::instance().scheduleSave();
             rememberSerialPort(transportDevice, com_name, jsonObject.value("serial_identity").toString());
         } else if (state == QStringLiteral("close")) {
-            SoftwareLog(tr("%1 connection failed: %2").arg(transportDevice, jsonObject.value("connection_error").toString()));
+            const auto error = jsonObject.value("connection_error").toString();
+            recordDeviceError(transportDevice, error.isEmpty() ? tr("Connection failed") : error);
         }
     }
 
@@ -7083,6 +7218,8 @@ void RobotWindow::GetDeviceResponse(QString idName, QString response)
         (reply.startsWith("Delta:EStop", Qt::CaseInsensitive) ||
          reply.compare("Delta:Stop", Qt::CaseInsensitive) == 0 ||
          reply.compare("Delta:Pause", Qt::CaseInsensitive) == 0);
+    if (controllerStopped || reply.startsWith("error", Qt::CaseInsensitive))
+        recordDeviceError(idName, reply);
     if (controllerStopped && m_cellSupervisor &&
         m_cellSupervisor->state() != CellSupervisor::State::Faulted)
         m_cellSupervisor->ReportFault(tr("%1 · %2").arg(idName, reply));
@@ -7193,7 +7330,6 @@ void RobotWindow::Load3DComponents()
         }
         const QSize previous = m_sceneImageSize;
         m_sceneImageSize = image.size();
-        updateCameraInfoDisplay();
         const QString key = sceneVisionKey();
         if (key.isEmpty()) return;
         const auto saved = VariableManager::instance().getVarScoped(ProjectName,key+".Size").toList();
@@ -7223,11 +7359,9 @@ void RobotWindow::industrialSceneConnection(bool connected, QString name)
     if (!m_liveIndustrialCamera.isEmpty())
         vars.updateVarScoped(ProjectName,m_liveIndustrialCamera+".Connected",true,VariableManager::Persistence::Runtime);
     refreshDeviceInventory();
+    if (explicitSetup)
+        selectFirstCameraIfUnset(m_liveIndustrialCamera);
     refreshDetectorCameraRouting();
-    if (connected && detectorInput()==m_liveIndustrialCamera && !CameraTimer.isActive()) {
-        ui->pbStartAcquisition->setChecked(true);
-        StartContinuousCapture(true);
-    }
 }
 
 void RobotWindow::industrialSceneSources(QStringList names)
@@ -7521,7 +7655,7 @@ void RobotWindow::SelectImageProviderOption(int option)
             const QString reason = industrialCameraBackendStatus.isEmpty()
                 ? QStringLiteral("Industrial camera runtime is unavailable")
                 : industrialCameraBackendStatus;
-            SoftwareLog(QStringLiteral("Industrial camera disabled: %1").arg(reason));
+            logProjectActivity(QStringLiteral("Industrial camera disabled: %1").arg(reason));
             if (statusBar())
                 statusBar()->showMessage(reason, 8000);
         }
@@ -7588,7 +7722,7 @@ void RobotWindow::StandardFormatEditor()
     QTextCursor cursor = ui->pteGcodeArea->textCursor();
     cursor.select(QTextCursor::Document);
     QTextCharFormat format = preservedFormat;
-    format.setForeground(QColor("#DBDBDC")); // Set default text color
+    format.clearForeground();
     cursor.setCharFormat(format);
     cursor.clearSelection();
     ui->pteGcodeArea->setTextCursor(cursor);
@@ -7888,6 +8022,13 @@ void RobotWindow::ChangeRobotDOF(int id)
 void RobotWindow::ChangeRobotModel(int id)
 {
     updateHomeAvailability();
+    if (m_deviceCommandBroker && ui->cbSelectedRobot->currentIndex() >= 0)
+    {
+        const QString robot = selectedDeviceName(DeviceManager::ROBOT);
+        const QString model = ui->cbRobotModel->currentText();
+        m_deviceCommandBroker->setDeltaX2Robot(robot, model == "Delta X 2");
+        m_deviceCommandBroker->setRobotStateQuery(robot, model == "Delta X 2" || model == "Delta X 3");
+    }
     QMetaObject::invokeMethod(DeviceManagerInstance, "SetRobotModel",
                               Qt::QueuedConnection,
                               Q_ARG(int, ui->cbSelectedRobot->currentIndex()),
@@ -8130,6 +8271,7 @@ void RobotWindow::ExecuteProgram()
 
     const GScriptAnalysisResult analysis = GScriptAnalyzer::analyze(
         ui->pteGcodeArea->toPlainText());
+    recordScriptErrors(threadId, ui->pteGcodeArea->toPlainText(), analysis.diagnostics, true);
     ShowGScriptDiagnostics(analysis.diagnostics);
     if (analysis.hasErrors() || analysis.executableLineCount == 0)
     {
@@ -8176,7 +8318,7 @@ void RobotWindow::ImportGcodeFilesFromComputer()
 
 		if (QFile::copy(fileName, newFullName) == false)
 		{
-            SoftwareLog(QString("Can't import ") + fileName);
+            logProjectActivity(QString("Can't import ") + fileName);
 		}
     }
 
@@ -8270,10 +8412,83 @@ void RobotWindow::updateProgramTitle()
     m_programTitle->setToolTip(path.isEmpty() ? title : path);
 }
 
+void RobotWindow::logProjectActivity(const QString& message)
+{
+    recordActivity({message, ProjectName});
+}
+
+void RobotWindow::recordDeviceError(const QString& device, const QString& message)
+{
+    ActivityEntry event{message, ProjectName, device};
+    event.error = true;
+    recordActivity(event);
+}
+
+void RobotWindow::recordScriptErrors(int worker, const QString& source, const QList<GScriptDiagnostic>& diagnostics, bool validation)
+{
+    auto* script = GcodeScripts.value(worker);
+    if (!script) return;
+    if (validation) {
+        QStringList errors;
+        for (const auto& d : diagnostics)
+            if (d.severity == GScriptDiagnostic::Error)
+                errors << script->GetProgramPath() << QString::number(d.line) << d.message << source.section('\n', d.line - 1, d.line - 1);
+        if (errors == m_activityValidationErrors.value(worker)) return;
+        m_activityValidationErrors.insert(worker, errors);
+        emit ActivityLog::instance().resolved(ProjectName, {}, worker, true);
+        if (errors.isEmpty()) return;
+    }
+    const auto lines = source.split('\n');
+    for (const auto& diagnostic : diagnostics) {
+        if (diagnostic.severity != GScriptDiagnostic::Error) continue;
+        ActivityEntry event{diagnostic.message, ProjectName};
+        event.error = true;
+        event.worker = worker;
+        event.validation = validation;
+        event.file = script->GetProgramPath();
+        if (diagnostic.line > 0 && diagnostic.line <= lines.size()) {
+            event.line = diagnostic.line;
+            event.sourceLine = lines.at(diagnostic.line - 1);
+        }
+        recordActivity(event);
+    }
+}
+
+QString RobotWindow::openActivityTarget(const ActivityEntry& entry)
+{
+    if (entry.project != ProjectName) return tr("This event belongs to another project.");
+    if (!entry.device.isEmpty()) {
+        if (!m_devicePills || m_devicePills->indexOfDevice(entry.device) < 0)
+            return tr("This device is no longer in the project.");
+        setDeviceDockVisible(true, true);
+        selectInventoryDevice(entry.device);
+        return {};
+    }
+    auto* worker = GcodeScripts.value(entry.worker);
+    if (!worker || entry.line <= 0 || worker->GetProgramPath() != entry.file)
+        return tr("The original program is no longer open in this worker.");
+    ui->twModule->setCurrentWidget(m_programPage ? m_programPage : ui->tGcodeEditor);
+    if (m_programModes) m_programModes->setCurrentIndex(0);
+    ui->cbProgramThreadID->setCurrentIndex(entry.worker);
+    if (m_programEditorStack) m_programEditorStack->setCurrentIndex(1);
+    auto* editor = ui->pteGcodeArea;
+    const auto lines = editor->toPlainText().split('\n');
+    int line = entry.line;
+    if (line > lines.size() || lines.at(line - 1) != entry.sourceLine) {
+        if (entry.sourceLine.trimmed().isEmpty() || lines.count(entry.sourceLine) != 1)
+            return tr("The source has changed. Check the current Problems list.");
+        line = lines.indexOf(entry.sourceLine) + 1;
+    }
+    editor->goToLine(line);
+    editor->setFocus();
+    return {};
+}
+
 void RobotWindow::ValidateGScriptNow()
 {
     const GScriptAnalysisResult analysis = GScriptAnalyzer::analyze(
         ui->pteGcodeArea->toPlainText());
+    recordScriptErrors(ui->cbProgramThreadID->currentIndex(), ui->pteGcodeArea->toPlainText(), analysis.diagnostics, true);
     ShowGScriptDiagnostics(analysis.diagnostics);
     if (!gscriptValidationLabel)
         return;
@@ -8305,12 +8520,10 @@ void RobotWindow::ShowGScriptDiagnostics(QList<GScriptDiagnostic> diagnostics)
         const GScriptDiagnostic& diagnostic = diagnostics.at(row);
         diagnosticLines[diagnostic.line] = qMax(
             diagnosticLines.value(diagnostic.line, 0), int(diagnostic.severity));
-        const QColor color = diagnostic.severity == GScriptDiagnostic::Error
-            ? QColor("#ff6b6b")
-            : diagnostic.severity == GScriptDiagnostic::Warning
-                ? QColor("#f0b24a") : QColor("#73b7ff");
-        QTableWidgetItem* severityItem = new QTableWidgetItem(diagnostic.severityName());
-        severityItem->setForeground(color);
+        const QString severityRole = diagnostic.severity == GScriptDiagnostic::Error
+            ? QStringLiteral("danger") : diagnostic.severity == GScriptDiagnostic::Warning
+            ? QStringLiteral("warning") : QStringLiteral("info");
+        auto* severityItem = UiTheme::statusItem(diagnostic.severityName(), severityRole);
         QTableWidgetItem* messageItem = new QTableWidgetItem(diagnostic.message);
         messageItem->setToolTip(diagnostic.hint.isEmpty()
                                     ? diagnostic.message
@@ -8627,17 +8840,25 @@ void RobotWindow::UpdateRobotPositionToUI()
     EnablePositionUpdatingEvents();
 }
 
+void RobotWindow::updateVacuumControls()
+{
+    const QString robot = selectedDeviceName(DeviceManager::ROBOT);
+    const bool available = m_selectedRobotConnected && m_deviceCommandBroker &&
+        m_deviceCommandBroker->cellState() == "Ready" && m_reconnectingRobot != robot &&
+        !m_deviceCommandBroker->needsReconnect(robot) && !m_deviceCommandBroker->pendingCommandCount(robot);
+    const bool on = m_confirmedVacuum.value(robot);
+    for (auto* button : {ui->pbPump, ui->pbPumpX3}) {
+        button->setChecked(on);
+        button->setEnabled(available);
+        button->setToolTip(!m_confirmedVacuum.contains(robot) ? tr("Vacuum: no confirmed command") :
+                           on ? tr("Last confirmed vacuum command: ON") : tr("Last confirmed vacuum command: OFF"));
+    }
+}
+
 void RobotWindow::SetPump(bool value)
 {
-    emit Send(DeviceManager::ROBOT, QString("M360 E0"));
-	if (value == true)
-	{
-        emit Send(DeviceManager::ROBOT, QString("M03"));
-	}
-	else
-	{
-        emit Send(DeviceManager::ROBOT, QString("M05"));
-	}
+    if (m_selectedRobotConnected && m_deviceCommandBroker)
+        m_deviceCommandBroker->requestRobotVacuum(selectedDeviceName(DeviceManager::ROBOT), value);
 }
 
 void RobotWindow::SetLaser(bool value)
@@ -9306,7 +9527,7 @@ void RobotWindow::CalibrateEncoder()
     statusBar()->showMessage(
         tr("%1 calibrated: %2 mm/raw-unit").arg(ui->cbSelectedEncoder->currentText())
             .arg(scale, 0, 'g', 10), 7000);
-    SoftwareLog(tr("Encoder %1 calibration saved (scale=%2 mm/raw-unit)").arg(id).arg(scale, 0, 'g', 10));
+    logProjectActivity(tr("Encoder %1 calibration saved (scale=%2 mm/raw-unit)").arg(id).arg(scale, 0, 'g', 10));
 }
 
 float RobotWindow::applyEncoderCalibration(int id, float rawValue) const
@@ -9437,13 +9658,12 @@ void RobotWindow::StartContinuousCapture(bool isCheck)
         }
         CameraTimer.start(interval);
         showTrackedObjectList(false);
-        resumeDetectorView();
-        SoftwareLog(QStringLiteral("Preview started (%1 ms)").arg(interval));
+        logProjectActivity(QStringLiteral("Preview started (%1 ms)").arg(interval));
     } else {
         CameraTimer.stop();
         CameraInstance->cancelPeriodicCaptures();
         m_imagePipelineController->cancelPreview();
-        SoftwareLog(QStringLiteral("Preview paused"));
+        logProjectActivity(QStringLiteral("Preview paused"));
     }
     VariableManager::instance().updateVarScoped(ProjectName,
         ui->cbSelectedDetecting->currentText() + ".IsOpen", isCheck, VariableManager::Persistence::Runtime);
@@ -9492,7 +9712,7 @@ bool RobotWindow::loadVisionMedia(const QStringList& imageNames)
             opened = camera->OpenVideoFile(videoPath, requestedWidth, requestedHeight);
         }, Qt::BlockingQueuedConnection);
         if (!opened) {
-            SoftwareLog(QStringLiteral("Cannot open video file: %1").arg(videoPath));
+            logProjectActivity(QStringLiteral("Cannot open video file: %1").arg(videoPath));
             return false;
         }
         m_detectorUsesVideo=true;
@@ -9555,7 +9775,6 @@ bool RobotWindow::loadVisionMedia(const QStringList& imageNames)
 
 //        CameraInstance->CaptureImage = ImageTool::QImageToCvMat(qImage, true);
         QMetaObject::invokeMethod(CameraInstance, &Camera::GeneralCapture, Qt::QueuedConnection);
-        ui->pbStartAcquisition->setChecked(true);
         StartContinuousCapture(true);
     }
     return true;
@@ -9567,7 +9786,6 @@ void RobotWindow::StopCapture()
         disconnectLocalCamera();
     else if (!m_detectorCamera) {
         CameraTimer.stop();
-        ui->pbStartAcquisition->setChecked(false);
     }
 }
 
@@ -9582,7 +9800,7 @@ void RobotWindow::OpenColorFilterWindow()
     const auto available = [this, key, epoch] {
         return !key.isEmpty() && key == sceneVisionKey() && epoch == m_cameraInputEpoch &&
                !m_detectorBackend.isEmpty() && m_detectorBackend != QStringLiteral("Offline") &&
-               ui->cbDetectingAlgorithm->currentText() != QStringLiteral("External Script") &&
+               !usesExternalVision(ui->cbDetectingAlgorithm->currentText()) &&
                cameraEditsAllowed() && !m_detectorTracking;
     };
     if (!ParameterPanel || !m_imagePipelineController || !available()) {
@@ -9685,7 +9903,7 @@ void RobotWindow::onMappingMatrixUpdated(QMatrix matrix)
         prefix + QStringLiteral("Calibration.Mapping.IsValid"), true);
     storeSceneVision(matrix, true, tr("Calibrated detector area"));
 
-    SoftwareLog(QString("Mapping matrix updated for %1").arg(detectingKey));
+    logProjectActivity(QString("Mapping matrix updated for %1").arg(detectingKey));
 }
 
 void RobotWindow::SelectObjectDetectingAlgorithm(int algorithm)
@@ -9697,7 +9915,8 @@ void RobotWindow::SelectObjectDetectingAlgorithm(int algorithm)
     QString text = ui->cbDetectingAlgorithm->itemText(algorithm);
 
     QString prefix = ProjectName + "." + ui->cbSelectedDetecting->currentText() + ".";
-    VariableManager::instance().updateVar(prefix + "DetectAlgorithm",text);
+    if (!m_restoringCameraMapping)
+        VariableManager::instance().updateVar(prefix + "DetectAlgorithm", text);
 
     if (m_imagePipelineController)
     {
@@ -9716,6 +9935,24 @@ void RobotWindow::SelectObjectDetectingAlgorithm(int algorithm)
 
         // Apply current circle parameters
         UpdateCircleParameters();
+    }
+    if (m_yoloPanel) {
+        const bool yolo = text == "YOLO";
+        if (yolo && ui->pbRunExternalScript->isChecked())
+            ui->pbRunExternalScript->click();
+        const auto job = yolo ? ui->cbSelectedDetecting->currentText() : QString();
+        QJsonObject rules;
+        if (yolo) {
+            const auto& vars = VariableManager::instance();
+            const auto saved = vars.getVarScoped(ProjectName, job + ".YOLO.PickRules", QString()).toString();
+            rules = QJsonDocument::fromJson(saved.toUtf8()).object();
+            if (saved.isEmpty() && vars.getVarScoped(ProjectName, job + ".YOLO.RectangleEdges", false).toBool())
+                rules.insert("default", "rectangle");
+        }
+        m_imagePipelineController->setYoloPickRules(rules);
+        m_yoloPanel->selectJob(job, yolo ? VariableManager::instance().getVar(
+            prefix + "YOLO.Model", QString()).toString() : QString(),
+            yolo ? VariableManager::instance().getVar(prefix + "YOLO.ConfidencePercent", 25).toInt() : 25, rules);
     }
     if (text == "External Script")
     {
@@ -10975,31 +11212,19 @@ void RobotWindow::TerminalTransmit()
 
 void RobotWindow::RunExternalScript()
 {
-    // Ki?m tra button state d? quy?t d?nh action
     if (ui->pbRunExternalScript->isChecked()) {
-        // Button du?c check - start Python script
-        QString pythonPath = ui->lePythonUrl->text();
-        
-        if (pythonPath.isEmpty()) {
-            // Kh�ng c� path, uncheck button
-            ui->pbRunExternalScript->setChecked(false);
-            qDebug() << "No Python script path specified";
-            return;
-        }
-        
-        runPythonFile(pythonPath);
-    } else {
-        QPointer<QProcess> runningProcess(process);
-        if (runningProcess && runningProcess->state() == QProcess::Running) {
-            setExternalVisionStatus(QStringLiteral("STOPPING SCRIPT"), QString(),
-                                    QStringLiteral("#e0a030"));
-            runningProcess->terminate();
-            if (runningProcess && !runningProcess->waitForFinished(3000)) {
-                runningProcess->kill();
-                runningProcess->waitForFinished(1000);
-            }
-        }
+        runPythonFile(ui->lePythonUrl->text());
+        return;
     }
+    if (!process || process->state() == QProcess::NotRunning)
+        return;
+    ui->pbRunExternalScript->setEnabled(false);
+    setExternalVisionStatus(QStringLiteral("STOPPING SCRIPT"), {}, QStringLiteral("warning"));
+    process->terminate();
+    QTimer::singleShot(3000, process, [child = process]() {
+        if (child->state() != QProcess::NotRunning)
+            child->kill();
+    });
 }
 
 void RobotWindow::OpenExternalScriptFolder()
@@ -11055,7 +11280,7 @@ void RobotWindow::OpenExternalVisionGuide()
     }
 
     QDialog dialog(this);
-    dialog.setWindowTitle(tr("External Vision — Setup and DXV1 protocol"));
+    dialog.setWindowTitle(tr("External Vision — Setup and DXV2 protocol"));
     dialog.resize(920, 720);
     QVBoxLayout* layout = new QVBoxLayout(&dialog);
     QTextBrowser* browser = new QTextBrowser(&dialog);
@@ -11080,7 +11305,7 @@ void RobotWindow::OpenExternalVisionExample()
     if (example.isEmpty()) {
         QMessageBox::warning(
             this, tr("External Vision"),
-            tr("The DXV1 example folder was not found. Reinstall the script-example component."));
+            tr("The DXV2 example folder was not found. Reinstall the script-example component."));
         return;
     }
     QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(example).absolutePath()));
@@ -11582,7 +11807,7 @@ void RobotWindow::openPositionVariableDialog()
         VariableManager::instance().scheduleSave();
         insertOrUpdatePositionDeclaration(varName, vector);
         m_lastPositionVariableName = varName;
-        SoftwareLog(QString("Saved %1 = (%2, %3, %4)")
+        logProjectActivity(QString("Saved %1 = (%2, %3, %4)")
                         .arg(varName)
                         .arg(vector.x(), 0, 'f', 3)
                         .arg(vector.y(), 0, 'f', 3)
@@ -11743,7 +11968,7 @@ void RobotWindow::runPythonFile(QString filePath)
         ui->pbRunExternalScript->setChecked(false);
         setExternalVisionStatus(QStringLiteral("SCRIPT NOT FOUND"),
                                 ui->lePythonUrl->text().trimmed(),
-                                QStringLiteral("#ef5350"));
+                                QStringLiteral("danger"));
         QMessageBox::warning(this, tr("External Vision"),
                              tr("Detector script not found:\n%1")
                                  .arg(ui->lePythonUrl->text().trimmed()));
@@ -11757,63 +11982,75 @@ void RobotWindow::runPythonFile(QString filePath)
     const QString host = ConnectionManager->hostAddress;
     const QString port = QString::number(ConnectionManager->Server->serverPort());
     const QStringList arguments = {
+        QStringLiteral("-B"),  // Bundled detector modules live inside the signed application.
         fileInfo.absoluteFilePath(),
         QStringLiteral("--host"), host,
         QStringLiteral("--port"), port
     };
 
-    // N?u qu� tr�nh ch?y file python d� t?n t?i th� t?t n�
-    QPointer<QProcess> previousProcess(process);
-    if (previousProcess && previousProcess->state() == QProcess::Running) {
-        previousProcess->terminate();
-        if (previousProcess && !previousProcess->waitForFinished(3000)) {
-            previousProcess->kill();
-            previousProcess->waitForFinished(1000);
-        }
+    if (process && process->state() != QProcess::NotRunning)
+        return;
+    if (!ConnectionManager->Server->isListening()) {
+        ui->pbRunExternalScript->setChecked(false);
+        setExternalVisionStatus(QStringLiteral("SCRIPT ERROR"), tr("Start the socket server first."),
+                                QStringLiteral("danger"));
+        return;
     }
-
-    if (process != nullptr && process->state() == QProcess::NotRunning) {
-        process->deleteLater();
-        process = nullptr;
-    }
-
     process = new QProcess(this);
     QProcess* launchedProcess = process;
     launchedProcess->setWorkingDirectory(fileInfo.absolutePath());
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
     environment.insert(QStringLiteral("DELTAX_PROJECT"), ProjectName);
-    environment.insert(QStringLiteral("DELTAX_IMAGE_SOURCE"), ui->cbImageSource->currentText());
-    environment.insert(QStringLiteral("DELTAX_MODEL_PATH"), getModelPath());
+    environment.insert(QStringLiteral("DELTAX_IMAGE_SOURCE"), QStringLiteral("Processed Image"));
+    const QString sdk = resolveExternalVisionFile(QStringLiteral("script-example/deltax_vision.py"));
+    if (!sdk.isEmpty()) {
+        QString modulePath = QFileInfo(sdk).absolutePath();
+        const QString existing = environment.value(QStringLiteral("PYTHONPATH"));
+        if (!existing.isEmpty())
+            modulePath += QDir::listSeparator() + existing;
+        environment.insert(QStringLiteral("PYTHONPATH"), modulePath);
+    }
+    if (environment.value(QStringLiteral("DELTAX_MODEL_PATH")).isEmpty()) {
+        const QString model = getModelPath();
+        if (!model.isEmpty())
+            environment.insert(QStringLiteral("DELTAX_MODEL_PATH"), model);
+    }
     environment.insert(QStringLiteral("DELTAX_OBJECT_WIDTH"), ui->leWRec->text());
     environment.insert(QStringLiteral("DELTAX_OBJECT_HEIGHT"), ui->leLRec->text());
     launchedProcess->setProcessEnvironment(environment);
 
-    connect(launchedProcess, &QProcess::started, this, [this, fileInfo]() {
+    connect(launchedProcess, &QProcess::started, this, [this, launchedProcess, fileInfo]() {
+        if (!ui->pbRunExternalScript->isChecked()) {
+            launchedProcess->terminate();
+            return;
+        }
         setExternalVisionStatus(QStringLiteral("SCRIPT RUNNING"), fileInfo.fileName(),
-                                QStringLiteral("#42a5f5"));
-        SoftwareLog(QStringLiteral("External Vision script started: ") +
+                                QStringLiteral("info"));
+        logProjectActivity(QStringLiteral("External Vision script started: ") +
                     fileInfo.absoluteFilePath());
     });
     connect(launchedProcess, &QProcess::readyReadStandardOutput, this,
-            [launchedProcess]() {
+            [this, launchedProcess]() {
         const QString output = QString::fromUtf8(launchedProcess->readAllStandardOutput()).trimmed();
         if (!output.isEmpty())
-            SoftwareLog(QStringLiteral("External Vision: ") + output);
+            logProjectActivity(QStringLiteral("External Vision: ") + output);
     });
     connect(launchedProcess, &QProcess::readyReadStandardError, this,
-            [launchedProcess]() {
+            [this, launchedProcess]() {
         const QString output = QString::fromUtf8(launchedProcess->readAllStandardError()).trimmed();
         if (!output.isEmpty())
-            SoftwareLog(QStringLiteral("External Vision stderr: ") + output);
+            logProjectActivity(QStringLiteral("External Vision stderr: ") + output);
     });
     connect(launchedProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, [this, launchedProcess](int exitCode, QProcess::ExitStatus exitStatus) {
+        const bool stopping = !ui->pbRunExternalScript->isEnabled();
+        ui->pbRunExternalScript->setEnabled(true);
         const QString detail = tr("Exit code %1 (%2)")
             .arg(exitCode)
             .arg(exitStatus == QProcess::NormalExit ? tr("normal") : tr("crashed"));
-        setExternalVisionStatus(QStringLiteral("SCRIPT STOPPED"), detail,
-                                exitCode == 0 ? QStringLiteral("#e0a030")
-                                              : QStringLiteral("#ef5350"));
+        setExternalVisionStatus(QStringLiteral("SCRIPT STOPPED"), stopping ? QString() : detail,
+                                stopping || exitCode == 0 ? QStringLiteral("warning")
+                                              : QStringLiteral("danger"));
         ui->pbRunExternalScript->setChecked(false);
         if (process == launchedProcess)
             process = nullptr;
@@ -11821,11 +12058,14 @@ void RobotWindow::runPythonFile(QString filePath)
     });
     connect(launchedProcess, &QProcess::errorOccurred, this,
             [this, launchedProcess](QProcess::ProcessError processError) {
+        if (processError == QProcess::Crashed && !ui->pbRunExternalScript->isEnabled())
+            return;
         setExternalVisionStatus(QStringLiteral("SCRIPT ERROR"),
                                 launchedProcess->errorString(),
-                                QStringLiteral("#ef5350"));
+                                QStringLiteral("danger"));
         ui->pbRunExternalScript->setChecked(false);
         if (processError == QProcess::FailedToStart) {
+            ui->pbRunExternalScript->setEnabled(true);
             if (process == launchedProcess)
                 process = nullptr;
             launchedProcess->deleteLater();
@@ -11833,42 +12073,22 @@ void RobotWindow::runPythonFile(QString filePath)
     });
 
     setExternalVisionStatus(QStringLiteral("STARTING SCRIPT"), fileInfo.fileName(),
-                            QStringLiteral("#42a5f5"));
+                            QStringLiteral("info"));
     launchedProcess->start(pythonExePath, arguments);
 }
 
 QString RobotWindow::getModelPath()
 {
-    // 1. Ki?m tra t? setting tru?c
-    QSettings settings;
-    QString savedModelPath = settings.value("ExternalScript/ModelPath", "").toString();
-    if (!savedModelPath.isEmpty() && QFile::exists(savedModelPath)) {
-        return savedModelPath;
+    const QString saved = QSettings().value(QStringLiteral("ExternalScript/ModelPath")).toString();
+    if (QFileInfo(saved).isFile())
+        return QFileInfo(saved).absoluteFilePath();
+    for (const auto& path : {"models/best.pt", "models/yolov8n.pt", "models/model.pt",
+                             "script-example/best.pt", "script-example/yolov8n.pt", "best.pt"}) {
+        const QString model = resolveExternalVisionFile(QString::fromLatin1(path));
+        if (QFileInfo(model).isFile())
+            return model;
     }
-    
-    // 2. T? d?ng detect t? project folder
-    QStringList possiblePaths = {
-        "models/best.pt",           // Relative to app directory
-        "models/yolov8n.pt",        // Common YOLO model
-        "models/model.pt",          // Generic model name
-        "script-example/best.pt",   // In script example folder
-        "../models/best.pt",        // Parent directory
-        "./best.pt"                 // Current directory
-    };
-    
-    QString appDirPath = QCoreApplication::applicationDirPath();
-    
-    for (const QString& relativePath : possiblePaths) {
-        QString fullPath = QDir(appDirPath).absoluteFilePath(relativePath);
-        if (QFile::exists(fullPath)) {
-            qDebug() << "Found model at:" << fullPath;
-            return fullPath;
-        }
-    }
-    
-    // 3. Fallback - return empty ho?c default path
-    qDebug() << "No model file found, using default path";
-    return "models/best.pt"; // Default fallback
+    return {};
 }
 
 void RobotWindow::OpenLoadingPopup()
@@ -11888,7 +12108,7 @@ void RobotWindow::CloseLoadingPopup()
 
 void RobotWindow::ProcessJoystickButton(const QJoystickButtonEvent& event)
 {
-//    SoftwareLog(QString::number(event.button) + ": " + ((event.pressed == true)?"1":"0") + "\n");
+//    logProjectActivity(QString::number(event.button) + ": " + ((event.pressed == true)?"1":"0") + "\n");
 
     if (event.pressed == true)
     {
@@ -11938,7 +12158,7 @@ void RobotWindow::ProcessJoystickAxis(const QJoystickAxisEvent &event)
 {
     if (abs(event.value) < 0.2f)
         return;
-    SoftwareLog(QString::number(event.axis) + ": " + QString::number(event.value) + "\n");
+    logProjectActivity(QString::number(event.axis) + ": " + QString::number(event.value) + "\n");
 
     switch(event.axis)
     {
@@ -11959,7 +12179,7 @@ void RobotWindow::ProcessJoystickAxis(const QJoystickAxisEvent &event)
 
 void RobotWindow::ProcessJoystickPOV(const QJoystickPOVEvent &event)
 {
-//    SoftwareLog(QString::number(event.pov) + ": " + QString::number(event.angle) + "\n");
+//    logProjectActivity(QString::number(event.pov) + ": " + QString::number(event.angle) + "\n");
 
     switch (event.angle)
     {
@@ -12069,11 +12289,9 @@ RobotPara RobotWindow::getSafeRobotParameters() const
 
 void RobotWindow::updateCameraInfoDisplay()
 {
-    const int width = m_calibrationFrame.cols;
-    const int height = m_calibrationFrame.rows;
-    
-    ui->lbMatSize->setText(width > 0 && height > 0
-        ? QStringLiteral("%1 × %2").arg(width).arg(height) : QString());
+    const auto size = ui->gvImageViewer->GetImageSize();
+    ui->lbMatSize->setText(size.isEmpty() ? QString()
+        : QStringLiteral("%1 × %2").arg(size.width()).arg(size.height()));
     ui->lbDisplayRatio->setText(QStringLiteral("%1%").arg(qRound(ui->gvImageViewer->GetRatio() * 100)));
 }
 
@@ -12083,7 +12301,7 @@ void RobotWindow::handleLogMessage(QString message)
 {
     // Display log message in software log with GScript prefix
     QString logEntry = QString("[GScript] %1").arg(message);
-    SoftwareLog(logEntry);
+    logProjectActivity(logEntry);
 }
 
 void RobotWindow::paintEvent(QPaintEvent *event)
@@ -12159,7 +12377,7 @@ void RobotWindow::updateIndustrialCameraAvailability()
                         industrialCameraBackendStatus);
     VariableManager::instance().updateBatchScoped(ProjectName, backendState);
 
-    SoftwareLog(QStringLiteral("Camera backend: %1")
+    logProjectActivity(QStringLiteral("Camera backend: %1")
                     .arg(industrialCameraBackendStatus));
 }
 
@@ -12207,7 +12425,7 @@ void RobotWindow::connectPluginSignals(DeltaXPlugin* plugin)
                     plugin, &DeltaXPlugin::RequestCapture);
             
             qDebug() << "Connected IndustrialCamera plugin signals";
-            SoftwareLog("Plugin System: Connected IndustrialCamera plugin signals");
+            logProjectActivity("Plugin System: Connected IndustrialCamera plugin signals");
         }
         // Add other plugin connections here as needed
         
@@ -12635,16 +12853,16 @@ void RobotWindow::exportObjectData()
 
 void RobotWindow::Jogging(QChar axis, float increment)
 {
-    const QString device = selectedDeviceName(DeviceManager::ROBOT);
-    if (m_remoteControl && m_remoteControl->ownsJog(device)) return;
-    if (increment == 0) m_localJogDevices.remove(device);
-    else m_localJogDevices.insert(device);
-    if (axis == QLatin1Char('X'))
-        emit Send(DeviceManager::ROBOT, QStringLiteral("jogging (%1, 0, 0)").arg(increment));
-    else if (axis == QLatin1Char('Y'))
-        emit Send(DeviceManager::ROBOT, QStringLiteral("jogging (0, %1, 0)").arg(increment));
-    else if (axis == QLatin1Char('Z'))
-        emit Send(DeviceManager::ROBOT, QStringLiteral("jogging (0, 0, %1)").arg(increment));
+    if (!m_deviceCommandBroker) return;
+    const bool stopping = increment == 0;
+    const QString device = stopping ? m_localJogDevice : selectedDeviceName(DeviceManager::ROBOT);
+    if (device.isEmpty() || (!stopping && m_remoteControl && m_remoteControl->ownsJog(device))) return;
+    const QString command = QStringLiteral("jogging (%1, %2, %3)")
+        .arg(axis == 'X' ? increment : 0).arg(axis == 'Y' ? increment : 0).arg(axis == 'Z' ? increment : 0);
+    if (stopping) m_localJogDevice.clear();
+    else m_localJogDevice = device;
+    m_deviceCommandBroker->Submit(QStringLiteral("manual/ui"), device, command,
+                                  DeviceCommandBroker::Origin::Manual, true, manualCommandTimeoutMs(device, command));
 }
 
 // ========== CONVEYOR VISUALIZATION IMPLEMENTATION ==========
@@ -12662,23 +12880,23 @@ void RobotWindow::setupConveyorVisualization()
     conveyorViz->setConveyorBounds(-400, 400, -800, 800);
     
     
-    SoftwareLog("Conveyor visualization setup completed");
+    logProjectActivity("Conveyor visualization setup completed");
 }
 
 // ========== OBJECT MANAGEMENT IMPLEMENTATIONS ==========
 
 void RobotWindow::AddObjectAtPosition()
 {
-    SoftwareLog("AddObjectAtPosition() called");
+    logProjectActivity("AddObjectAtPosition() called");
     
     // Check if TrackingManager is available
     if (!TrackingManagerInstance) {
-        SoftwareLog("Error: TrackingManagerInstance is null");
+        logProjectActivity("Error: TrackingManagerInstance is null");
         return;
     }
     
     if (TrackingManagerInstance->Trackings.isEmpty()) {
-        SoftwareLog("Error: No tracking instances available");
+        logProjectActivity("Error: No tracking instances available");
         return;
     }
     
@@ -12692,7 +12910,7 @@ void RobotWindow::AddObjectAtPosition()
     if (width <= 0) width = 20.0f;
     if (height <= 0) height = 40.0f;
     
-    SoftwareLog(QString("Input values: x=%1, y=%2, w=%3, h=%4").arg(x).arg(y).arg(width).arg(height));
+    logProjectActivity(QString("Input values: x=%1, y=%2, w=%3, h=%4").arg(x).arg(y).arg(width).arg(height));
     
     const int selectedEncoderID = detectorTrackingTarget();
     if (selectedEncoderID < 0) {
@@ -12713,26 +12931,26 @@ void RobotWindow::AddObjectAtPosition()
     
     // Add object to tracking instance
     QString listName = TrackingManagerInstance->Trackings.at(selectedEncoderID)->GetListName();
-    SoftwareLog(QString("Adding object to tracking list: %1").arg(listName));
+    logProjectActivity(QString("Adding object to tracking list: %1").arg(listName));
     
     TrackingManagerInstance->AddObjectToTracking(listName, object);
     
-    SoftwareLog(QString("Object added at position (%1, %2) with size %3x%4mm to list '%5'")
+    logProjectActivity(QString("Object added at position (%1, %2) with size %3x%4mm to list '%5'")
                 .arg(x).arg(y).arg(width).arg(height).arg(listName));
 }
 
 void RobotWindow::AddRandomObject()
 {
-    SoftwareLog("AddRandomObject() called - starting random object generation");
+    logProjectActivity("AddRandomObject() called - starting random object generation");
     
     // Check if TrackingManager is available
     if (!TrackingManagerInstance) {
-        SoftwareLog("Error: TrackingManagerInstance is null");
+        logProjectActivity("Error: TrackingManagerInstance is null");
         return;
     }
     
     if (TrackingManagerInstance->Trackings.isEmpty()) {
-        SoftwareLog("Error: No tracking instances available");
+        logProjectActivity("Error: No tracking instances available");
         return;
     }
     
@@ -12750,7 +12968,7 @@ void RobotWindow::AddRandomObject()
     float height = sizeDist(generator);
     int angle = angleDist(generator);
     
-    SoftwareLog(QString("Generated random values: x=%1, y=%2, w=%3, h=%4, angle=%5")
+    logProjectActivity(QString("Generated random values: x=%1, y=%2, w=%3, h=%4, angle=%5")
                 .arg(x, 0, 'f', 1).arg(y, 0, 'f', 1).arg(width, 0, 'f', 1).arg(height, 0, 'f', 1).arg(angle));
     
     // Update UI fields to show generated values
@@ -12770,11 +12988,11 @@ void RobotWindow::AddRandomObject()
     ObjectInfo object(-1, 0, position, width, height, angle);
     
     QString listName = TrackingManagerInstance->Trackings.at(selectedEncoderID)->GetListName();
-    SoftwareLog(QString("Adding object to tracking list: %1").arg(listName));
+    logProjectActivity(QString("Adding object to tracking list: %1").arg(listName));
     
     TrackingManagerInstance->AddObjectToTracking(listName, object);
     
-    SoftwareLog(QString("Random object added at (%1, %2) with size %3x%4mm to list '%5'")
+    logProjectActivity(QString("Random object added at (%1, %2) with size %3x%4mm to list '%5'")
                 .arg(x, 0, 'f', 1).arg(y, 0, 'f', 1).arg(width, 0, 'f', 1).arg(height, 0, 'f', 1).arg(listName));
 }
 
@@ -12790,5 +13008,5 @@ void RobotWindow::ClearAllTrackedObjects()
     ui->leAddObjectX->clear();
     ui->leAddObjectY->clear();
     
-    SoftwareLog("All tracked objects cleared");
+    logProjectActivity("All tracked objects cleared");
 }

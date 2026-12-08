@@ -7,6 +7,7 @@
 #include <QRegularExpression>
 #include <QFutureWatcher>
 #include <QPointer>
+#include <QPainter>
 #include <QtConcurrentRun>
 #include <algorithm>
 #include <utility>
@@ -152,9 +153,31 @@ void ImagePipelineController::connectPipeline()
                 this, &ImagePipelineController::inputMappingMatrix);
 }
 
-void ImagePipelineController::configureTools(QVector<DetectorTools::Tool> tools)
+QPolygonF ImagePipelineController::pickRoiPixels(QRectF bounds) const
+{
+    if (!bounds.isValid() || !m_mappingValid) return {};
+    bool ok = false;
+    const auto inverse = m_pickTransform.inverted(&ok);
+    if (!ok) return {};
+    QPolygonF pixels;
+    double firstDivisor = 0;
+    for (auto p : {bounds.topLeft(), bounds.topRight(), bounds.bottomRight(), bounds.bottomLeft()}) {
+        const double divisor = inverse.m13()*p.x() + inverse.m23()*p.y() + inverse.m33();
+        if (pixels.isEmpty()) firstDivisor = divisor;
+        if (!std::isfinite(divisor) || firstDivisor * divisor <= 0) return {};
+        auto pixel = inverse.map(p);
+        if (!std::isfinite(pixel.x()) || !std::isfinite(pixel.y()) ||
+            std::abs(pixel.x()) > 1e6 || std::abs(pixel.y()) > 1e6) return {};
+        if (m_mappingNegativeY) pixel.setY(-pixel.y());
+        pixels << pixel;
+    }
+    return pixels;
+}
+
+void ImagePipelineController::configureTools(QVector<DetectorTools::Tool> tools, QRectF pickRoi)
 {
     m_tools = std::move(tools);
+    m_pickRoi = pickRoi;
     resetFrameJobs(tr("Detector tools changed"));
 }
 
@@ -210,6 +233,14 @@ void ImagePipelineController::configureAutoResize(bool enabled)
     }
 }
 
+void ImagePipelineController::setYoloPickRules(const QJsonObject& rules)
+{
+    if (m_yoloPickRules == rules)
+        return;
+    m_yoloPickRules = rules;
+    resetFrameJobs(tr("Pick rules changed"));
+}
+
 void ImagePipelineController::configureAlgorithm(const QString& name, SocketConnectionManager* manager)
 {
     if (name != m_algorithmName)
@@ -218,7 +249,7 @@ void ImagePipelineController::configureAlgorithm(const QString& name, SocketConn
     disconnect(m_externalDetections);
     disconnect(m_externalFailure);
     disconnect(m_externalStatus);
-    if (name == "External Script" && manager) {
+    if (usesExternalVision(name) && manager) {
         m_externalDetections = connect(manager, &SocketConnectionManager::externalDetectionsReceived,
                                        this, &ImagePipelineController::inputExternalDetections);
         m_externalFailure = connect(manager, &SocketConnectionManager::externalVisionFrameFailed,
@@ -487,7 +518,7 @@ void ImagePipelineController::inputColorFilterInvert(bool inverted)
 void ImagePipelineController::inputVisibleObjects(QVector<Object> objects)
 {
     // Uncorrelated legacy image detections may update a preview, not tracking.
-    if (m_algorithmName == "External Script" && !m_frameInFlight) {
+    if (usesExternalVision(m_algorithmName) && !m_frameInFlight) {
         QList<QPolygonF> overlay;
         for (auto& object : objects)
             overlay.append(object.ToPolygon());
@@ -574,7 +605,8 @@ void ImagePipelineController::finishActiveFrame()
     auto display = std::exchange(m_processedDetectorImage, QPixmap{});
     m_frameTimeout.stop();
     m_frameInFlight = false;
-    m_awaitingExternal = false;
+    if (std::exchange(m_awaitingExternal, false))
+        emit externalFrameFinished(frame.frameId, frame.requestId, frame.trackingId);
     if (!display.isNull())
         emit detectorViewReady({std::move(display), {}, {}});
     emit frameFinished(frame);
@@ -605,9 +637,9 @@ void ImagePipelineController::acceptProcessedImage(VisionFrame frame)
     if (!isActive(frame))
         return;
     m_processedDetectorImage = image;
-    if (m_algorithmName == "External Script") {
+    if (usesExternalVision(m_algorithmName)) {
         m_awaitingExternal = true;
-        emit externalFrameReady(frame);
+        emit externalFrameReady(frame, m_algorithmName == "YOLO" ? m_yoloConfidencePercent : -1, m_yoloPickRules);
     } else if (m_algorithmName == QLatin1String(DetectorTools::Mode)) {
         if (!frame.feedsTracking() && !frame.isDetectionRequest() &&
             std::none_of(m_tools.cbegin(), m_tools.cend(), [](const auto& tool) { return tool.enabled; })) {
@@ -619,6 +651,17 @@ void ImagePipelineController::acceptProcessedImage(VisionFrame frame)
             rejectFrame(frame, tr("Detector tools are still processing the previous frame"));
             finishActiveFrame();
             return;
+        }
+        const auto region = pickRoiPixels(m_pickRoi);
+        if (!m_pickRoi.isNull()) {
+            if (region.isEmpty()) {
+                rejectFrame(frame, tr("Calibrate XY to enable the pick ROI"));
+                finishActiveFrame();
+                return;
+            }
+            QPainter painter(&m_processedDetectorImage);
+            painter.setPen(QPen(QColor("#23c9c0"), 2, Qt::DashLine));
+            painter.drawPolygon(region);
         }
         m_toolsInFlight = true;
         auto* worker = new QFutureWatcher<DetectorTools::Result>(this);
@@ -640,8 +683,8 @@ void ImagePipelineController::acceptProcessedImage(VisionFrame frame)
             detections.objects = std::move(result.objects);
             completeDetections(std::move(detections), std::move(result.outlines));
         });
-        worker->setFuture(QtConcurrent::run([image = frame.image, tools = m_tools] {
-            return DetectorTools::run(image, tools);
+        worker->setFuture(QtConcurrent::run([image = frame.image, tools = m_tools, region] {
+            return DetectorTools::run(image, tools, region);
         }));
     } else {
         enqueueFrame(m_colorFilterNode, std::move(frame));
@@ -651,7 +694,7 @@ void ImagePipelineController::acceptProcessedImage(VisionFrame frame)
 void ImagePipelineController::acceptLocalObjects(VisionFrame frame, QVector<Object> objects,
                                                  QList<QPolygonF> overlay)
 {
-    if (!isActive(frame) || m_awaitingExternal || m_algorithmName == "External Script")
+    if (!isActive(frame) || m_awaitingExternal || usesExternalVision(m_algorithmName))
         return;
     emit detectorOverlayReady(overlay);
     VisionDetections result;
@@ -680,29 +723,45 @@ void ImagePipelineController::inputExternalDetections(VisionDetections detection
         return;
     }
     QList<QPolygonF> overlay;
+    QList<DetectionBoxOverlay> labels;
     if (detections.coordinateSpace.trimmed().toLower() == "image") {
-        for (const auto& object : detections.objects) {
-            cv::Point2f corners[4];
-            cv::RotatedRect(cv::Point2f(object.center.x(), object.center.y()),
-                            cv::Size2f(float(object.height), float(object.width)),
-                            float(object.angle)).points(corners);
-            QPolygonF outline;
-            for (auto corner : corners)
-                outline << QPointF(corner.x, corner.y);
-            overlay.append(outline);
-        }
+        const auto appendBox = [&](const ObjectInfo& object, bool rejected) {
+            QPolygonF outline = object.imageCorners;
+            if (outline.isEmpty()) {
+                cv::Point2f corners[4];
+                cv::RotatedRect(cv::Point2f(object.center.x(), object.center.y()),
+                                cv::Size2f(float(object.height), float(object.width)),
+                                float(object.angleDirected ? 0.0 : object.angle)).points(corners);
+                for (auto corner : corners)
+                    outline << QPointF(corner.x, corner.y);
+            }
+            if (!rejected)
+                overlay.append(outline);
+            if (m_algorithmName == "YOLO")
+                labels.append({outline, object.label.isEmpty() ? tr("Class %1").arg(object.type)
+                                                               : object.label,
+                               object.confidence, rejected, object.angleDirected, object.imageHeading,
+                               rejected ? std::nullopt : std::optional<QPointF>(object.center.toPointF()),
+                               object.rejectionReason});
+        };
+        for (const auto& object : detections.objects)
+            appendBox(object, false);
+        for (const auto& object : detections.previewRejected)
+            appendBox(object, true);
         emit detectorOverlayReady(overlay);
     }
-    completeDetections(std::move(detections), std::move(overlay));
+    detections.previewRejected.clear();
+    completeDetections(std::move(detections), std::move(overlay), std::move(labels));
 }
 
-void ImagePipelineController::completeDetections(VisionDetections detections, QList<QPolygonF> outlines)
+void ImagePipelineController::completeDetections(VisionDetections detections, QList<QPolygonF> outlines,
+                            QList<DetectionBoxOverlay> boxLabels)
 {
     const auto frame = m_activeFrame;
     // The operator sees a frame and its image-space observations together.
     // The tracking route below owns the conversion to conveyor coordinates.
     emit detectorViewReady({std::exchange(m_processedDetectorImage, QPixmap{}),
-                            detections, std::move(outlines)});
+                            detections, std::move(outlines), std::move(boxLabels)});
     if (!isActive(frame))
         return;
     if (frame.isDetectionRequest()) {
@@ -735,8 +794,15 @@ void ImagePipelineController::completeDetections(VisionDetections detections, QL
             list.insert(key + "Type", object.type);
             list.insert(key + "Label", object.label.isNull() ? QStringLiteral("") : object.label);
             list.insert(key + "AngleKnown", object.angleKnown);
+            list.insert(key + "AngleDirected", object.angleDirected);
             if (object.angleKnown) list.insert(key + "A", object.angle);
             list.insert(key + "Ignored", false);
+        }
+        const bool hasRoi = m_algorithmName == QLatin1String(DetectorTools::Mode) && m_pickRoi.isValid();
+        list.insert("PickRoi", hasRoi);
+        if (hasRoi) {
+            list.insert("MinX", m_pickRoi.left()); list.insert("MaxX", m_pickRoi.right());
+            list.insert("MinY", m_pickRoi.top()); list.insert("MaxY", m_pickRoi.bottom());
         }
         list.insert("Count", count);
         list.insert("Ambiguous", ambiguous);

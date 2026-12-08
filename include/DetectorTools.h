@@ -32,5 +32,5 @@ struct Result {
 QVector<Tool> load(const QVariant& settings);
 QVariantList save(const QVector<Tool>& tools);
 bool sample(Tool& tool, const cv::Mat& image, const QRect& box);
-Result run(const cv::Mat& image, const QVector<Tool>& tools);
+Result run(const cv::Mat& image, const QVector<Tool>& tools, const QPolygonF& region = {});
 }

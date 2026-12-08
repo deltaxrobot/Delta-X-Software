@@ -4,12 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Delta X Web Control</title>
+<link rel="stylesheet" href="/web/control-theme.css">
 <style>
 :root{
-    color-scheme:light;font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;
-    --bg:#eeefec;--card:#fcfcf9;--input:#f5f6f2;--line:#bbc6c0;
-    --fg:#19282b;--muted:#485852;--blue:#145c63;--blue-bg:#ddebe6;
-    --green:#245835;--green-bg:#dfedcf;--warn:#744310;--error:#962e25;
+    font:16px/1.45 var(--dx-font);
+    --bg:var(--dx-window);--card:var(--dx-surface);--input:var(--dx-surface);--line:var(--dx-border);
+    --fg:var(--dx-text);--muted:var(--dx-muted);--blue:var(--dx-focus);
+    --green:var(--dx-success);--green-bg:var(--dx-success-bg);--warn:var(--dx-warning);--error:var(--dx-danger);
     background:var(--bg);color:var(--fg);font-variant-numeric:tabular-nums
 }
 *{box-sizing:border-box}
@@ -27,7 +28,7 @@ p{margin:8px 0 0}
 label,.label{font-weight:650}
 .pill{display:inline-flex;align-items:center;gap:5px;min-height:25px;padding:3px 8px;border-radius:99px;background:var(--input);color:var(--muted);font-size:12px;font-weight:650;line-height:1.15}
 .pill.good{background:var(--green-bg);color:var(--green)}
-.pill.warn{background:#fce6bf;color:var(--warn)}
+.pill.warn{background:var(--dx-warning-bg);color:var(--warn)}
 input,select,button{font:inherit;color:var(--fg);background:var(--input);border:1px solid var(--line);border-radius:8px;padding:7px 9px;min-height:45px}
 button{cursor:pointer;font-weight:650}
 button:disabled{cursor:default;opacity:.52}
@@ -49,13 +50,13 @@ main {max-width:96rem;padding:clamp(8px,1.5vw,20px) max(clamp(10px,2vw,28px),env
 .shell-head h1 span {border-left:1px solid var(--line);padding-left:.6em;margin-left:.35em;font-size:.75em;font-weight:500;letter-spacing:-.025em}
 .tools {display:flex;gap:4px;margin:0 0 .65rem}
 .tools button {display:flex;align-items:center;justify-content:center;gap:.55rem;background:transparent;color:var(--muted);border:1px solid transparent;min-height:44px}
-.tools button[aria-pressed=true] {color:white;background:var(--fg)}
+.tools button[aria-pressed=true] {color:var(--card);background:var(--fg)}
 .tools svg {width:29px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round}
 .tools small {display:none}
 [data-view=choose] {max-width:58rem}
 [data-view=choose] .tools {margin:clamp(1.25rem,8vh,5rem) auto;gap:1rem}
 [data-view=choose] .tools button {flex:1;display:grid;justify-content:stretch;text-align:left;align-content:space-between;gap:2rem;background:var(--card);color:var(--fg);border:1px solid var(--line);padding:clamp(1.2rem,3vw,2rem);min-height:11rem;font-size:clamp(1.3rem,3vw,1.8rem);letter-spacing:-.035em}
-[data-view=choose] .tools button:first-child {background:var(--fg);color:white}
+[data-view=choose] .tools button:first-child {background:var(--fg);color:var(--card)}
 [data-view=choose] .tools svg {width:66px;height:50px}
 [data-view=choose] .tools small {display:block;margin-top:.2rem;color:inherit;letter-spacing:normal;font-size:.88rem;font-weight:400}
 #robot-workspace {max-width:58rem;margin:auto}
@@ -78,10 +79,6 @@ main:not([data-view=robot]) #signout {display:none}
 #console[data-view="feeder"]:has(#feeder-host[data-landscape-tray]) > :is(.shell-head,.tools) {display:none}
 #console[data-view="feeder"]:has(#feeder-host[data-landscape-tray]) #feeder-workspace {margin:0}
 /* Manual control uses one instrument face in either orientation. */
-:root:has(#console[data-view="robot"]) {
-    --bg:#f6f4ee; --fg:#211f1b; --muted:#615e56; --line:#c8c4b9;
-    --card:#fcfbf7; --input:#fcfbf7; --blue:#9c301b;
-}
 #console[data-view="robot"] {
     display:grid; grid-template-columns:1fr auto; gap:0;
     max-width:60rem; padding-inline:max(1rem,env(safe-area-inset-left)) max(1rem,env(safe-area-inset-right));
@@ -93,7 +90,7 @@ main:not([data-view=robot]) #signout {display:none}
 #console[data-view="robot"] #feeder-tool svg {width:23px}
 #console[data-view="robot"] #robot-workspace {grid-column:1/-1; width:100%; margin:0}
 #robot-workspace {
-    --ink:#211f1b; --rule:#99968c; --face:#fcfbf7; --accent:#b63219; --pale:#ece9df;
+    --ink:var(--fg); --rule:var(--dx-rule); --face:var(--card); --accent:var(--dx-action); --pale:var(--dx-raised);
     --mono:ui-monospace,"SFMono-Regular",Consolas,monospace;
 }
 #panel {display:grid; align-items:start}
@@ -109,10 +106,10 @@ main:not([data-view=robot]) #signout {display:none}
     linear-gradient(135deg,currentColor 50%,transparent 50%) right center/6px 6px no-repeat;
 }
 .device-state {grid-area:2/1; display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; color:var(--muted); font-size:.8rem}
-#robot-status.good::before {content:""; display:inline-block; width:7px; height:7px; margin-right:.4rem; background:#326a43}
+#robot-status.good::before {content:""; display:inline-block; width:7px; height:7px; margin-right:.4rem; background:var(--green)}
 #cell-status::before {content:"/"; color:var(--rule); margin-right:.5rem}
-#cell-status.warn {color:#865121}
-#robot-status.warn {color:#865121; font-weight:600}
+#cell-status.warn {color:var(--warn)}
+#robot-status.warn {color:var(--warn); font-weight:600}
 #robot-status.warn::before {content:""; display:inline-block; width:5px; height:5px; margin-right:.4rem; border:1px solid currentColor}
 #open-tools {grid-area:1/2/3/3; display:flex; align-items:center; gap:.4rem; border-color:var(--line); border-radius:4px; background:none}
 #open-tools svg {width:18px; fill:none; stroke:currentColor; stroke-width:1.6}
@@ -129,8 +126,8 @@ main:not([data-view=robot]) #signout {display:none}
 .bank-switch button[aria-pressed="true"] {color:var(--ink); border-color:var(--ink); font-weight:650}
 .bank-switch button:disabled {opacity:1}
 .jog-blocked {
-    margin:.5rem 0 0; padding:.55rem .75rem; border:1px solid #865121; border-left-width:4px;
-    background:#f8ecd9; color:#5c3810; font-size:.9rem; font-weight:600; line-height:1.35;
+    margin:.5rem 0 0; padding:.55rem .75rem; border:1px solid var(--warn); border-left-width:4px;
+    background:var(--dx-warning-bg); color:var(--warn); font-size:.9rem; font-weight:600; line-height:1.35;
 }
 #panel[data-blocked="true"] :is(.pendant,.rotary) {opacity:.55}
 #panel[data-blocked="true"] :is(.jog-modes button,.preset)[aria-pressed="true"] {background:var(--pale);color:var(--muted)}
@@ -161,19 +158,19 @@ main:not([data-view=robot]) #signout {display:none}
 .xy-pad [data-direction="X-"] {left:0;clip-path:polygon(0 0,100% 50%,0 100%);padding-right:4%}
 .xy-pad [data-direction="X+"] {right:0;clip-path:polygon(100% 0,100% 100%,0 50%);padding-left:4%}
 .pad-guides {z-index:1;position:absolute; inset:0; width:100%; height:100%; pointer-events:none; fill:none; stroke:var(--line); stroke-width:1}
-.xy-pad [data-direction^="X"]:enabled:not(:active):not(.engaged):not(:focus-visible) {background:#f0ede4}
+.xy-pad [data-direction^="X"]:enabled:not(:active):not(.engaged):not(:focus-visible) {background:var(--pale)}
 .pad-readout {
     z-index:2; display:grid; place-content:center; justify-items:center; width:28%; height:28%;
     background:var(--ink); color:var(--face); line-height:1;
 }
 .pad-readout strong {font:500 clamp(1.2rem,6vw,2.3rem)/1 var(--mono); letter-spacing:-.07em}
-.pad-readout small {color:#e2ded1; font:.75rem/1.4 var(--mono)}
+.pad-readout small {color:var(--face); font:.75rem/1.4 var(--mono)}
 .z-rail {display:grid;place-items:center; background:var(--pale)}
 .z-rail span {z-index:1; font:.68rem var(--mono); background:var(--pale); padding:.12rem .3rem}
 .z-rail button {width:100%; height:50%; left:0}
 .z-rail [data-direction="Z+"] {top:0;border-bottom:1px solid var(--rule)}
 .z-rail [data-direction="Z-"] {bottom:0}
-.pendant button:enabled:active,.pendant button.engaged,.pendant button:focus-visible {background:var(--accent);color:white;outline:0}
+.pendant button:enabled:active,.pendant button.engaged,.pendant button:focus-visible {background:var(--accent);color:var(--dx-on-action);outline:0}
 .pendant button:disabled {opacity:.45}
 .jog-modes,.presets,.rotary {display:grid; gap:1px; background:var(--rule); border:1px solid var(--rule)}
 .jog-modes {grid-template-columns:repeat(2,minmax(0,1fr))}
@@ -181,18 +178,18 @@ main:not([data-view=robot]) #signout {display:none}
 .jog-modes button,.preset,.rotary button {
     border:0; border-radius:0; min-height:44px; padding:.3rem; background:var(--face); color:var(--ink);
 }
-.jog-modes button[aria-pressed="true"],.preset[aria-pressed="true"],.rotary button:enabled:active {background:var(--accent);color:white}
+.jog-modes button[aria-pressed="true"],.preset[aria-pressed="true"],.rotary button:enabled:active {background:var(--accent);color:var(--dx-on-action)}
 .rotary {grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:1fr}
-.rotary button {font:550 1.4rem var(--mono)}
+.rotary button {font:550 1.4rem var(--mono);touch-action:manipulation;user-select:none;-webkit-user-select:none}
 .mode-hint {color:var(--muted);margin:-.4rem 0 0;font-size:.8rem}
 .preset-title {display:flex;justify-content:space-between;align-items:baseline;margin-bottom:.45rem}
 .preset-title h3 {font-size:.92rem; font-weight:600}
 .preset-title small {color:var(--muted);font-size:.8rem;font-weight:400}
 .presets {grid-template-columns:repeat(7,minmax(0,1fr))}
 .preset {font:520 .89rem var(--mono);padding-inline:0}
-.preset[data-large] {color:#865121; box-shadow:inset 0 3px 0 #d9a35f}
-.preset[data-large][aria-pressed="true"] {background:#865121;color:white;box-shadow:none}
-.mode-hint.large {color:#865121;font-weight:600}
+.preset[data-large] {color:var(--warn); box-shadow:inset 0 3px 0 var(--warn)}
+.preset[data-large][aria-pressed="true"] {background:var(--warn);color:var(--dx-warning-bg);box-shadow:none}
+.mode-hint.large {color:var(--warn);font-weight:600}
 .sr-only {position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .service-tools {
     width:min(28rem,100%); max-width:100%; max-height:85dvh; margin:auto auto 0;
@@ -366,6 +363,8 @@ let jogMode = "step";
 let jogBank = "linear";
 let pollTimer = 0;
 let checkingRobot = false;
+let nextStep = null, nextStepTimer = 0, jogGeneration = 0;
+const tapWindowMs = 250;
 const stepPresetValues = [0.1, 0.5, 1, 5, 10, 50, 100];
 function feedback(region, text, error = false) {
     if (region.textContent !== text) region.textContent = text;
@@ -450,6 +449,7 @@ function render() {
     feedback(byId("jog-blocked"), jogBlocked);
     panel.dataset.blocked = jogBlocked ? "true" : "false";
     cellStatus.textContent = checkingRobot ? "Updating…" : active ? "Hold active" : pending === "home" ? "Homing" :
+        pending === "step" ? (nextStep ? "Next " + nextStep.direction : "Jogging") :
         pending ? "Command active" : status?.jogBusy ? "Finishing move" :
         status?.cell === "Ready" ? "Ready" : (status?.cell || "No connection");
     cellStatus.hidden = !current?.connected && status?.cell === "Ready";
@@ -472,7 +472,9 @@ function render() {
     for (const button of document.querySelectorAll(".grid button,.preset,.rotary button")) {
         if (button.dataset.mode) button.hidden = jointView || button.dataset.mode !== jogMode;
         if (button.dataset.axis) button.hidden = !jointView || jogMode !== "step" || !current?.rotaryAxes?.includes(button.dataset.axis);
-        button.disabled = !available || button.hidden || (busy && button !== active?.button);
+        const stepPad = button.dataset.mode === "step" || !!button.dataset.axis;
+        const allowTap = stepPad && pending === "step" && !checkingRobot && !status?.jogBusy;
+        button.disabled = !available || button.hidden || (busy && !allowTap && button !== active?.button);
     }
     for (const mode of ["step", "hold"]) {
         const button = byId("mode-" + mode);
@@ -512,6 +514,7 @@ function render() {
 }
 const toolsSheet = byId("robot-tools");
 byId("open-tools").addEventListener("click", () => {
+    clearNextStep();
     if (active) endHold();
     toolsSheet.insertBefore(messages, byId("signout"));
     toolsSheet.showModal();
@@ -519,6 +522,7 @@ byId("open-tools").addEventListener("click", () => {
 byId("close-tools").addEventListener("click", () => toolsSheet.close());
 toolsSheet.addEventListener("close", () => toolsSheet.before(messages));
 function showPair(text = "", error = false) {
+    clearNextStep();
     if (toolsSheet.open) toolsSheet.close();
     sessionActive = false;
     clearInterval(pollTimer);
@@ -535,16 +539,17 @@ function showPair(text = "", error = false) {
 async function refresh() {
     if (workspace !== "robot" || !sessionActive || active || pending || reading) return;
     reading = true;
+    const generation = jogGeneration;
     try {
         const next = await api("status");
-        if (workspace !== "robot" || !sessionActive || active || pending) return;
+        if (generation !== jogGeneration || workspace !== "robot" || !sessionActive || active || pending) return;
         const wasOffline = !status;
         checkingRobot = false;
         status = next;
         render();
         if (wasOffline) message("");
     } catch (e) {
-        if (!sessionActive || active) return;
+        if (generation !== jogGeneration || workspace !== "robot" || !sessionActive || active || pending) return;
         if (e.code === "session_required") {
             showPair("Session expired. Scan a new QR.", true);
             return;
@@ -598,12 +603,81 @@ for (const mode of ["step", "hold"]) byId("mode-" + mode).addEventListener("clic
     render();
 });
 
+async function waitForJob(result, step = false) {
+    if (!result.commandId) throw new Error("No command ID received. Check the robot before retrying.");
+    const started = performance.now();
+    let state = result;
+    while (sessionActive && performance.now() - started < 125000) {
+        if (state.state && state.state !== "pending") {
+            if (state.state === "completed") return state;
+            throw Object.assign(new Error(state.detail || "The command failed."), {code: "command_failed"});
+        }
+        if (state.state === "pending") {
+            const interval = step ? (performance.now() - started < 2000 ? 50 : 200) : 500;
+            await new Promise(resolve => setTimeout(resolve, interval));
+            if (!sessionActive) break;
+        }
+        state = await api("command.status", {commandId: result.commandId});
+    }
+    throw new Error("No completion received. Check the robot before retrying.");
+}
+function clearNextStep() {
+    clearTimeout(nextStepTimer);
+    nextStep = null;
+    if (pending === "step") byId("cell-status").textContent = "Jogging";
+}
+async function tapStep(button, direction) {
+    if (button.disabled || button.hidden || document.hidden || toolsSheet.open ||
+        workspace !== "robot" || !sessionActive || !robot.value || checkingRobot || active ||
+        status?.cell !== "Ready" || status.jogBusy || jogMode !== "step") return;
+    const device = robot.value;
+    const expectedStep = status.devices.find(item => item.id === device)?.step;
+    if (pending === "step") {
+        // Keep just the latest tap while a step is finishing. A slow move or
+        // lost connection must never accumulate movement for later.
+        clearNextStep();
+        nextStep = {button, device, direction, expectedStep, expires: performance.now() + tapWindowMs};
+        nextStepTimer = setTimeout(clearNextStep, tapWindowMs);
+        byId("cell-status").textContent = "Next " + direction;
+        return;
+    }
+    if (pending) return;
+    pending = "step";
+    ++jogGeneration;
+    holdDisplay = false;
+    message("");
+    render();
+    try {
+        let tap = {device, direction, expectedStep};
+        while (tap) {
+            const result = await api("jog.step", {id: id(), device: tap.device, direction: tap.direction,
+                expectedStep: tap.expectedStep, waitForCompletion: true});
+            await waitForJob(result, true);
+            tap = nextStep;
+            clearNextStep();
+            if (!tap || performance.now() >= tap.expires || document.hidden || toolsSheet.open ||
+                workspace !== "robot" || !sessionActive || tap.device !== robot.value || tap.button.disabled) break;
+        }
+    } catch (e) {
+        if (sessionActive && e.code === "session_required") showPair("Session expired. Scan a new QR.", true);
+        else if (sessionActive) {
+            checkingRobot = true;
+            message(e.message || "Step was not confirmed. Check the robot.", true);
+        }
+    } finally {
+        clearNextStep();
+        pending = "";
+        if (sessionActive) {
+            render();
+            if (checkingRobot) refresh();
+        }
+    }
+}
 async function activity(op, args, home = false) {
     if (!sessionActive || pending || active) return;
     pending = home ? "home" : "command";
     if (home) homeResult = null;
     const report = home ? (text, error = false) => { homeResult = {device: args.device, text, error}; } : message;
-    if (op === "jog.step") holdDisplay = false;
     render();
     try {
         const result = await api(op, {id: id(), ...args});
@@ -615,19 +689,8 @@ async function activity(op, args, home = false) {
         }
         if (result.commandId) {
             if (!home) message("Command accepted.");
-            // Poll the broker result; never retry a motion command automatically.
-            const deadline = performance.now() + 125000;
-            while (sessionActive && performance.now() < deadline) {
-                const state = await api("command.status", {commandId: result.commandId});
-                if (state.state !== "pending") {
-                    const done = state.state === "completed";
-                    report(done ? (home ? "Robot homed." : state.detail || "Completed.") :
-                        (state.detail || "The command failed."), !done);
-                    return;
-                }
-                await new Promise(resolve => setTimeout(resolve, 500));
-            }
-            if (sessionActive) report("No completion received. Check the robot before retrying.", true);
+            const state = await waitForJob(result);
+            report(home ? "Robot homed." : state.detail || "Completed.");
         } else if (home) report("Homing was not confirmed. Check the robot before retrying.", true);
         else message("Step size updated.");
     } catch (e) {
@@ -705,7 +768,7 @@ for (const axis of "XYZ") {
         button.hidden = jogMode !== mode;
         button.textContent = axis + (sign === "-" ? "−" : "+");
         button.setAttribute("aria-label", (mode === "hold" ? "Hold to move " : "Step ") + button.textContent);
-        if (mode === "step") button.addEventListener("click", () => activity("jog.step", {device: robot.value, direction}));
+        if (mode === "step") button.addEventListener("click", () => tapStep(button, direction));
         else {
             button.setAttribute("aria-pressed", "false");
             button.addEventListener("pointerdown", e => {
@@ -751,13 +814,15 @@ for (const axis of "WUV") for (const sign of ["-", "+"]) {
     button.type = "button";
     button.dataset.axis = axis;
     button.textContent = axis + (sign === "-" ? "−" : "+");
-    button.addEventListener("click", () => activity("jog.step", {device: robot.value, direction: axis + sign}));
+    button.addEventListener("click", () => tapStep(button, axis + sign));
     byId("rotary").append(button);
 }
-document.addEventListener("visibilitychange", () => { if (document.hidden) endHold(); });
-window.addEventListener("blur", endHold);
-window.addEventListener("pagehide", endHold);
-window.addEventListener("offline", endHold);
+function leaveJogPad() {
+    clearNextStep();
+    endHold();
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) leaveJogPad(); });
+for (const event of ["blur", "pagehide", "offline"]) window.addEventListener(event, leaveJogPad);
 byId("home").addEventListener("click", () => {
     if (!byId("home").disabled) return activity("device.command", {device: robot.value, command: "G28"}, true);
 });
@@ -827,7 +892,7 @@ async function loadFeeder() {
 async function chooseWorkspace(next) {
     if (workspace !== next) {
         if (workspace === "robot") {
-            endHold();
+            leaveJogPad();
             checkingRobot = true;
             if (sessionActive) render();
         }

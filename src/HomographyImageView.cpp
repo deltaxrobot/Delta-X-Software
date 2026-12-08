@@ -98,6 +98,8 @@ void HomographyImageView::drawForeground(QPainter* painter, const QRectF&)
     if (!hasFrame()) {
         painter->setPen(palette().color(QPalette::Text));
         painter->drawText(viewport()->rect(), Qt::AlignCenter, tr("Capture an image to place references"));
+        painter->restore();
+        return;
     }
     if (m_outlineVisible) {
         QPolygon outline;

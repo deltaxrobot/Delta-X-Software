@@ -50,9 +50,11 @@ portable users can keep updating that folder without reinstalling.
 The application checks stable GitHub Releases on startup and every
 six hours when automatic updates are enabled. **Help > Check for Updates**
 checks immediately. A trusted GitHub download is streamed to the cache and its
-size and SHA-256 are verified before the app offers **Restart to install**.
-A ready update stays in the status bar at the bottom of the window, with a
-**Restart to install** button, until it is installed or hidden with **×**.
+download percentage appears in the status bar. Once the size and SHA-256 are
+verified, **Install and restart** appears there. If a program is running or a
+control device is connected, the status bar explains what to do and enables
+installation when the cell is idle. The ready notice stays until installed or
+hidden with **×**.
 When the app is closed while an update is ready, the close question offers
 **Install and restart** if no program is running and no control device is
 connected; otherwise it explains what to stop first and offers **Close** only.
@@ -80,7 +82,7 @@ It deliberately excludes:
 - neural-network models without recorded provenance;
 - tokens, settings, logs, calibration results, and machine/customer data.
 
-UVC cameras and external DXV1 vision remain available without the proprietary
+UVC cameras and external DXV2 vision remain available without the proprietary
 camera plugin. A camera-enabled artifact must be a separately reviewed release
 with exact SDK/runtime versions, vendor terms, and hardware validation evidence.
 
@@ -90,3 +92,5 @@ Never replace files attached to an existing version tag. If an artifact is
 wrong, mark the release as withdrawn, document the reason, fix the source, and
 issue a new patch version. Preserve failed artifact hashes and the incident
 record for traceability.
+
+The Windows packager stages a hash-verified uv executable with the model adapter and runtime lockfile. The Mac CMake bundle uses uv from PATH or `DELTA_X_UV_EXECUTABLE`, and stages the verified wheel when uv is unavailable. Cross-builds should supply uv for the target architecture. Python with pip is required on the build machine for wheel staging. The installed app prepares its own inference environment on first use.

@@ -12,7 +12,7 @@ namespace DetectorMapping
 inline bool map(const QTransform& matrix, bool negativeY, ObjectInfo& object)
 {
     const auto p = QPointF(object.center.x(), object.center.y());
-    const double radians = qDegreesToRadians(object.angle);
+    const double radians = qDegreesToRadians(object.angleDirected ? 0.0 : object.angle);
     const auto along = QPointF(std::cos(radians), std::sin(radians)) * (object.height * .5);
     const auto across = QPointF(-std::sin(radians), std::cos(radians)) * (object.width * .5);
     const auto direction = QPointF(std::cos(radians), std::sin(radians));
@@ -29,15 +29,34 @@ inline bool map(const QTransform& matrix, bool negativeY, ObjectInfo& object)
         return std::isfinite(output.x()) && std::isfinite(output.y()) &&
                std::abs(output.x()) < 1.e6 && std::abs(output.y()) < 1.e6;
     };
-    QPointF center, a, b, c, d, tip;
+    QPointF center, a, b, c, d;
     if (!project(p, center) || !project(p - along, a) || !project(p + along, b) ||
-        !project(p - across, c) || !project(p + across, d) || !project(p + direction, tip))
+        !project(p - across, c) || !project(p + across, d))
         return false;
+    double mappedAngle = 0;
+    if (object.angleDirected) {
+        if (object.angleKnown) {
+            QPointF tail, head;
+            if (!project(object.imageHeading.p1(), tail) || !project(object.imageHeading.p2(), head) ||
+                QLineF(tail, head).length() < 1.e-9)
+                return false;
+            // In calibrated XY, increasing Y points toward +90 degrees.
+            mappedAngle = std::fmod(360.0 + qRadiansToDegrees(
+                std::atan2(head.y() - tail.y(), head.x() - tail.x())), 360.0);
+        }
+        object.imageHeading = {};
+    } else {
+        QPointF tip;
+        if (!project(p + direction, tip))
+            return false;
+        mappedAngle = QLineF(center, tip).angle();
+    }
+    object.imageCorners.clear();
     object.center.setX(float(center.x()));
     object.center.setY(float(center.y()));
     object.width = QLineF(c, d).length();
     object.height = QLineF(a, b).length();
-    object.angle = QLineF(center, tip).angle();
+    object.angle = mappedAngle;
     return true;
 }
 }

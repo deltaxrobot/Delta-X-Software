@@ -114,7 +114,7 @@ M98 Passert(#SafeZ > #PickZ, "Safe Z must be above Pick Z")
 M98 Psend(device0, #IoCommand, #IoReply, 1500)
 ```
 
-While waiting, the thread is in `WaitingForDevice`. A motion or device fault stops the program. In a diagnostic script that has only sent read-only robot queries such as `Position` or `ROBOTMODEL`, a query timeout ends that program in `Failed` and leaves the cell available. Use **Reconnect robot** in Program to restore the affected connection, then press **Run** to retry. A program that has already sent device actions still uses the cell fault path.
+While waiting, the thread is in `WaitingForDevice`. A motion or device fault stops the program. In a diagnostic script that has only sent read-only robot queries such as `Position` or `ROBOTMODEL`, a query timeout ends that program in `Failed` and leaves the cell available. The robot is checked and accepts commands again after a moment; press **Run** to retry. If it stays locked, use **Reconnect robot** in Program. A program that has already sent device actions still uses the cell fault path.
 
 Each physical device processes only one response-bearing command at a time. `DeviceCommandBroker` queues commands from multiple G-Script threads in FIFO order and routes each response to the owning request. Manual and remote motion commands are blocked in AUTO. Safety stop commands have priority and may cancel queued work. Do not bypass the broker with another G-code path.
 
@@ -404,7 +404,7 @@ Resolve all **Problems** errors before running. On a fault, inspect:
 #LastError = #GScript.thread0.LastError
 ```
 
-Use `Passert` to stop when a process condition is invalid. Do not use fixed delays to guess that a camera or device has finished; use `PcaptureAndDetect`, `Psend`, and `PwaitUntil` for actual acknowledgements or state.
+Use `assert` or `M98 Passert` to stop the current worker with a line number and error message when a process condition is invalid. The worker enters **Program stopped** and releases its automation ownership. Do not use fixed delays to guess that a camera or device has finished; use `PcaptureAndDetect`, `Psend`, and `PwaitUntil` for actual acknowledgements or state.
 
 ### Cell state and controlled stop
 
@@ -412,7 +412,8 @@ The G-Script status bar reports `CELL: READY`, `AUTO RUNNING`, `PAUSED`, `FAULTE
 
 - Starting the first G-Script places the cell in `AutoRunning`; `Cell.ActiveWorkerCount` tracks all workers.
 - A worker fault or pause triggers controlled stop: stop camera cycling, cancel queues, send stop commands to registered robots/conveyors/sliders, and request all running G-Scripts to stop.
-- A motion command timeout faults the cell and cancels queued work. After an interrupted read-only robot query, only the affected connection requires a reconnect. The broker discards late replies until the connection is re-established.
+- A motion command timeout faults the cell and cancels queued work. On Delta X 2 and Delta X 3, a command that runs past its timeout is not failed at once: the software asks the robot for its state (`DeltaState`) and keeps waiting while the robot reports that it is still moving. The command times out only if the robot reports it is idle or does not answer.
+- After a stop, a timeout or an interrupted query, a robot first refuses new commands while the software checks it, usually for under a second. The software discards late replies, asks `DeltaState`, and accepts new commands once the robot answers `Free` and no further reply arrives. No reconnect is needed. If the robot does not answer, reports `Stop` or `Pause`, or stays busy for 3 minutes, the robot stays locked and **Reconnect robot** or **Recover robot** appears. Conveyors and sliders still need a reconnect after a stop.
 - **Stop** during a delay after a completed move ends the script and leaves the motors holding. If a move is still awaiting acknowledgement, the in-flight stop path applies.
 - After all workers stop, **Recover robot** in **Device → Robot** or **Program**
   reconnects to the robot's saved port and checks for a valid position reply.
@@ -427,7 +428,7 @@ Terminal and custom conveyor commands must name their target, for example `conve
 
 ### Network defaults
 
-The control server binds only to `127.0.0.1` by default. DXV1 external detection remains available on that endpoint, while legacy assignments that run G-Script, edit source, emit events, or write variables are disabled. Enable LAN access only on an assessed trusted network. The legacy protocol has no TLS or token and must never be exposed to the Internet. `Network.AllowLegacyRemoteControl = true` is only a compatibility switch for an explicitly reviewed deployment.
+The control server binds only to `127.0.0.1` by default. DXV2 external detection remains available on that endpoint, while legacy assignments that run G-Script, edit source, emit events, or write variables are disabled. Enable LAN access only on an assessed trusted network. The legacy protocol has no TLS or token and must never be exposed to the Internet. `Network.AllowLegacyRemoteControl = true` is only a compatibility switch for an explicitly reviewed deployment.
 
 ## 9. Tracking realtime settings
 

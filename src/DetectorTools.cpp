@@ -66,13 +66,18 @@ bool sample(Tool& tool, const cv::Mat& image, const QRect& box)
     return true;
 }
 
-Result run(const cv::Mat& image, const QVector<Tool>& tools)
+Result run(const cv::Mat& fullImage, const QVector<Tool>& tools, const QPolygonF& region)
 {
     struct Hit { cv::RotatedRect rect; ObjectInfo object; };
     QVector<Hit> hits;
     Result result;
-    if (image.empty()) return {{}, {}, QStringLiteral("No detector image")};
-    const QSize frameSize(image.cols, image.rows);
+    if (fullImage.empty()) return {{}, {}, QStringLiteral("No detector image")};
+    const QSize frameSize(fullImage.cols, fullImage.rows);
+    const QRect frame(QPoint(), frameSize);
+    const QRect box = region.isEmpty() ? frame : frame.intersected(region.boundingRect().toAlignedRect());
+    if (box.isEmpty()) return {{}, {}, QStringLiteral("Pick ROI is outside the image")};
+    const cv::Mat image = fullImage(cv::Rect(box.x(), box.y(), box.width(), box.height()));
+    const cv::Point2f offset(box.x(), box.y());
     cv::Mat gray;
     bool enabled = false;
     try {
@@ -85,15 +90,16 @@ Result run(const cv::Mat& image, const QVector<Tool>& tools)
                     throw std::invalid_argument("Sample a color or set a threshold for each enabled Blob tool");
                 if (tool.size.isValid() && tool.size.frameSize != frameSize)
                     throw std::invalid_argument("Processed image size changed; resample the Blob tool");
-                auto mask = ColorMask::apply(image, tool.mask, tool.inverted, 3, tool.size);
+                auto measuredSize = tool.size;
+                if (measuredSize.isValid()) measuredSize.frameSize = QSize(image.cols, image.rows);
+                auto mask = ColorMask::apply(image, tool.mask, tool.inverted, 3, measuredSize);
                 std::vector<std::vector<cv::Point>> contours;
                 cv::findContours(mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
                 for (const auto& contour : contours) {
                     if (contour.size() < 3 || cv::contourArea(contour) < 12) continue;
                     const auto rect = cv::minAreaRect(contour);
                     if (rect.size.area() > 0) candidates << rect;
-                    if (candidates.size() > MaxObjects)
-                        throw std::invalid_argument("Too many detections; tighten the Blob filters");
+
                 }
             } else {
                 if (gray.empty()) {
@@ -107,16 +113,24 @@ Result run(const cv::Mat& image, const QVector<Tool>& tools)
                 std::vector<cv::Vec3f> circles;
                 cv::HoughCircles(gray, circles, cv::HOUGH_GRADIENT, 1, tool.minRadius * 2,
                                  tool.edge, tool.votes, tool.minRadius, maxRadius);
-                if (circles.size() > MaxObjects)
-                    throw std::invalid_argument("Too many circles; tighten the Circle filters");
+
                 for (const auto& c : circles)
                     candidates << cv::RotatedRect({c[0], c[1]}, {c[2] * 2, c[2] * 2}, 0);
             }
             const int priorHits = hits.size();
             for (auto rect : candidates) {
+                const auto local = rect.boundingRect2f();
+                if (local.x < 2 || local.y < 2 || local.br().x > image.cols - 2 ||
+                    local.br().y > image.rows - 2) continue;
+                rect.center += offset;
+                if (!region.isEmpty()) {
+                    cv::Point2f corners[4];
+                    rect.points(corners);
+                    if (!std::all_of(corners, corners + 4, [&](auto p) {
+                        return region.containsPoint(QPointF(p.x, p.y), Qt::OddEvenFill);
+                    })) continue;
+                }
                 const auto box = rect.boundingRect2f();
-                if (box.x < 2 || box.y < 2 || box.x + box.width > image.cols - 2 ||
-                    box.y + box.height > image.rows - 2) continue;
                 bool duplicate = false;
                 for (int i = 0; i < priorHits; ++i) {
                     auto& other = hits[i];

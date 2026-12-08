@@ -4,6 +4,8 @@
 #include <cmath>
 
 #include "CalibrationMath.h"
+#include "ConveyorCaptureSelector.h"
+#include <QPainter>
 #include "ColorMask.h"
 #include "GeometryCheck.h"
 #include "ImagePipelineController.h"
@@ -61,9 +63,16 @@ class VisionPipelineTest : public QObject
     Q_OBJECT
 
 private slots:
+    void pickRoiKeepsFullFrameAndExcludesOutsideAmbiguity();
     void initTestCase() { QStandardPaths::setTestModeEnabled(true); }
+    void conveyorCollectorRejectsEmptyTextureAndResetGeometry();
+    void conveyorCollectorGroupsPartsAndSuppressesStoppedDuplicates();
+    void conveyorCollectorSelectsClearInteriorView();
+    void conveyorCollectorSeparatesConsecutiveSimilarParts();
+    void conveyorCollectorSkipsOnlyNearIdenticalViews();
     void detachedFrameOwnsPixels();
     void cropAcceptsImageBoundary();
+    void togglingCropUpdatesPreviewAndDetectedObjects();
     void mappingRejectsCoincidentPoints();
     void identityMappingIsAValidCalibration();
     void geometryDraftVerificationAndStorageDoNotChangeActiveMapping();
@@ -77,6 +86,7 @@ private slots:
 #endif
     void lateLocalResultCannotCompleteAnotherFrame();
     void externalPreviewAndLateRepliesStayCorrelated();
+    void yoloSnapshotsConfidenceForEachFrame();
     void calibrationCaptureUsesProcessedPixelsWithoutRunningDetection();
     void colorFilterNodeUsesTheSameMaskAsPreview();
     void sampledColorAndSizeGateLocalDetections_data();
@@ -128,6 +138,35 @@ void VisionPipelineTest::cropAcceptsImageBoundary()
     crop.Input(cv::Mat::ones(10, 10, CV_8UC1));
     QCOMPARE(received.cols, 8);
     QCOMPARE(received.rows, 8);
+}
+
+void VisionPipelineTest::togglingCropUpdatesPreviewAndDetectedObjects()
+{
+    ImageProcessing processing;
+    createPipeline(processing);
+    ImagePipelineController pipeline(&processing);
+    configureBlobs(pipeline);
+    pipeline.setInputEpoch(4);
+    pipeline.inputCropArea({80, 20, 80, 80});
+
+    VisionFrame frame;
+    frame.inputEpoch = 4;
+    frame.image = imageWithObject(35) | imageWithObject(120);
+    QSignalSpy views(&pipeline, &ImagePipelineController::detectorViewReady);
+    for (const bool crop : {false, true, false}) {
+        pipeline.configureWarpCrop(false, crop);
+        ++frame.frameId;
+        pipeline.inputFrame(frame);
+        QTRY_COMPARE(views.size(), 1);
+        const auto view = views.takeFirst().first().value<DetectorViewFrame>();
+        QCOMPARE(view.image.size(), crop ? QSize(80, 80) : QSize(160, 120));
+        QCOMPARE(view.detections.objects.size(), crop ? 1 : 2);
+        if (crop) {
+            const auto center = view.detections.objects.first().center;
+            QVERIFY(qAbs(center.x() - 40) < 1);
+            QVERIFY(qAbs(center.y() - 30) < 1);
+        }
+    }
 }
 
 void VisionPipelineTest::mappingRejectsCoincidentPoints()
@@ -207,6 +246,39 @@ void VisionPipelineTest::detectorQuickCalibrationDoesNotRequireNamedVariable()
     QVERIFY(!GeometryCheck::canApply(valid, Workflow::NamedTransform, false));
     QVERIFY(GeometryCheck::canApply(valid, Workflow::NamedTransform, true));
     QVERIFY(!GeometryCheck::canApply(wrong, Workflow::NamedTransform, true));
+}
+
+void VisionPipelineTest::pickRoiKeepsFullFrameAndExcludesOutsideAmbiguity()
+{
+    ImageProcessing processing;
+    createPipeline(processing);
+    ImagePipelineController pipeline(&processing);
+    pipeline.setInputEpoch(3);
+    pipeline.configureAlgorithm(QLatin1String(DetectorTools::Mode), nullptr);
+    DetectorTools::Tool white, bright;
+    white.mask = {120}; bright.mask = {220}; bright.id = 2;
+    pipeline.configureTools({white, bright}, QRectF(60, -215, 120, 130));
+    QVERIFY(pipeline.setProjectiveMapping(QTransform::fromScale(2,3), true, {160,120}));
+    VisionFrame frame;
+    frame.inputEpoch = 3; frame.frameId = 1; frame.requestId = 17;
+    frame.trackingId = VisionFrame::DetectionRequest;
+    frame.image = cv::Mat::zeros(120,160,CV_8UC3);
+    cv::rectangle(frame.image, {45,40}, {65,60}, cv::Scalar::all(170), cv::FILLED);
+    cv::rectangle(frame.image, {100,40}, {120,60}, cv::Scalar::all(250), cv::FILLED);
+    QSignalSpy results(&pipeline, &ImagePipelineController::detectionListReady);
+    QSignalSpy display(&pipeline, &ImagePipelineController::detectorViewReady);
+    QVERIFY(pipeline.prepareDetectionRequest(17));
+    pipeline.inputFrame(frame);
+    QTRY_COMPARE(results.size(), 1);
+    const auto list = results.first()[2].toMap();
+    QCOMPARE(list.value("PickRoi").toBool(), true);
+    QCOMPARE(list.value("Count").toInt(), 1);
+    QCOMPARE(list.value("Ambiguous").toInt(), 0);
+    QCOMPARE(list.value("0.X").toDouble(), 110.);
+    QCOMPARE(list.value("0.Y").toDouble(), -150.);
+    const auto shown = display.first().first().value<DetectorViewFrame>().image.toImage();
+    QCOMPARE(shown.size(), QSize(160,120));
+    QVERIFY(shown.pixelColor(110,50).red() > 220);
 }
 
 void VisionPipelineTest::mappedListIsCorrelatedAndDoesNotFeedTracking()
@@ -508,6 +580,52 @@ void VisionPipelineTest::lateLocalResultCannotCompleteAnotherFrame()
     QCOMPARE(result.objects.first().center.x(), 105.0f);
 }
 
+void VisionPipelineTest::yoloSnapshotsConfidenceForEachFrame()
+{
+    ImageProcessing processing;
+    createPipeline(processing);
+    ImagePipelineController pipeline(&processing);
+    pipeline.configureAlgorithm("YOLO", nullptr);
+    pipeline.setInputEpoch(7);
+    QSignalSpy outgoing(&pipeline, &ImagePipelineController::externalFrameReady);
+    VisionFrame frame;
+    frame.frameId = 1;
+    frame.inputEpoch = 7;
+    frame.trackingId = -1;
+    frame.image = imageWithObject(45);
+    pipeline.inputFrame(frame);
+    QTRY_COMPARE(outgoing.size(), 1);
+    const auto revision = pipeline.revision();
+    pipeline.setYoloConfidence(90);
+    QCOMPARE(pipeline.revision(), revision);
+    QCOMPARE(outgoing.first().at(1).toInt(), 25);
+    QSignalSpy view(&pipeline, &ImagePipelineController::detectorViewReady);
+    VisionDetections result;
+    result.frameId = frame.frameId;
+    result.trackingId = -1;
+    result.coordinateSpace = QStringLiteral("image");
+    ObjectInfo part;
+    part.angleDirected = true;
+    part.imageCorners = {{8, 12}, {29, 6}, {33, 17}, {12, 23}};
+    result.objects.append(part);
+    part.rejectionReason = "Hole unclear";
+    result.previewRejected.append(part);
+    pipeline.inputExternalDetections(result);
+    QCOMPARE(view.size(), 1);
+    const auto display = qvariant_cast<DetectorViewFrame>(view.first().first());
+    QCOMPARE(display.outlines, QList<QPolygonF>{part.imageCorners});
+    QCOMPARE(display.boxLabels.size(), 2);
+    QCOMPARE(display.boxLabels.first().outline, part.imageCorners);
+    QVERIFY(display.boxLabels.first().pickPoint.has_value());
+    QVERIFY(!display.boxLabels.last().pickPoint.has_value());
+    QCOMPARE(display.boxLabels.last().rejectionReason, QStringLiteral("Hole unclear"));
+    QCOMPARE(display.boxLabels.last().outline, part.imageCorners);
+    ++frame.frameId;
+    pipeline.inputFrame(frame);
+    QTRY_COMPARE(outgoing.size(), 2);
+    QCOMPARE(outgoing.last().at(1).toInt(), 90);
+}
+
 void VisionPipelineTest::externalPreviewAndLateRepliesStayCorrelated()
 {
     ImageProcessing processing;
@@ -527,6 +645,7 @@ void VisionPipelineTest::externalPreviewAndLateRepliesStayCorrelated()
     pipeline.inputFrame(frame);
     QTRY_COMPARE(outbound.size(), 1);
 
+    QCOMPARE(outbound.first().at(1).toInt(), -1);
     pipeline.setInputEpoch(8);
     frame.frameId = 2;
     frame.inputEpoch = 8;
@@ -854,6 +973,161 @@ void VisionPipelineTest::perspectiveUsesUnwarpedFrameAndRejectsGeometryDrift()
     QCOMPARE(displayed.size(), 1);
     QCOMPARE(rejected.size(), 1);
     QCOMPARE(pipeline.perspectiveFrame().rawSize, QSize(180,120));
+}
+
+namespace {
+QImage beltFrame(int phase, const QList<QPoint>& centers = {}, int brightness = 0)
+{
+    QImage frame(216, 128, QImage::Format_RGB32);
+    for (int y = 0; y < frame.height(); ++y) {
+        auto* row = reinterpret_cast<QRgb*>(frame.scanLine(y));
+        for (int x = 0; x < frame.width(); ++x) {
+            // A translated belt with a strong, periodic woven texture.
+            int g = 70 + ((x + phase) % 12 < 6 ? 55 : 0) + ((y + phase) % 6 < 3 ? 12 : 0) + brightness;
+            row[x] = qRgb(g, g, g);
+        }
+    }
+    QPainter p(&frame);
+    for (const QPoint& center : centers)
+        p.fillRect(QRect(center - QPoint(10, 8), QSize(21, 17)), QColor(215, 45, 55));
+    return frame;
+}
+void learnRunningBelt(ConveyorCaptureSelector& selector)
+{
+    QVERIFY(selector.setEmptyReference(beltFrame(0)));
+    for (int i = 1; i < 8; ++i)
+        QVERIFY(selector.addEmptyReferenceSample(beltFrame(i)));
+}
+}
+
+void VisionPipelineTest::conveyorCollectorRejectsEmptyTextureAndResetGeometry()
+{
+    ConveyorCaptureSelector selector;
+    learnRunningBelt(selector);
+    for (int i = 0; i < 45; ++i) {
+        const auto result = selector.observe(beltFrame(i, {}, i / 3));
+        QVERIFY(result.selected.isNull());
+        QCOMPARE(result.visibleObjects, 0);
+    }
+    const auto changed = selector.observe(beltFrame(2).scaled(120, 100));
+    QVERIFY(changed.selected.isNull());
+    QVERIFY(changed.geometryChanged);
+    QVERIFY(!selector.hasReference());
+}
+
+void VisionPipelineTest::conveyorCollectorGroupsPartsAndSuppressesStoppedDuplicates()
+{
+    ConveyorCaptureSelector selector;
+    learnRunningBelt(selector);
+    int saves = 0, frame = 0;
+    auto observe = [&](int x) {
+        const auto result = selector.observe(beltFrame(++frame, {{x, 40}, {x + 6, 90}}));
+        if (!result.selected.isNull()) {
+            QCOMPARE(result.selected.size(), QSize(216, 128));
+            ++saves;
+        }
+    };
+    for (int x = 0; x <= 108; x += 9) observe(x);
+    for (int n = 0; n < 60; ++n) observe(108);
+    // A two-frame dropout is shorter than the track's reacquisition window.
+    selector.observe(beltFrame(++frame)); selector.observe(beltFrame(++frame));
+    for (int x = 108; x < 216; x += 9) observe(x);
+    QCOMPARE(saves, 1);
+}
+
+void VisionPipelineTest::conveyorCollectorSelectsClearInteriorView()
+{
+    ConveyorCaptureSelector selector;
+    QImage empty(216, 128, QImage::Format_RGB32);
+    empty.fill(QColor(85, 85, 85));
+    QVERIFY(selector.setEmptyReference(empty));
+    QImage selected;
+    int saves = 0;
+    for (int x = -6; x <= 230; x += 6) {
+        QImage image = empty.copy();
+        const bool blurred = x > 88 && x < 134;
+        if (blurred) {
+            // Feather all edges to simulate motion blur/defocus near the center.
+            for (int yy = -12; yy <= 12; ++yy)
+                for (int xx = -19; xx <= 19; ++xx) {
+                    const int depth = std::min(12 - std::abs(yy), 19 - std::abs(xx));
+                    const int v = 85 + std::min(120, depth * 10);
+                    image.setPixelColor(x + xx, 60 + yy, QColor(v, v, v));
+                }
+        } else {
+            QPainter p(&image);
+            p.fillRect(QRect(x - 14, 50, 29, 21), QColor(205, 205, 205));
+        }
+        const auto r = selector.observe(image);
+        if (!r.selected.isNull()) { ++saves; selected = r.selected; }
+    }
+    QCOMPARE(saves, 1);
+    int left = -1, right = -1;
+    for (int x = 0; x < selected.width(); ++x) {
+        if (selected.pixelColor(x, 60).red() == 205) {
+            if (left < 0) left = x;
+            right = x;
+        }
+    }
+    QCOMPARE(right - left + 1, 29);  // A sharp candidate won over the blurred center.
+    QVERIFY(left > 40 && right < 175);
+}
+
+void VisionPipelineTest::conveyorCollectorSeparatesConsecutiveSimilarParts()
+{
+    ConveyorCaptureSelector selector;
+    learnRunningBelt(selector);
+    int saves = 0;
+    for (int t = 0; t < 50; ++t) {
+        QList<QPoint> centers;
+        for (int id = 0; id < 3; ++id) {
+            const int x = t * 14 - id * 188;
+            if (x >= -10 && x < 226) centers.push_back({x, 65});
+        }
+        if (!selector.observe(beltFrame(t, centers)).selected.isNull()) ++saves;
+    }
+    QCOMPARE(saves, 3); // Each arrives while the previous part is still in view.
+}
+
+void VisionPipelineTest::conveyorCollectorSkipsOnlyNearIdenticalViews()
+{
+    ConveyorCaptureSelector selector;
+    QImage belt(220, 124, QImage::Format_RGB32);
+    belt.fill(QColor(90, 90, 90));
+    QVERIFY(selector.setEmptyReference(belt));
+    selector.setSkipSimilarViews(true);
+    int selected = 0, skipped = 0;
+    auto pass = [&](bool reversed, int y, QColor body, int noise, bool changeContext) {
+        for (int x = -10; x <= 244; x += 7) {
+            QImage image = belt.copy();
+            if (x > -10 && x < 234) {
+                QPainter p(&image);
+                if (changeContext) p.fillRect(QRect(0, 0, 75, 36), QColor(170, 168, 169));
+                p.fillRect(x - 18, y - 10, 37, 21, body.lighter(100 + noise));
+                p.fillRect(x + (reversed ? -14 : 10), y - 3, 5, 7, QColor(30, 35, 220));
+            }
+            const auto r = selector.observe(image);
+            selected += !r.selected.isNull();
+            skipped += r.similarSkipped;
+        }
+        for (int i = 0; i < 5; ++i) selector.observe(belt);
+    };
+    const QColor part(203, 79, 39);
+    pass(false, 63, part, 0, false);
+    pass(false, 63, part, 2, false);
+    QCOMPARE(selected, 1);
+    QCOMPARE(skipped, 1);
+    pass(true, 63, part, 0, false);
+    QCOMPARE(selected, 2);
+    pass(false, 85, part, 0, false);
+    QCOMPARE(selected, 3);
+    pass(false, 63, QColor(140, 140, 26), 0, false);
+    QCOMPARE(selected, 4);
+    pass(false, 63, part, 0, true);
+    QCOMPARE(selected, 5);
+    selector.clearTracks();
+    pass(false, 63, part, 0, false);
+    QCOMPARE(selected, 6);
 }
 
 QTEST_MAIN(VisionPipelineTest)

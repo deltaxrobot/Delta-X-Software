@@ -142,8 +142,8 @@ private slots:
         Inputs in = ready();
         in.preview = true;
         State state = evaluate(in);
-        QCOMPARE(state.steps[Run].summary, QStringLiteral("Preview"));
-        QCOMPARE(state.runDetail, QStringLiteral("Preview only"));
+        QCOMPARE(state.steps[Run].summary, QStringLiteral("Not tracking"));
+        QCOMPARE(state.runDetail, QStringLiteral("Detections are not sent to tracking"));
 
         in.preview = false;
         in.tracking = true;

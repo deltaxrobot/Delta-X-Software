@@ -86,10 +86,23 @@ DISTFILES += \
     $$PWD/docs/multi-robot-conveyor-sorting.md \
     $$PWD/docs/plugin-system.md \
     $$PWD/docs/variable-manager.md \
-    $$PWD/script-example/dxv1_client.py \
+    $$PWD/script-example/opencv_detect.py \
+    $$PWD/script-example/deltax_vision.py \
     $$PWD/script-example/multi-robot-sorting/00-vision-tracking.gcode \
     $$PWD/script-example/multi-robot-sorting/10-robot0-type0.gcode \
     $$PWD/script-example/multi-robot-sorting/11-robot1-type1.gcode \
     $$PWD/script-example/multi-robot-sorting/README.md \
     $$PWD/script-example/receive_image_json.py \
     $$PWD/script-example/yolov8_detect.py
+
+macx {
+    detector_scripts.files = $$PWD/script-example/deltax_vision.py $$PWD/script-example/receive_image_json.py \
+        $$PWD/script-example/opencv_detect.py $$PWD/script-example/yolov8_detect.py
+    detector_scripts.path = Contents/Resources/script-example
+    yolo_runtime.files = $$PWD/script-example/yolo-runtime/pyproject.toml $$PWD/script-example/yolo-runtime/uv.lock $$PWD/script-example/yolo-runtime/UV-LICENSE
+    UV_EXECUTABLE = $$system(which uv)
+    isEmpty(UV_EXECUTABLE):exists($$(HOME)/.local/bin/uv): UV_EXECUTABLE = $$(HOME)/.local/bin/uv
+    !isEmpty(UV_EXECUTABLE): yolo_runtime.files += $$UV_EXECUTABLE
+    yolo_runtime.path = Contents/Resources/script-example/yolo-runtime
+    QMAKE_BUNDLE_DATA += detector_scripts yolo_runtime
+}

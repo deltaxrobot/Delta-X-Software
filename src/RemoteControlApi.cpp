@@ -2,6 +2,7 @@
 
 #include "DeviceCommandBroker.h"
 #include "DeviceReplies.h"
+#include <QDeadlineTimer>
 #include <QRegularExpression>
 #include <QUuid>
 #include <cmath>
@@ -40,6 +41,9 @@ RemoteControlApi::RemoteControlApi(DeviceCommandBroker* broker, Ports ports, QOb
     m_timer.setInterval(20);
     m_timer.setTimerType(Qt::PreciseTimer);
     connect(&m_timer, &QTimer::timeout, this, &RemoteControlApi::tick);
+    m_stepReplyTimer.setSingleShot(true);
+    m_stepReplyTimer.setInterval(600);
+    connect(&m_stepReplyTimer, &QTimer::timeout, this, &RemoteControlApi::sendStepReply);
     connect(broker, &DeviceCommandBroker::ResponseForOwner, this,
             [this](const QString& owner, const QString& device, const QString& response, quint64) {
         if (owner == m_owner && device == m_device && !m_device.isEmpty()) reply(response);
@@ -75,6 +79,46 @@ QJsonObject RemoteControlApi::handle(const QJsonObject& request, const QString& 
     if (request.value("id").isString() && request.value("id").toString().size() <= 80)
         result.insert("id", request.value("id"));
     return result;
+}
+
+void RemoteControlApi::handleWebRequest(quint64 ticket, const QJsonObject& request,
+                                        qint64 deadlineNs, const QString& session)
+{
+    const QString op = request.value("op").toString();
+    if (op != "jog.stop" && QDeadlineTimer::current(Qt::PreciseTimer).deadlineNSecs() >= deadlineNs) {
+        auto response = fail("request_expired", "The control request arrived too late.");
+        response.insert("version", 1);
+        emit webReply(ticket, response);
+        return;
+    }
+    auto response = handle(request, session);
+    auto result = response.value("result").toObject();
+    if (op == "jog.step" && request.value("waitForCompletion").toBool() && result.contains("commandId")) {
+        const auto job = m_jobs.value(result.value("commandId").toString());
+        if (job.value("state") == "pending" && !result.value("duplicate").toBool()) {
+            // Only one jog can own the robot. Return early for long moves so HTTP
+            // stays bounded and the phone can follow the same job by ID.
+            m_stepTicket = ticket;
+            m_stepReply = response;
+            m_stepReplyTimer.start();
+            return;
+        }
+        for (auto it = job.begin(); it != job.end(); ++it) result.insert(it.key(), it.value());
+        response.insert("result", result);
+    }
+    emit webReply(ticket, response);
+}
+
+void RemoteControlApi::sendStepReply()
+{
+    if (m_stepReply.isEmpty()) return;
+    m_stepReplyTimer.stop();
+    auto response = std::exchange(m_stepReply, QJsonObject{});
+    auto result = response.value("result").toObject();
+    const auto job = m_jobs.value(result.value("commandId").toString());
+    for (auto it = job.begin(); it != job.end(); ++it) result.insert(it.key(), it.value());
+    response.insert("result", result);
+    emit webReply(m_stepTicket, response);
 }
 
 void RemoteControlApi::setJob(const QString& id, const QString& state, const QString& detail)
@@ -131,7 +175,9 @@ QJsonObject RemoteControlApi::process(const QJsonObject& request, const QString&
     }
     if (op != "step.set" && op != "jog.prepare" && op != "jog.step" && op != "device.command")
         return fail("unknown_operation", "Operation is not supported by Control API v1.");
-    const QJsonArray fingerprint{op, device, request.value(op == "device.command" ? "command" : "direction")};
+    QJsonArray fingerprint{op, device, request.value(op == "device.command" ? "command" : "direction")};
+    if (op == "jog.step" && request.contains("expectedStep"))
+        fingerprint.append(request.value("expectedStep"));
     if ((op == "jog.step" || op == "device.command") && m_jobs.contains(id)) {
         if (m_jobRequests.value(id) != fingerprint)
             return fail("id_conflict", "Command ID already belongs to a different operation.");
@@ -193,6 +239,8 @@ QJsonObject RemoteControlApi::process(const QJsonObject& request, const QString&
     const float step = hold ? holdStepMm : m_ports.step(device);
     if (!std::isfinite(step) || step <= 0 || step > 100)
         return fail("invalid_argument", "Configured step is outside the supported range.");
+    if (!hold && request.contains("expectedStep") && float(request.value("expectedStep").toDouble(-1)) != step)
+        return fail("step_changed", "The step size changed. Check the new value and tap again.");
     if (!m_device.isEmpty() || !m_broker->acquireManualControl(m_owner, device))
         return fail("busy", "Robot is reserved, busy, or requires recovery.");
 
@@ -261,7 +309,11 @@ void RemoteControlApi::reply(const QString& response)
     if (completed == Stage::Position && DeviceReplies::position(response)) {
         bool valid = false;
         m_position = response.split(',').value(m_axis).trimmed().toFloat(&valid);
-        if (valid && std::isfinite(m_position)) { m_positionKnown = true; return; }
+        if (valid && std::isfinite(m_position)) {
+            m_positionKnown = true;
+            if (!m_hold) tick();
+            return;
+        }
     }
     if (completed == Stage::Move && response.trimmed().compare("Ok", Qt::CaseInsensitive) == 0) {
         if (!m_hold) finishJog();
@@ -292,4 +344,5 @@ void RemoteControlApi::finishJog(const QString& error)
     m_job.clear();
     m_lease.clear();
     m_stage = Stage::None;
+    sendStepReply();
 }

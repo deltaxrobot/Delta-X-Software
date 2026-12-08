@@ -68,6 +68,11 @@ class PhoneCameraTest : public QObject
         const auto page = request(server, "GET", "/", {}, {}, "test-phone-0000001", false);
         QVERIFY(page.startsWith("HTTP/1.1 200"));
         QVERIFY(page.contains("getUserMedia"));
+        QVERIFY(page.contains("/web/control-theme.css"));
+        const auto theme = request(server, "GET", "/web/control-theme.css", {}, {}, {}, false);
+        QVERIFY(theme.startsWith("HTTP/1.1 200"));
+        QVERIFY(theme.contains("Content-Type: text/css"));
+        QVERIFY(theme.contains("--dx-action"));
         QVERIFY(request(server, "POST", "/pair", {}, {}, "test-phone-0000001", false)
                     .startsWith("HTTP/1.1 401"));
         QVERIFY(!server.paired());

@@ -1,28 +1,47 @@
 #include "DevicePillBar.h"
 
 #include <QContextMenuEvent>
-#include <QIcon>
+#include "UiTheme.h"
+#include <QIconEngine>
 #include <QKeyEvent>
 #include <QPainter>
 #include <QSignalBlocker>
 
 namespace {
+class StateIcon final : public QIconEngine {
+public:
+    explicit StateIcon(DevicePill::State state) : m_state(state) {}
+    QIconEngine* clone() const override { return new StateIcon(m_state); }
+    void paint(QPainter* painter, const QRect& rect, QIcon::Mode, QIcon::State) override
+    {
+        const QString role = m_state == DevicePill::Online ? QStringLiteral("success") :
+            m_state == DevicePill::Connecting ? QStringLiteral("warning") :
+            m_state == DevicePill::Virtual ? QStringLiteral("info") : QStringLiteral("muted");
+        const QColor color = UiTheme::statusColor(role);
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->translate(rect.center() + QPointF(0.5, 0.5));
+        painter->scale(rect.width() / 12., rect.height() / 12.);
+        painter->setPen(QPen(color, 1.4));
+        painter->setBrush(m_state == DevicePill::Online ? QBrush(color) : Qt::NoBrush);
+        const QRectF bounds(-3.5, -3.5, 7, 7);
+        if (m_state == DevicePill::Connecting)
+            painter->drawArc(bounds, 30 * 16, 275 * 16);
+        else if (m_state == DevicePill::Virtual)
+            painter->drawRoundedRect(bounds, 1, 1);
+        else
+            painter->drawEllipse(bounds);
+        painter->restore();
+    }
+private:
+    DevicePill::State m_state;
+};
+
 QIcon stateIcon(DevicePill::State state)
 {
-    const auto make = [](QColor color, bool filled) {
-        QPixmap dot(24, 24);
-        dot.setDevicePixelRatio(2);
-        dot.fill(Qt::transparent);
-        QPainter painter(&dot);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(QPen(color, 1.5));
-        painter.setBrush(filled ? QBrush(color) : Qt::NoBrush);
-        painter.drawEllipse(QPointF(6, 6), 3.2, 3.2);
-        return QIcon(dot);
-    };
     static const QIcon icons[] = {
-        make(QColor("#8996a2"), false), make(QColor("#1d9e71"), true),
-        make(QColor("#c78415"), true), make(QColor("#528fcb"), false)
+        QIcon(new StateIcon(DevicePill::Offline)), QIcon(new StateIcon(DevicePill::Online)),
+        QIcon(new StateIcon(DevicePill::Connecting)), QIcon(new StateIcon(DevicePill::Virtual))
     };
     return icons[state];
 }

@@ -2,6 +2,7 @@
 #define IMAGEPIPELINECONTROLLER_H
 
 #include <QObject>
+#include <QJsonObject>
 #include <QString>
 #include "QtMatrixCompat.h"
 #include <QRectF>
@@ -14,6 +15,7 @@
 #include "Object.h"
 #include "ColorMask.h"
 #include "VisionTypes.h"
+#include "DetectionBoxOverlay.h"
 #include "CameraCalibration.h"
 #include "ImageRectification.h"
 #include "DetectorTools.h"
@@ -38,6 +40,7 @@ struct DetectorViewFrame
     QPixmap image;
     VisionDetections detections;
     QList<QPolygonF> outlines;
+    QList<DetectionBoxOverlay> boxLabels;
 };
 Q_DECLARE_METATYPE(DetectorViewFrame)
 
@@ -67,8 +70,11 @@ public:
     void configureAutoResize(bool autoResizeEnabled);
 
     // Switch algorithm wiring between blobs / circles / external script
+    void setYoloPickRules(const QJsonObject& rules);
+    void setYoloConfidence(int percent) { m_yoloConfidencePercent = qBound(0, percent, 100); }
     void configureAlgorithm(const QString& algorithmName, SocketConnectionManager* connectionManager);
-    void configureTools(QVector<DetectorTools::Tool> tools);
+    void configureTools(QVector<DetectorTools::Tool> tools, QRectF pickRoi = {});
+    QPolygonF pickRoiPixels(QRectF workBounds) const;
     bool prepareDetectionRequest(quint64 requestId);
     void failDetectionRequest(quint64 requestId, const QString& reason);
 
@@ -127,7 +133,8 @@ signals:
     void detectionsReady(VisionDetections detections);
     void detectionListReady(quint64 requestId, quint64 frameId, QVariantMap result);
     void frameRejected(int trackingId, quint64 frameId, quint64 requestId, QString reason);
-    void externalFrameReady(VisionFrame frame);
+    void externalFrameReady(VisionFrame frame, int yoloConfidencePercent, QJsonObject pickRules);
+    void externalFrameFinished(quint64 frameId, quint64 requestId, int trackingId);
     void externalResponseIgnored(quint64 frameId, quint64 requestId, int trackingId,
                                  QString reason);
     void mappingValidityChanged(bool valid, QString reason);
@@ -142,7 +149,8 @@ private:
     void rejectFrame(const VisionFrame& frame, const QString& reason);
     void acceptProcessedImage(VisionFrame frame);
     void acceptLocalObjects(VisionFrame frame, QVector<Object> objects, QList<QPolygonF> overlay);
-    void completeDetections(VisionDetections detections, QList<QPolygonF> outlines);
+    void completeDetections(VisionDetections detections, QList<QPolygonF> outlines,
+                            QList<DetectionBoxOverlay> boxLabels = {});
 
 private:
 
@@ -171,6 +179,8 @@ private:
     ImageRectification::Transform m_rectification;
     bool m_mappingValid = false;
     QString m_mappingInvalidReason = QStringLiteral("Camera mapping has not been calibrated");
+    QJsonObject m_yoloPickRules;
+    int m_yoloConfidencePercent = 25;
     QString m_algorithmName = QStringLiteral("Find Blobs");
     QQueue<VisionFrame> m_pendingFrames;
     VisionFrame m_activeFrame;
@@ -181,6 +191,7 @@ private:
     bool m_awaitingExternal = false;
     bool m_toolsInFlight = false;
     QVector<DetectorTools::Tool> m_tools;
+    QRectF m_pickRoi;
     QHash<quint64, quint64> m_waitingDetectionRequests;
     QMetaObject::Connection m_externalDetections;
     QMetaObject::Connection m_externalFailure;

@@ -3,6 +3,7 @@
 #include <QApplication>
 #include <QCursor>
 #include "AccountWindow.h"
+#include <QStyleHints>
 #include "SettingsManager.h"
 #include "UiTheme.h"
 #include <QElapsedTimer>
@@ -108,6 +109,13 @@ int main(int argc, char *argv[])
     QApplication a(argc, argv);
     SettingsManager& settings = SettingsManager::instance();
     UiTheme::apply(a, settings.getGeneralSettings().theme);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    QObject::connect(a.styleHints(), &QStyleHints::colorSchemeChanged, &a, [&a, &settings] {
+        const auto mode = settings.getGeneralSettings().theme;
+        if (mode.compare(QStringLiteral("Auto"), Qt::CaseInsensitive) == 0)
+            UiTheme::apply(a, mode);
+    }, Qt::QueuedConnection);
+#endif
     QObject::connect(&settings, &SettingsManager::settingsChanged,
                      &a, [&a, &settings](const QString& category, const QString&) {
         if (category == QStringLiteral("General"))

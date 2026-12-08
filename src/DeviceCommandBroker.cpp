@@ -113,6 +113,31 @@ bool isDeviceErrorResponse(const QString& response)
            text.compare(QStringLiteral("Delta:Pause"), Qt::CaseInsensitive) == 0;
 }
 
+// Automatic resynchronization of a locked robot.
+constexpr qint64 ResyncQuietMs = 300;    // silence before asking
+constexpr qint64 ResyncAnswerMs = 1000;  // wait for the DeltaState reply
+constexpr qint64 ResyncSettleMs = 300;   // silence after Free before unlocking
+constexpr qint64 ResyncGiveUpMs = 180000;
+constexpr int ResyncMaxUnanswered = 3;
+// An overdue command is asked about; a busy robot gets more time.
+constexpr qint64 StateAnswerMs = 1000;
+constexpr qint64 BusyGraceMs = 2000;
+constexpr qint64 BusyCapMs = 300000;
+constexpr qint64 StrayStateMs = 3000;
+
+bool isStateReply(const QString& line)
+{
+    static const QStringList states{"Free", "Running", "Wait", "AlmostDone", "Done",
+                                    "Executed", "Stop", "Pause"};
+    return states.contains(line.trimmed());
+}
+
+bool isBusyState(const QString& state)
+{
+    return state == "Running" || state == "Wait" || state == "AlmostDone" ||
+           state == "Done" || state == "Executed";
+}
+
 } // namespace
 
 DeviceCommandBroker::DeviceCommandBroker(QObject* parent)
@@ -169,6 +194,12 @@ bool DeviceCommandBroker::needsReconnect(const QString& deviceId) const
     return m_protocolFaults.contains(transport) || m_motionFaults.contains(transport);
 }
 
+bool DeviceCommandBroker::isResyncing(const QString& deviceId) const
+{
+    const QString id = normalizeDevice(deviceId);
+    return m_resyncs.contains(m_deviceRoutes.value(id, id));
+}
+
 QStringList DeviceCommandBroker::queryReconnectDevices() const
 {
     auto devices = m_protocolFaults.keys(ProtocolFault::ReadOnlyQuery);
@@ -223,6 +254,10 @@ bool DeviceCommandBroker::canSubmit(const PendingCommand& command,
         return false;
     }
 
+    if (m_resyncs.contains(transport)) {
+        reason = tr("%1 is checking its connection after an interruption. Try again in a moment.").arg(transport);
+        return false;
+    }
     if (m_protocolFaults.contains(transport)) {
         // Say why and since when: the command being rejected is usually not
         // what caused the lock, so the bare instruction looks like its fault.
@@ -326,14 +361,18 @@ quint64 DeviceCommandBroker::SubmitMotion(const QString& owner, const QString& d
     pending.command = command;
     pending.deadlineMs = QDateTime::currentMSecsSinceEpoch() + qBound(10, timeoutMs, 120000);
     static const QRegularExpression move(QStringLiteral("^G01(?: [XYZFAJSE]-?[0-9]+(?:\\.[0-9]+)?)+$"));
-    const bool resetProfile = command == QStringLiteral("M205 S0") && m_motionCommands.value(device).isEmpty();
+    static const QRegularExpression x2Move(QStringLiteral("^G01(?: [XYZF]-?[0-9]+(?:\\.[0-9]+)?)+$"));
+    const bool x2 = m_deltaX2Robots.contains(device);
+    const auto depth = m_motionCommands.value(device).size();
+    const bool standalone = depth == 0 && (command == QStringLiteral("G04 P1") ||
+                                          (!x2 && command == QStringLiteral("M205 S0")));
+    const bool validMove = (x2 ? x2Move : move).match(command).hasMatch();
     if (!device.startsWith(QStringLiteral("robot")) || owner.isEmpty() ||
         m_manualControllers.value(device) != owner || m_cellState != QStringLiteral("Ready") ||
         m_motionFaults.contains(device) || m_protocolFaults.contains(device) ||
         m_activeCommands.contains(device) || !m_queues.value(device).isEmpty() ||
-        m_motionCommands.value(device).size() >= 2 || command.size() > 79 ||
-        (!move.match(command).hasMatch() && !resetProfile)) {
-        rejectCommand(pending, QStringLiteral("Motion stream is unavailable, full, or the G01 command is invalid"));
+        depth >= (x2 ? 1 : 2) || command.size() > 79 || (!validMove && !standalone)) {
+        rejectCommand(pending, QStringLiteral("Motion stream is unavailable, full, or the command is invalid for this robot"));
         return 0;
     }
     m_knownDevices.insert(device);
@@ -351,10 +390,11 @@ void DeviceCommandBroker::faultMotion(const QString& device, const QString& reas
     // new work after a timeout, preemption, disconnect, or protocol error.
     const bool wasFenced = needsReconnect(device);
     m_motionFaults.insert(device);
+    startResync(device);
     const auto commands = m_motionCommands.take(device);
     for (const auto& command : commands)
-        emit ResponseForOwner(command.owner, device, QStringLiteral("error: %1; motion stream locked. "
-            "Stop/reset the controller, then disconnect and reconnect the device before resuming.").arg(reason), command.requestId);
+        emit ResponseForOwner(command.owner, device, QStringLiteral("error: %1; motion stopped. "
+            "The robot connection is checked before it accepts new moves.").arg(reason), command.requestId);
     if (!wasFenced)
         emit ReconnectRequiredChanged();
     emit QueueDepthChanged(device, pendingCommandCount(device));
@@ -372,6 +412,8 @@ bool DeviceCommandBroker::ResetDeviceCommunication(const QString& deviceId)
     m_protocolFaultCauses.remove(device);
     m_motionFaults.remove(device);
     m_conveyorModes.remove(device);
+    m_resyncs.remove(device);
+    m_strayStateReplies.remove(device);
     if (queryReconnect)
         emit QueryReconnectChanged();
     if (wasFenced)
@@ -386,6 +428,7 @@ void DeviceCommandBroker::markProtocolFault(const QString& device, ProtocolFault
         m_protocolFaultCauses.insert(device, {reason.trimmed(), QDateTime::currentDateTime()});
     if (!m_protocolFaults.contains(device) || fault == ProtocolFault::Command)
         m_protocolFaults.insert(device, fault);
+    startResync(device);
 }
 
 QString DeviceCommandBroker::protocolFaultCause(const QString& device) const
@@ -409,7 +452,8 @@ void DeviceCommandBroker::quarantineDevice(const QString& device, const QString&
     const auto cancelled = m_queues.take(device);
     for (const auto& command : cancelled)
         rejectCommand(command, needsReconnect
-            ? tr("Reconnect %1 to clear an interrupted robot query.").arg(device) : reason);
+            ? tr("%1 is checking its connection after an interrupted query. Try again in a moment.").arg(device)
+            : reason);
     if (hadQueryReconnect != needsReconnect)
         emit QueryReconnectChanged();
     if (!wasFenced)
@@ -423,9 +467,19 @@ quint64 DeviceCommandBroker::Submit(const QString& owner, const QString& deviceI
     return submit(owner, deviceId, command, origin, waitForResponse, timeoutMs, false);
 }
 
+quint64 DeviceCommandBroker::requestRobotVacuum(const QString& deviceId, bool on)
+{
+    const QString device = normalizeDevice(deviceId);
+    if (!device.startsWith("robot") || m_cellState != "Ready")
+        return 0;
+    return submit(QStringLiteral("manual/vacuum"), device, QStringLiteral("M360 E0"),
+                  Origin::Manual, true, 5000, false, on ? QStringLiteral("M03") : QStringLiteral("M05"));
+}
+
 quint64 DeviceCommandBroker::submit(const QString& owner, const QString& deviceId,
                                     const QString& command, Origin origin,
-                                    bool waitForResponse, int timeoutMs, bool conveyorOriginReset)
+                                    bool waitForResponse, int timeoutMs, bool conveyorOriginReset,
+                                    const QString& vacuumCommand)
 {
     PendingCommand pending;
     pending.requestId = m_nextRequestId++;
@@ -439,6 +493,7 @@ quint64 DeviceCommandBroker::submit(const QString& owner, const QString& deviceI
     pending.origin = origin;
     pending.waitForResponse = waitForResponse;
     pending.conveyorOriginReset = conveyorOriginReset;
+    pending.vacuumCommand = vacuumCommand;
     pending.deadlineMs = QDateTime::currentMSecsSinceEpoch() + qBound(10, timeoutMs, 86400000);
 
     // A stop emitted by the current automation owner is a preemptive safety
@@ -505,6 +560,7 @@ void DeviceCommandBroker::submitSafetyCommand(PendingCommand command)
     faultMotion(device, QStringLiteral("preempted by safety stop"));
     if (m_activeCommands.contains(device)) {
         const PendingCommand interrupted = m_activeCommands.take(device);
+        noteStrayState(device, interrupted);
         emit ResponseForOwner(interrupted.owner, interrupted.deviceId,
                               QStringLiteral("error: command preempted by safety stop"),
                               interrupted.requestId);
@@ -534,8 +590,12 @@ void DeviceCommandBroker::dispatchNext(const QString& deviceId)
         // Mark the request active before notifying a provider. Native plugin
         // devices may complete synchronously from CommandDispatched; inserting
         // afterwards would misclassify that valid response as unsolicited.
-        if (command.waitForResponse)
+        if (command.waitForResponse) {
+            if (command.origin == Origin::GScript && m_deltaX2Robots.contains(device) &&
+                command.command == QStringLiteral("PositionOffset"))
+                command.positionProbeAtMs = QDateTime::currentMSecsSinceEpoch() + 500;
             m_activeCommands.insert(device, command);
+        }
         emit DispatchCommand(device, command.command);
         emit CommandDispatched(command.requestId, command.owner, device,
                                command.command, command.origin);
@@ -548,10 +608,17 @@ void DeviceCommandBroker::dispatchNext(const QString& deviceId)
 }
 
 void DeviceCommandBroker::HandleDeviceResponse(const QString& deviceId,
-                                               const QString& response)
+                                               const QString& wireResponse)
 {
+    QString response = wireResponse;
     const QString device = normalizeDevice(deviceId);
+    if (consumeStrayState(device, response)) {
+        emit UnsolicitedResponse(device, response);
+        return;
+    }
     if (m_protocolFaults.contains(device) || m_motionFaults.contains(device)) {
+        if (m_resyncs.contains(device))
+            feedResync(device, response);
         emit UnsolicitedResponse(device, response);
         return;
     }
@@ -575,6 +642,50 @@ void DeviceCommandBroker::HandleDeviceResponse(const QString& deviceId,
     }
 
     const QString activeLine = active->command.simplified().toUpper();
+    if (active->stateProbeMs > 0 && isStateReply(response)) {
+        // Answer to the question about an overdue command: a busy robot gets
+        // more time; an idle or halted one lets the command time out.
+        const QString state = response.trimmed();
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        active->stateProbeMs = 0;
+        if (isBusyState(state) && now < active->firstDeadlineMs + BusyCapMs) {
+            active->deadlineMs = now + BusyGraceMs;
+        } else {
+            active->stateProbeMs = -1;
+            active->deadlineMs = now;
+        }
+        emit UnsolicitedResponse(device, response);
+        return;
+    }
+    if (active->waitingForDeltaState) {
+        // X2 answers PositionOffset and DeltaState synchronously in wire order.
+        // Drain the state reply before releasing the owner or repeating the read.
+        const QString state = response.trimmed();
+        if (DeviceReplies::position(state)) {
+            active->positionBeforeState = state;
+            return;
+        }
+        if (state == "Stop" || state == "Pause" || isDeviceErrorResponse(state)) {
+            const PendingCommand failed = active.value();
+            m_activeCommands.erase(active);
+            const QString reason = tr("Robot reported %1 while checking position").arg(state);
+            quarantineDevice(device, reason, ProtocolFault::Command);
+            emit ResponseForOwner(failed.owner, device, QStringLiteral("error: ") + reason, failed.requestId);
+            emit QueueDepthChanged(device, pendingCommandCount(device));
+            return;
+        }
+        if (state != "Free" && state != "Running" && state != "Wait" &&
+            state != "AlmostDone" && state != "Done") {
+            emit UnsolicitedResponse(device, response);
+            return;
+        }
+        active->waitingForDeltaState = false;
+        if (active->positionBeforeState.isEmpty()) {
+            emit DispatchCommand(device, QStringLiteral("PositionOffset"));
+            return;
+        }
+        response = active->positionBeforeState;
+    }
     QString deliveredResponse = response;
     if (activeLine == "M315 P" &&
         ConveyorProtocol::hasModeQuery(m_conveyorProfiles.value(device, -1)) &&
@@ -615,6 +726,19 @@ void DeviceCommandBroker::HandleDeviceResponse(const QString& deviceId,
         }
     }
 
+    if (!active->vacuumCommand.isEmpty() && activeLine == "M360 E0" &&
+        response.trimmed().compare("Ok", Qt::CaseInsensitive) == 0) {
+        if (m_cellState == "Ready") {
+            active->command = active->vacuumCommand;
+            active->deadlineMs = QDateTime::currentMSecsSinceEpoch() + 5000;
+            const PendingCommand next = active.value();
+            emit DispatchCommand(device, next.command);
+            emit CommandDispatched(next.requestId, next.owner, device, next.command, next.origin);
+            return;
+        }
+        deliveredResponse = QStringLiteral("error: cell is no longer ready");
+    }
+
     if (active->conveyorOriginReset && activeLine == "M310 2" &&
         !isDeviceErrorResponse(response)) {
         // Firmware requires a real mode change after M315 P. Keep the
@@ -633,6 +757,10 @@ void DeviceCommandBroker::HandleDeviceResponse(const QString& deviceId,
 
     const PendingCommand completed = active.value();
     m_activeCommands.erase(active);
+    noteStrayState(device, completed);
+    if (!completed.vacuumCommand.isEmpty() && completed.command == completed.vacuumCommand &&
+        deliveredResponse.trimmed().compare("Ok", Qt::CaseInsensitive) == 0)
+        emit RobotVacuumConfirmed(completed.deviceId, completed.command == "M03");
     if (m_conveyorProfiles.contains(device)) {
         if (!isDeviceErrorResponse(deliveredResponse)) {
             int mode = conveyorModeReply(response);
@@ -668,6 +796,10 @@ void DeviceCommandBroker::HandleDeviceUnavailable(const QString& deviceId,
         ? QStringLiteral("Device is not connected") : reason.trimmed();
     quarantineDevice(device, rejection, m_protocolFaults.value(device, ProtocolFault::Command));
     faultMotion(device, rejection);
+    // A closed transport cannot be checked; only reconnecting clears it.
+    if (m_resyncs.remove(device))
+        emit ReconnectRequiredChanged();
+    m_strayStateReplies.remove(device);
     const auto active = m_activeCommands.find(device);
     if (active == m_activeCommands.end())
         return;
@@ -703,6 +835,7 @@ void DeviceCommandBroker::CancelOwner(const QString& owner, const QString& reaso
         if (active == m_activeCommands.cend() || active->owner != normalizedOwner)
             continue;
         const bool readOnly = DeviceReplies::isRobotInfoQuery(active->deviceId, active->command);
+        noteStrayState(device, active.value());
         m_activeCommands.remove(device);
         quarantineDevice(device, rejection, readOnly ? ProtocolFault::ReadOnlyQuery : ProtocolFault::Command);
         affectedDevices.append(device);
@@ -744,6 +877,22 @@ void DeviceCommandBroker::RegisterDevice(const QString& deviceId)
     const QString device = normalizeDevice(deviceId);
     if (!device.isEmpty())
         m_knownDevices.insert(device);
+}
+
+void DeviceCommandBroker::setDeltaX2Robot(const QString& deviceId, bool enabled)
+{
+    if (enabled)
+        m_deltaX2Robots.insert(normalizeDevice(deviceId));
+    else
+        m_deltaX2Robots.remove(normalizeDevice(deviceId));
+}
+
+void DeviceCommandBroker::setRobotStateQuery(const QString& deviceId, bool supported)
+{
+    if (supported)
+        m_stateQueryRobots.insert(normalizeDevice(deviceId));
+    else
+        m_stateQueryRobots.remove(normalizeDevice(deviceId));
 }
 
 void DeviceCommandBroker::SetDeviceRoute(const QString& deviceId, const QString& transportId, int channel)
@@ -829,6 +978,8 @@ void DeviceCommandBroker::RequestControlledStop(const QString& reason)
 
     const auto activeCommands = m_activeCommands;
     m_activeCommands.clear();
+    for (auto it = activeCommands.cbegin(); it != activeCommands.cend(); ++it)
+        noteStrayState(it.key(), it.value());
     // Stop commands can also produce replies when no request was active.
     const bool hadQueryReconnect = !queryReconnectDevices().isEmpty();
     QStringList devices = m_knownDevices.values();
@@ -881,6 +1032,9 @@ void DeviceCommandBroker::rejectCommand(const PendingCommand& command,
 void DeviceCommandBroker::expireCommands()
 {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const auto resyncing = m_resyncs.keys();
+    for (const auto& device : resyncing)
+        stepResync(device, now);
     const auto motionDevices = m_motionCommands.keys();
     for (const auto& device : motionDevices) {
         const auto pending = m_motionCommands.value(device);
@@ -894,10 +1048,34 @@ void DeviceCommandBroker::expireCommands()
     }
     const auto devices = m_activeCommands.keys();
     for (const QString& device : devices) {
-        const auto active = m_activeCommands.constFind(device);
-        if (active == m_activeCommands.cend() || active->deadlineMs > now)
+        const auto active = m_activeCommands.find(device);
+        if (active == m_activeCommands.end())
             continue;
+        if (active->deadlineMs > now) {
+            if (active->positionProbeAtMs && active->positionProbeAtMs <= now &&
+                (m_cellState == "Ready" || m_cellState == "AutoRunning")) {
+                active->positionProbeAtMs = 0;
+                active->waitingForDeltaState = true;
+                emit DispatchCommand(device, QStringLiteral("DeltaState"));
+            }
+            continue;
+        }
+        // A slow move outlasts a fixed timeout. Ask the robot before failing
+        // it; the firmware answers DeltaState at once, even while moving.
+        const QString code = active->command.simplified().section(' ', 0, 0).toUpper();
+        if (active->stateProbeMs == 0 && m_stateQueryRobots.contains(device) &&
+            !active->waitingForDeltaState && active->origin != Origin::Recovery &&
+            !DeviceReplies::isRobotInfoQuery(device, active->command) &&
+            code != "G28" && code != "M85" && code != "DELTASTATE") {
+            if (!active->firstDeadlineMs)
+                active->firstDeadlineMs = active->deadlineMs;
+            active->stateProbeMs = now;
+            active->deadlineMs = now + StateAnswerMs;
+            emit DispatchCommand(device, QStringLiteral("DeltaState"));
+            continue;
+        }
         const PendingCommand command = active.value();
+        noteStrayState(device, command);
         m_activeCommands.remove(device);
         const bool readOnly = DeviceReplies::isRobotInfoQuery(command.deviceId, command.command);
         quarantineDevice(device, QStringLiteral("Cancelled after device timeout"),
@@ -909,4 +1087,140 @@ void DeviceCommandBroker::expireCommands()
                               command.requestId);
         emit QueueDepthChanged(device, 0);
     }
+}
+
+void DeviceCommandBroker::noteStrayState(const QString& device, const PendingCommand& command)
+{
+    if (command.stateProbeMs <= 0 && !command.waitingForDeltaState)
+        return;
+    auto& stray = m_strayStateReplies[device];
+    ++stray.count;
+    stray.untilMs = QDateTime::currentMSecsSinceEpoch() + StrayStateMs;
+}
+
+bool DeviceCommandBroker::consumeStrayState(const QString& device, const QString& line)
+{
+    const auto stray = m_strayStateReplies.find(device);
+    if (stray == m_strayStateReplies.end())
+        return false;
+    if (stray->untilMs < QDateTime::currentMSecsSinceEpoch()) {
+        m_strayStateReplies.erase(stray);
+        return false;
+    }
+    if (!isStateReply(line))
+        return false;
+    if (--stray->count <= 0)
+        m_strayStateReplies.erase(stray);
+    return true;
+}
+
+void DeviceCommandBroker::startResync(const QString& device)
+{
+    // Robots only: their firmware answers DeltaState at any time. Other
+    // devices still need a reconnect.
+    if (!device.startsWith(QStringLiteral("robot")))
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    auto& resync = m_resyncs[device];
+    if (!resync.giveUpMs)
+        resync.giveUpMs = now + ResyncGiveUpMs;
+    // A new fault means new replies may be in flight: wait for quiet again.
+    resync.phase = Resync::Phase::Quiet;
+    resync.lastLineMs = now;
+}
+
+void DeviceCommandBroker::stepResync(const QString& device, qint64 now)
+{
+    auto resync = m_resyncs.find(device);
+    if (resync == m_resyncs.end())
+        return;
+    if (now >= resync->giveUpMs) {
+        endResync(device, false, tr("the robot stayed busy"));
+        return;
+    }
+    // Wait while a command that is still tracked can reply.
+    if (m_activeCommands.contains(device) || !m_motionCommands.value(device).isEmpty())
+        return;
+    switch (resync->phase) {
+    case Resync::Phase::Quiet:
+        if (now - resync->lastLineMs >= ResyncQuietMs) {
+            resync->phase = Resync::Phase::Asked;
+            resync->askedMs = now;
+            emit DispatchCommand(device, QStringLiteral("DeltaState"));
+        }
+        break;
+    case Resync::Phase::Asked:
+        if (now - resync->askedMs >= ResyncAnswerMs) {
+            if (++resync->unanswered >= ResyncMaxUnanswered) {
+                endResync(device, false, tr("the robot did not answer DeltaState"));
+                return;
+            }
+            resync->phase = Resync::Phase::Quiet;
+            resync->lastLineMs = now;
+        }
+        break;
+    case Resync::Phase::Settling:
+        if (now - resync->lastLineMs >= ResyncSettleMs)
+            endResync(device, true);
+        break;
+    }
+}
+
+void DeviceCommandBroker::feedResync(const QString& device, const QString& line)
+{
+    auto resync = m_resyncs.find(device);
+    if (resync == m_resyncs.end())
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const QString state = line.trimmed();
+    if (resync->phase == Resync::Phase::Asked && isStateReply(state)) {
+        resync->unanswered = 0;
+        if (state == "Free") {
+            resync->phase = Resync::Phase::Settling;
+        } else if (state == "Stop" || state == "Pause") {
+            endResync(device, false, tr("the robot reported %1").arg(state));
+            return;
+        } else {
+            resync->phase = Resync::Phase::Quiet; // busy: ask again later
+        }
+        resync->lastLineMs = now;
+        return;
+    }
+    if (resync->phase == Resync::Phase::Asked && isDeviceErrorResponse(state)) {
+        endResync(device, false, tr("the robot does not report its state"));
+        return;
+    }
+    // A late reply to an earlier command: discard it and wait for quiet again.
+    if (resync->phase == Resync::Phase::Settling)
+        resync->phase = Resync::Phase::Quiet;
+    resync->lastLineMs = now;
+}
+
+void DeviceCommandBroker::endResync(const QString& device, bool synced, const QString& why)
+{
+    if (!m_resyncs.remove(device))
+        return;
+    if (!synced) {
+        // Keep the lock; the recovery button reconnects the robot.
+        auto cause = m_protocolFaultCauses.find(device);
+        if (cause != m_protocolFaultCauses.end() && !why.isEmpty()) {
+            if (!cause->reason.contains(why))
+                cause->reason = cause->reason.isEmpty() ? why : cause->reason + QStringLiteral("; ") + why;
+        }
+        else if (!why.isEmpty())
+            m_protocolFaultCauses.insert(device, {why, QDateTime::currentDateTime()});
+        if (!m_protocolFaults.contains(device))
+            m_protocolFaults.insert(device, ProtocolFault::Command);
+        emit ReconnectRequiredChanged();
+        return;
+    }
+    const bool queryReconnect = needsQueryReconnect(device);
+    m_protocolFaults.remove(device);
+    m_protocolFaultCauses.remove(device);
+    m_motionFaults.remove(device);
+    if (queryReconnect)
+        emit QueryReconnectChanged();
+    emit ReconnectRequiredChanged();
+    emit CommunicationResynced(device);
+    dispatchNext(device);
 }

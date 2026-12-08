@@ -52,14 +52,27 @@ int completeJsonObjectLength(const QByteArray& data)
     return 0;
 }
 
+bool readImagePoint(const QJsonValue& value, QPointF& point)
+{
+    const auto xy = value.toArray();
+    if (xy.size() != 2 || !xy[0].isDouble() || !xy[1].isDouble() ||
+        !std::isfinite(xy[0].toDouble()) || !std::isfinite(xy[1].toDouble()))
+        return false;
+    point = QPointF(xy[0].toDouble(), xy[1].toDouble());
+    return true;
+}
+
 quint64 jsonUInt64(const QJsonObject& object, const QString& key, bool* ok)
 {
     const QJsonValue value = object.value(key);
     bool converted = false;
     quint64 result = 0;
-    if (value.isString())
-        result = value.toString().toULongLong(&converted);
-    else if (value.isDouble()) {
+    if (value.isString()) {
+        const QString digits = value.toString();
+        if (digits.size() <= 20 && !digits.isEmpty() &&
+            std::all_of(digits.cbegin(), digits.cend(), [](QChar c) { return c >= '0' && c <= '9'; }))
+            result = digits.toULongLong(&converted);
+    } else if (value.isDouble()) {
         const double number = value.toDouble();
         // JSON numbers are IEEE-754 doubles. Accept only the exactly representable
         // integer range; larger identifiers must be encoded as strings.
@@ -113,7 +126,18 @@ SocketConnectionManager::SocketConnectionManager(const QString &address, int por
                                                  quint16 webPort, const QString& webAddress)
     : QObject(parent), hostAddress(address), port(port) {
 
-    externalVisionClock.start();
+    visionReplyDeadline = new QTimer(this);
+    visionReplyDeadline->setSingleShot(true);
+    visionReplyDeadline->setTimerType(Qt::PreciseTimer);
+    visionReplyDeadline->setInterval(10000);
+    connect(visionReplyDeadline, &QTimer::timeout, this, [this] {
+        if (primaryExternalVisionClient && !pendingVisionKey.isEmpty()) {
+            // A stalled transport is reconnectable. A framed protocol error is terminal.
+            emit externalVisionProtocolError(socketPeerName(primaryExternalVisionClient),
+                                             QStringLiteral("Detector reply timed out"));
+            primaryExternalVisionClient->abort();
+        }
+    });
 
     if (hostAddress.isEmpty() || hostAddress == "0.0.0.0")
     {
@@ -239,6 +263,7 @@ void SocketConnectionManager::newClientConnected() {
         unregisterExternalVisionClient(clientSocket);
         clients.removeOne(clientSocket);
         clientBuffers.remove(clientSocket);
+        clientSocket->deleteLater();
     });
 
     // Send the "deltax\n" greeting to the client.
@@ -260,8 +285,7 @@ QString SocketConnectionManager::visionFrameKey(quint64 frameId, quint64 request
     return QStringLiteral("%1:%2:%3").arg(trackingId).arg(requestId).arg(frameId);
 }
 
-bool SocketConnectionManager::registerExternalVisionClient(QTcpSocket* socket,
-                                                            const QString& protocol)
+bool SocketConnectionManager::registerExternalVisionClient(QTcpSocket* socket)
 {
     if (!socket || !socket->isOpen())
         return false;
@@ -275,16 +299,18 @@ bool SocketConnectionManager::registerExternalVisionClient(QTcpSocket* socket,
             QStringLiteral("Another External Vision detector is already active"));
         QJsonObject error;
         error.insert(QStringLiteral("type"), QStringLiteral("error"));
-        error.insert(QStringLiteral("protocol"), QStringLiteral("DXV1"));
         error.insert(QStringLiteral("message"),
                      QStringLiteral("Another External Vision detector is already active"));
-        writeFramedJson(socket, error);
+        writeVisionMessage(socket, error);
         socket->disconnectFromHost();
         return false;
     }
 
     socket->setObjectName(QStringLiteral("ExternalVisionClient"));
-    socket->setProperty("externalVisionProtocol", protocol);
+    if (!writeVisionMessage(socket, {{"type", "ready"}})) {
+        socket->abort();
+        return false;
+    }
     externalVisionClients.insert(socket);
     primaryExternalVisionClient = socket;
     emit externalVisionStatusChanged(true, socketPeerName(socket));
@@ -297,7 +323,8 @@ void SocketConnectionManager::unregisterExternalVisionClient(QTcpSocket* socket)
         return;
     if (primaryExternalVisionClient == socket) {
         primaryExternalVisionClient.clear();
-        pendingVisionFrames.clear();
+        pendingVisionKey.clear();
+        visionReplyDeadline->stop();
         emit externalVisionStatusChanged(false, socketPeerName(socket));
     }
 }
@@ -313,9 +340,8 @@ void SocketConnectionManager::reportExternalVisionError(QTcpSocket* socket,
         return;
     QJsonObject error;
     error.insert(QStringLiteral("type"), QStringLiteral("error"));
-    error.insert(QStringLiteral("protocol"), QStringLiteral("DXV1"));
     error.insert(QStringLiteral("message"), message);
-    writeFramedJson(socket, error);
+    writeVisionMessage(socket, error);
 }
 
 namespace {
@@ -612,7 +638,7 @@ void SocketConnectionManager::newWebClientConnected(QTcpServer* server, bool pho
                 sendHttp(socket, "308 Permanent Redirect", "text/plain", {}, "Location: /feeder/\r\n");
                 return;
             }
-            if (method == "GET" && (path == "/feeder/" || path == "/feeder/feeder.css" ||
+            if (method == "GET" && (path == "/feeder/" || path == "/web/control-theme.css" || path == "/feeder/feeder.css" ||
                                     path == "/feeder/feeder.js" || path == "/feeder/feeder-physics.mjs" ||
                                     path == "/feeder/feeder-view.mjs" ||
                                     path == "/feeder/vendor/cannon-es-0.20.0.mjs" ||
@@ -713,6 +739,15 @@ void SocketConnectionManager::newBlocklyClientConnected()
     });
 }
 
+void SocketConnectionManager::setVisionSession(const QByteArray& token)
+{
+    if (visionSession == token)
+        return;
+    visionSession = token;
+    if (primaryExternalVisionClient)
+        primaryExternalVisionClient->abort();
+}
+
 void SocketConnectionManager::readFromClient() {
     QTcpSocket* senderSocket = static_cast<QTcpSocket*>(sender());
     if (!senderSocket)
@@ -727,42 +762,39 @@ void SocketConnectionManager::readFromClient() {
     }
 
     while (!buffer.isEmpty()) {
-        const QByteArray registrationLine("ExternalVision DXV1\n");
-        const QByteArray legacyRegistrationLine("ExternalScript\n");
-        const QByteArray framedPrefix("DXV1 ");
-        if ((registrationLine.startsWith(buffer) && buffer.size() < registrationLine.size()) ||
-            (legacyRegistrationLine.startsWith(buffer) &&
-             buffer.size() < legacyRegistrationLine.size()) ||
-            (framedPrefix.startsWith(buffer) && buffer.size() < framedPrefix.size())) {
-            // TCP may split even a short protocol prefix across packets.
+        const QByteArray registration = "ExternalVision DXV2" +
+            (visionSession.isEmpty() ? QByteArray() : " " + visionSession) + '\n';
+        const bool registered = externalVisionClients.contains(senderSocket);
+        if (!registered && buffer.startsWith(registration)) {
+            buffer.remove(0, registration.size());
+            if (!registerExternalVisionClient(senderSocket))
+                return;
+            continue;
+        }
+        if (!registered && (registration.startsWith(buffer) ||
+                            QByteArray("ExternalScript\n").startsWith(buffer) ||
+                            QByteArray("DXV").startsWith(buffer)) &&
+            !buffer.endsWith('\n'))
+            return;
+        if (!registered && (buffer.startsWith("ExternalVision ") ||
+                            buffer.startsWith("ExternalScript\n") || buffer.startsWith("DXV"))) {
+            senderSocket->write("Unsupported vision protocol. Register with ExternalVision DXV2.\n");
+            senderSocket->disconnectFromHost();
             return;
         }
 
-        if (buffer.startsWith(registrationLine)) {
-            buffer.remove(0, registrationLine.size());
-            if (!registerExternalVisionClient(senderSocket, QStringLiteral("DXV1")))
-                return;
-            continue;
-        }
-
-        if (buffer.startsWith("ExternalScript\n")) {
-            buffer.remove(0, QByteArray("ExternalScript\n").size());
-            if (!registerExternalVisionClient(senderSocket, QStringLiteral("DXV1-legacy-handshake")))
-                return;
-            continue;
-        }
-
-        if (buffer.startsWith("DXV1 ")) {
-            if (!externalVisionClients.contains(senderSocket) &&
-                !registerExternalVisionClient(senderSocket, QStringLiteral("DXV1-implicit")))
-                return;
+        if (registered) {
             const int newline = buffer.indexOf('\n');
-            if (newline < 0)
+            if (newline < 0 && buffer.size() < 128)
                 return;
+            const auto fields = buffer.left(newline >= 0 && newline < 128 ? newline : 0).split(' ');
             bool ok = false;
-            const qint64 payloadSize = buffer.mid(5, newline - 5).trimmed().toLongLong(&ok);
-            if (!ok || payloadSize < 0 || payloadSize > kMaxVisionMessageBytes) {
-                qWarning() << "Invalid DXV1 payload length";
+            const auto length = fields.value(1);
+            const qint64 payloadSize = length.toLongLong(&ok);
+            if (newline < 0 || newline >= 128 || fields.size() != 3 || fields[0] != "DXV2" ||
+                fields[2] != "0" || !ok || payloadSize <= 0 || payloadSize > kMaxVisionMessageBytes ||
+                !std::all_of(length.cbegin(), length.cend(), [](char c) { return c >= '0' && c <= '9'; })) {
+                reportExternalVisionError(senderSocket, QStringLiteral("Expected DXV2 result header with zero binary length"));
                 senderSocket->disconnectFromHost();
                 return;
             }
@@ -771,11 +803,9 @@ void SocketConnectionManager::readFromClient() {
             const QByteArray payload = buffer.mid(newline + 1, payloadSize);
             buffer.remove(0, newline + 1 + payloadSize);
             if (!processDetectionJson(senderSocket, payload, true))
-                reportExternalVisionError(senderSocket,
-                                          QStringLiteral("Rejected malformed DXV1 detector message"));
+                reportExternalVisionError(senderSocket, QStringLiteral("Rejected malformed DXV2 detector message"));
             continue;
         }
-
         const int jsonLength = completeJsonObjectLength(buffer);
         if (jsonLength == 0)
             return;
@@ -794,16 +824,6 @@ void SocketConnectionManager::readFromClient() {
 
 void SocketConnectionManager::processClientPayload(QTcpSocket* senderSocket, QByteArray data)
 {
-
-    if (data.startsWith("ExternalVision DXV1\n")) {
-        registerExternalVisionClient(senderSocket, QStringLiteral("DXV1"));
-        return;
-    }
-
-    if (data.startsWith("ExternalScript\n")) {
-        registerExternalVisionClient(senderSocket, QStringLiteral("DXV1-legacy-handshake"));
-        return;
-    }
 
     // Apply a client name supplied as ClientName=<name>.
     if (data.startsWith("ClientName=")) {
@@ -911,18 +931,47 @@ bool SocketConnectionManager::processDetectionJson(QTcpSocket* socket, const QBy
         return false;
 
     const QJsonObject root = document.object();
+    if (!requireFrameMetadata && root.contains("protocol"))
+        return false;  // Versioned detector traffic requires registration and framing.
     if (requireFrameMetadata && primaryExternalVisionClient != socket)
         return false;
-    if (root.contains(QStringLiteral("protocol")) &&
-        root.value(QStringLiteral("protocol")).toString() != QStringLiteral("DXV1"))
+    if (requireFrameMetadata &&
+        (root.value("protocol").toString() != "DXV2" || root.value("schemaVersion").toDouble(-1) != 2))
         return false;
-    if (root.contains(QStringLiteral("schemaVersion"))) {
-        const QJsonValue schema = root.value(QStringLiteral("schemaVersion"));
-        if (!schema.isDouble() || schema.toDouble() != 1.0)
+    const QString kind = root.value("type").toString();
+    bool frameOk = false;
+    bool requestOk = false;
+    const quint64 frameId = jsonUInt64(root, "frameId", &frameOk);
+    const quint64 requestId = jsonUInt64(root, "requestId", &requestOk);
+    const int trackingId = root.value("trackingId").toInt(-2);
+    if (requireFrameMetadata) {
+        if (!frameOk || !frameId || !requestOk ||
+            !(trackingId >= 0 || (trackingId == -1 && requestId == 0) ||
+              (trackingId == VisionFrame::DetectionRequest && requestId != 0)))
             return false;
+        if (kind != QStringLiteral("objects") && kind != QStringLiteral("error"))
+            return false;
+        const bool matches = pendingVisionKey == visionFrameKey(frameId, requestId, trackingId);
+        if (!matches || pendingVisionRetired) {
+            if (matches) {
+                pendingVisionKey.clear();
+                visionReplyDeadline->stop();
+            }
+            emit externalVisionReplyIgnored(frameId, requestId, trackingId,
+                                           QStringLiteral("No active capture matches this reply"));
+            return true;
+        }
+        if (kind == QStringLiteral("error")) {
+            const QString detail = root.value("message").toString().trimmed();
+            if (detail.isEmpty() || detail.size() > 1024)
+                return false;
+            pendingVisionKey.clear();
+            visionReplyDeadline->stop();
+            emit externalVisionFrameFailed(trackingId, frameId, requestId, detail);
+            return true;
+        }
     }
-    if (root.value("type").toString() != QStringLiteral("objects") ||
-        !root.value("list").isArray())
+    if (kind != QStringLiteral("objects") || !root.value("list").isArray())
         return false;
 
     const QString coordinateSpace = root.value("coordinateSpace")
@@ -934,7 +983,27 @@ bool SocketConnectionManager::processDetectionJson(QTcpSocket* socket, const QBy
     QVector<ObjectInfo> packetObjects;
     QList<QStringList> legacyObjects;
     QStringList legacyBlobs;
-    const QJsonArray objectList = root.value("list").toArray();
+    QJsonArray objectList = root.value("list").toArray();
+    const auto acceptedCount = objectList.size();
+    const auto rejected = root.value("previewRejected");
+    if (!rejected.isUndefined()) {
+        if (!requireFrameMetadata || trackingId != -1 || coordinateSpace != "image" ||
+            !rejected.isArray() || rejected.toArray().size() > 12)
+            return false;
+        for (const auto& candidate : rejected.toArray())
+            objectList.append(candidate);
+    }
+    const auto failedMeasurements = root.value("measurementRejected");
+    if (!failedMeasurements.isUndefined()) {
+        if (!requireFrameMetadata || coordinateSpace != "image" || !failedMeasurements.isArray() ||
+            failedMeasurements.toArray().size() > 64)
+            return false;
+        for (const auto& candidate : failedMeasurements.toArray()) {
+            if (candidate.toObject().value("reason").toString().trimmed().isEmpty())
+                return false;
+            objectList.append(candidate);
+        }
+    }
     if (objectList.size() > kMaxDetectionObjects)
         return false;
     for (const QJsonValue& value : objectList) {
@@ -994,9 +1063,72 @@ bool SocketConnectionManager::processDetectionJson(QTcpSocket* socket, const QBy
         if (!pickedValue.isUndefined() && !pickedValue.isBool())
             return false;
         const bool isPicked = pickedValue.toBool(false);
+        const QJsonValue angleKnown = object.value(QStringLiteral("angleKnown"));
+        if (!angleKnown.isUndefined() && !angleKnown.isBool())
+            return false;
         packetObjects.append(ObjectInfo(-1, type, QVector3D(x, y, z),
                                         width, height, angle, isPicked, QVector3D(),
                                         QString(), 0, confidence, label, externalId));
+        auto& observation = packetObjects.last();
+        observation.angleKnown = angleKnown.toBool(true);
+        observation.rejectionReason = object.value("reason").toString().left(96);
+        if (!observation.rejectionReason.isEmpty() && packetObjects.size() <= acceptedCount)
+            return false;
+        const auto outline = object.value("outline");
+        if (!outline.isUndefined()) {
+            const auto vertices = outline.toArray();
+            if (!requireFrameMetadata || coordinateSpace != "image" || vertices.size() < 3 ||
+                vertices.size() > 128 || object.contains("corners"))
+                return false;
+            for (const auto& vertex : vertices) {
+                QPointF point;
+                if (!readImagePoint(vertex, point)) return false;
+                observation.imageCorners << point;
+            }
+        }
+        const auto corners = object.value(QStringLiteral("corners"));
+        if (!corners.isUndefined()) {
+            if (!requireFrameMetadata || coordinateSpace != "image" || corners.toArray().size() != 4)
+                return false;
+            for (const auto& vertex : corners.toArray()) {
+                QPointF point;
+                if (!readImagePoint(vertex, point))
+                    return false;
+                observation.imageCorners << point;
+            }
+            // The four successive turns must have the same orientation for a convex outline.
+            double firstTurn = 0;
+            for (int i = 0; i < 4; ++i) {
+                const auto& quad = observation.imageCorners;
+                const QPointF a = quad[(i + 1) % 4] - quad[i];
+                const QPointF b = quad[(i + 2) % 4] - quad[(i + 1) % 4];
+                const double turn = a.x() * b.y() - a.y() * b.x();
+                if (!std::isfinite(turn) || turn == 0 || (i && ((turn > 0) != (firstTurn > 0))))
+                    return false;
+                if (i == 0)
+                    firstTurn = turn;
+            }
+        }
+        const auto heading = object.value(QStringLiteral("heading"));
+        if (!heading.isUndefined()) {
+            if (!requireFrameMetadata || coordinateSpace != "image")
+                return false;
+            observation.angleDirected = true;
+            observation.angleKnown = !heading.isNull();
+            observation.angle = 0;
+            if (observation.angleKnown) {
+                const auto endpoints = heading.toObject();
+                QPointF head, tail;
+                if (!readImagePoint(endpoints.value("head"), head) ||
+                    !readImagePoint(endpoints.value("tail"), tail) || head == tail)
+                    return false;
+                observation.imageHeading = QLineF(tail, head);
+                observation.angle = std::fmod(360.0 + qRadiansToDegrees(
+                    std::atan2(head.y() - tail.y(), head.x() - tail.x())), 360.0);
+            }
+        }
+        if (requireFrameMetadata)
+            continue;
         legacyObjects.append({ QString::number(type), QString::number(x),
                                QString::number(y), QString::number(z),
                                QString::number(width), QString::number(height),
@@ -1006,38 +1138,25 @@ bool SocketConnectionManager::processDetectionJson(QTcpSocket* socket, const QBy
                                         QString::number(height), QString::number(angle) }).join(','));
     }
 
-    bool frameOk = false;
-    bool requestOk = false;
-    const quint64 frameId = jsonUInt64(root, "frameId", &frameOk);
-    const quint64 requestId = jsonUInt64(root, "requestId", &requestOk);
-    const int trackingId = root.value("trackingId").toInt(-2);
-    if (requireFrameMetadata && frameOk && frameId != 0 && requestOk &&
-        (trackingId >= 0 || (trackingId == -1 && requestId == 0) ||
-         (trackingId == VisionFrame::DetectionRequest && requestId != 0))) {
+    if (requireFrameMetadata) {
         VisionDetections detections;
         detections.frameId = frameId;
         detections.requestId = requestId;
         detections.trackingId = trackingId;
         detections.coordinateSpace = coordinateSpace;
-        detections.objects = packetObjects;
-        const QString key = visionFrameKey(frameId, requestId, trackingId);
-        qint64 latencyMs = -1;
-        const auto pending = pendingVisionFrames.find(key);
-        if (pending != pendingVisionFrames.end()) {
-            latencyMs = externalVisionClock.elapsed() - pending.value();
-            pendingVisionFrames.erase(pending);
-        }
+        detections.objects = packetObjects.mid(0, acceptedCount);
+        detections.previewRejected = packetObjects.mid(acceptedCount);
+        const qint64 latencyMs = visionRoundTrip.elapsed();
+        pendingVisionKey.clear();
+        visionReplyDeadline->stop();
         emit externalDetectionsReceived(detections);
         emit externalVisionResultReceived(frameId, requestId, trackingId,
-                                          packetObjects.size(), latencyMs);
+                                          acceptedCount, latencyMs);
         return true;
     }
 
-    if (requireFrameMetadata)
-        return false;
-
     // Compatibility path for old detector clients. Correlated G-Script jobs
-    // must use DXV1 metadata; legacy data remains useful for manual injection.
+    // must use DXV2 metadata; legacy data remains useful for manual injection.
     const QString listName = root.value("listName").toString("#Objects");
     if (coordinateSpace == "conveyor" || coordinateSpace == "world")
         emit objectUpdated(listName, legacyObjects);
@@ -1192,20 +1311,28 @@ void SocketConnectionManager::sendImageAsJson(cv::Mat mat)
     }
 }
 
-bool SocketConnectionManager::writeFramedJson(QTcpSocket* socket, const QJsonObject& object)
+bool SocketConnectionManager::writeVisionMessage(QTcpSocket* socket, QJsonObject metadata,
+                                                  const QByteArray& binary)
 {
     if (!socket || !socket->isOpen())
         return false;
-    const QByteArray payload = QJsonDocument(object).toJson(QJsonDocument::Compact);
-    if (payload.size() > kMaxVisionMessageBytes || socket->bytesToWrite() > kMaxSocketBacklogBytes) {
-        qWarning() << "Dropping vision frame for slow image client" << socket->peerAddress();
+    metadata.insert("protocol", "DXV2");
+    metadata.insert("schemaVersion", 2);
+    const QByteArray json = QJsonDocument(metadata).toJson(QJsonDocument::Compact);
+    if (json.size() > kMaxVisionMessageBytes || binary.size() > kMaxVisionMessageBytes ||
+        socket->bytesToWrite() > kMaxSocketBacklogBytes)
+        return false;
+    const QByteArray prefix = "DXV2 " + QByteArray::number(json.size()) + ' ' +
+                              QByteArray::number(binary.size()) + '\n' + json;
+    if (socket->write(prefix) != prefix.size() ||
+        (!binary.isEmpty() && socket->write(binary.constData(), binary.size()) != binary.size())) {
+        socket->abort();  // A partial packet cannot be resumed on this stream.
         return false;
     }
-    const QByteArray wire = "DXV1 " + QByteArray::number(payload.size()) + "\n" + payload;
-    return socket->write(wire) == wire.size();
+    return true;
 }
 
-void SocketConnectionManager::sendVisionFrame(VisionFrame frame)
+void SocketConnectionManager::sendVisionFrame(VisionFrame frame, int yoloConfidencePercent, QJsonObject pickRules)
 {
     if (!frame.isValid()) {
         emit externalVisionFrameFailed(frame.trackingId, frame.frameId, frame.requestId,
@@ -1221,19 +1348,23 @@ void SocketConnectionManager::sendVisionFrame(VisionFrame frame)
         return;
     }
 
+    if (!pendingVisionKey.isEmpty()) {
+        emit externalVisionFrameFailed(frame.trackingId, frame.frameId, frame.requestId,
+                                       QStringLiteral("External detector is still processing the previous image"));
+        return;
+    }
+
     std::vector<uchar> encoded;
     if (!cv::imencode(".jpg", frame.image, encoded)) {
         emit externalVisionFrameFailed(frame.trackingId, frame.frameId, frame.requestId,
                                        QStringLiteral("Could not encode camera frame as JPEG"));
         return;
     }
-    const QByteArray binary(reinterpret_cast<const char*>(encoded.data()),
-                            static_cast<int>(encoded.size()));
+    const QByteArray binary = QByteArray::fromRawData(reinterpret_cast<const char*>(encoded.data()),
+                                                       encoded.size());
 
     QJsonObject object;
     object.insert("type", "image");
-    object.insert("protocol", "DXV1");
-    object.insert("schemaVersion", 1);
     object.insert("frameId", QString::number(frame.frameId));
     object.insert("requestId", QString::number(frame.requestId));
     object.insert("trackingId", frame.trackingId);
@@ -1243,22 +1374,36 @@ void SocketConnectionManager::sendVisionFrame(VisionFrame frame)
     object.insert("width", frame.image.cols);
     object.insert("height", frame.image.rows);
     object.insert("channels", frame.image.channels());
-    object.insert("payload", QString::fromLatin1(binary.toBase64()));
 
-    if (!writeFramedJson(detector, object)) {
+    if (yoloConfidencePercent >= 0) {
+        if (!pickRules.isEmpty())
+            object.insert("pickRules", pickRules);
+        object.insert("minConfidence", yoloConfidencePercent / 100.0);
+        if (frame.trackingId == -1 && frame.requestId == 0)
+            object.insert("previewConfidenceFloor", 0.10);
+    }
+
+    if (!writeVisionMessage(detector, object, binary)) {
         emit externalVisionFrameFailed(
             frame.trackingId, frame.frameId, frame.requestId,
             QStringLiteral("External Vision detector is too slow or disconnected"));
         return;
     }
 
-    if (pendingVisionFrames.size() > 128)
-        pendingVisionFrames.clear();
-    pendingVisionFrames.insert(visionFrameKey(frame.frameId, frame.requestId,
-                                              frame.trackingId),
-                               externalVisionClock.elapsed());
+    pendingVisionKey = visionFrameKey(frame.frameId, frame.requestId, frame.trackingId);
+    pendingVisionRetired = false;
+    visionRoundTrip.start();
+    visionReplyDeadline->start();
     emit externalVisionFrameSent(frame.frameId, frame.requestId, frame.trackingId,
                                  binary.size());
+}
+
+void SocketConnectionManager::retireVisionFrame(quint64 frameId, quint64 requestId, int trackingId)
+{
+    // A cancelled capture stops accepting results, but the worker still owns
+    // its image until it replies or the transport deadline closes the session.
+    if (pendingVisionKey == visionFrameKey(frameId, requestId, trackingId))
+        pendingVisionRetired = true;
 }
 
 bool SocketConnectionManager::extractAssignment(const QString &data, QString &varName, QString &value) const

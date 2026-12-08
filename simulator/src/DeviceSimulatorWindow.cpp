@@ -760,7 +760,9 @@ void DeviceSimulatorWindow::scheduleRobotCompletion(const RobotSimState &targetS
     }
 
     appendLog(QString("[robot] executing \"%1\" for %2 ms before Ok").arg(command).arg(delayMs));
+    ++m_robotMovesInProgress;
     QTimer::singleShot(delayMs, this, [this, targetState, respond, command]() {
+        --m_robotMovesInProgress;
         applyRobotState(targetState);
         appendLog(QString("[robot] completed \"%1\"").arg(command));
         respond(QStringLiteral("Ok"));
@@ -884,6 +886,20 @@ void DeviceSimulatorWindow::handleRobotCommand(const QString &command, ResponseS
     }
     if (upper == "POSITION" || upper == "M114") {
         respond(formatRobotPosition());
+        return;
+    }
+    if (upper == "DELTASTATE") {
+        // Firmware answers at once, even while a move runs.
+        respond(m_robotMovesInProgress > 0 ? QStringLiteral("Running") : QStringLiteral("Free"));
+        return;
+    }
+    if (upper == "POSITIONOFFSET") {
+        // Firmware replies X,Y,Z minus the tool offset. The simulator has no
+        // tool offset, so this is the current XYZ in the commanded frame.
+        respond(QString("%1,%2,%3")
+                    .arg(m_robotXSpin->value(), 0, 'f', 3)
+                    .arg(m_robotYSpin->value(), 0, 'f', 3)
+                    .arg(m_robotZSpin->value(), 0, 'f', 3));
         return;
     }
     if (upper == "G28" || upper == "M85") {

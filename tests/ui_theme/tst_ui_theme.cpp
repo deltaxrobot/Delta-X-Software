@@ -24,6 +24,7 @@
 #include "TwoPointCalibrationDialog.h"
 #include "UiTheme.h"
 #include <QSslSocket>
+#include <QXmlStreamReader>
 #include <QtTest>
 #include <QtWidgets>
 #include <cmath>
@@ -80,7 +81,76 @@ class UiThemeTest : public QObject
             QFont::insertSubstitution(family, "Segoe UI");
 #endif
     }
-    void frameTransformNeedsIndependentPassingCheck()
+    void onlyRestylesOnThemeChange()
+    {
+        class StyleProbe : public QWidget {
+        public:
+            int changes = 0;
+            void changeEvent(QEvent* event) override
+            {
+                if (event->type() == QEvent::StyleChange)
+                    ++changes;
+                QWidget::changeEvent(event);
+            }
+        };
+        UiTheme::apply(*qApp, "Dark");
+        StyleProbe probe;
+        probe.ensurePolished();
+        const int initial = probe.changes;
+        UiTheme::apply(*qApp, "dark");
+        QCOMPARE(probe.changes, initial);
+        UiTheme::apply(*qApp, "Light");
+        QVERIFY(probe.changes > initial);
+        QCOMPARE(qApp->property("deltaTheme").toString(), QString("Light"));
+    }
+    void autoRestoresSystemAppearanceAfterManualSelection()
+    {
+        const QString systemTheme = UiTheme::effectiveTheme("Auto");
+        const QString opposite = systemTheme == "Dark" ? "Light" : "Dark";
+        UiTheme::apply(*qApp, opposite);
+        QCOMPARE(qApp->property("deltaTheme").toString(), opposite);
+        UiTheme::apply(*qApp, "Auto");
+        QCOMPARE(qApp->property("deltaTheme").toString(), systemTheme);
+    }
+    void semanticStatusFollowsTheme()
+    {
+        QWidget panel;
+        QLabel error(&panel);
+        UiTheme::setStatusRole(&error, "danger");
+        QTableWidget table(1, 1);
+        auto* item = UiTheme::statusItem("Faulted", "danger");
+        table.setItem(0, 0, item);
+        QColor previous;
+        for (const auto& theme : {QString("Dark"), QString("Light")}) {
+            UiTheme::apply(*qApp, theme);
+            error.ensurePolished();
+            const auto color = item->foreground().color();
+            QCOMPARE(color, error.palette().color(QPalette::WindowText));
+            QVERIFY(color != previous);
+            previous = color;
+            for (auto role : {"success", "info", "warning", "danger", "muted"})
+                QVERIFY2(contrast(UiTheme::statusColor(role), qApp->palette().color(QPalette::Base)) >= 4.5, role);
+        }
+    }
+    void applicationFormsInheritSharedStyle()
+    {
+        const QString mainForm = QFINDTESTDATA("../../ui/MainWindow.ui");
+        QVERIFY(!mainForm.isEmpty());
+        const QDir forms = QFileInfo(mainForm).absoluteDir();
+        for (const auto& name : forms.entryList({"*.ui"}, QDir::Files)) {
+            QFile file(forms.filePath(name));
+            QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(name));
+            QXmlStreamReader xml(&file);
+            while (!xml.atEnd()) {
+                xml.readNext();
+                if (xml.isStartElement() && xml.name() == QLatin1String("property"))
+                    QVERIFY2(xml.attributes().value("name") != QLatin1String("styleSheet"),
+                             qPrintable(QString("%1:%2 defines a local stylesheet").arg(name).arg(xml.lineNumber())));
+            }
+            QVERIFY2(!xml.hasError(), qPrintable(xml.errorString()));
+        }
+    }
+    void frameTransformSupportsOptionalCheck()
     {
         FrameTransformEditor editor;
         const auto fill = [&](int row, std::array<double,4> values) {
@@ -91,10 +161,26 @@ class UiThemeTest : public QObject
         auto* save = editor.findChild<QPushButton*>("geometrySaveTransform");
         auto* method = editor.findChild<QComboBox*>("geometryMethod");
         QSignalSpy saved(&editor, &FrameTransformEditor::saveRequested);
+        editor.findChild<QLineEdit*>("transformName")->setText("ConveyorToRobot");
+        fill(0, {0,-150,-60,-20});
+        QVERIFY(!save->isEnabled());
+        fill(1, {0,-200,-10,-20});
+        QVERIFY(save->isEnabled());
+        save->click();
+        QCOMPARE(saved.size(), 1);
+        const auto unchecked = saved.takeFirst();
+        QCOMPARE(unchecked[0].toString(), QString("ConveyorToRobot"));
+        QCOMPARE(unchecked[1].value<QTransform>().map(QPointF(0,-150)), QPointF(-60,-20));
+        QVERIFY(!unchecked[2].toMap().contains("checkError"));
+        auto* partial = editor.findChild<QLineEdit*>("pair4_3");
+        partial->setText("0");
+        QVERIFY(!save->isEnabled());
+        partial->clear();
+        QVERIFY(save->isEnabled());
         editor.findChild<QLineEdit*>("targetFrame")->setText("Fixture");
         editor.findChild<QLineEdit*>("targetUnit")->setText("cm");
         fill(0, {0,0,100,200}); fill(1, {10,0,100,210});
-        QVERIFY(!save->isEnabled());
+        QVERIFY(save->isEnabled());
         fill(4, {0,0,100,200});
         QVERIFY(!save->isEnabled());
         fill(4, {4,3,120,204});
@@ -104,6 +190,7 @@ class UiThemeTest : public QObject
         save->click();
         QCOMPARE(saved.size(), 1);
         const auto details = saved[0][2].toMap();
+        QVERIFY(details.contains("checkError"));
         QCOMPARE(details.value("target").toString(), QString("Fixture"));
         QCOMPARE(details.value("targetUnit").toString(), QString("cm"));
         QCOMPARE(saved[0][1].value<QTransform>().map(QPointF(5,6)), QPointF(94,205));
@@ -143,8 +230,8 @@ class UiThemeTest : public QObject
         query->setText("no-such-command-0000");
         QCOMPARE(topics->count(), 0);
         query->clear();
-        reader->anchorClicked(QUrl("programming-start.md"));
-        QVERIFY(reader->toPlainText().contains("Your first run"));
+        reader->anchorClicked(QUrl("programming-start-vi.md"));
+        QVERIFY(reader->toPlainText().contains("Khi"));
         reader->anchorClicked(QUrl("../script-example/robot-workshop/05-tray-to-robot-preview.gcode"));
         QVERIFY(reader->toPlainText().contains("Learn.TrayX"));
     }
@@ -984,7 +1071,6 @@ class UiThemeTest : public QObject
         QMainWindow window;
         Ui::RobotWindow ui;
         ui.setupUi(&window);
-        const QSize jogMaximum = ui.tbHoldYMinus->maximumSize();
         UiTheme::prepareForm(
             &window, {ui.wConveyorCanvas, ui.ImageFrame, ui.lbImageForDrawing, ui.lbDrawingArea});
         for (QAbstractButton* button : window.findChildren<QAbstractButton*>())
@@ -997,7 +1083,7 @@ class UiThemeTest : public QObject
                          button->property("preserveIconColors").toBool(),
                      qPrintable(button->objectName() + " has an unmanaged fixed-color icon"));
         }
-        QCOMPARE(ui.tbHoldYMinus->maximumSize(), jogMaximum);
+        QCOMPARE(ui.tbStepYMinus->maximumSize(), QSize(48, 48));
         DrawingExporter drawing(&window);
         drawing.SetDrawingParameterPointer(
             ui.lbImageForDrawing, ui.lbImageWidth, ui.lbImageHeight, ui.leHeightScale,
@@ -1067,55 +1153,85 @@ class UiThemeTest : public QObject
             },
             [&](QChar axis, float step) { holds.append({axis, step}); });
 
+        ui.tRobot->setParent(nullptr);
+        QScopedPointer<QWidget> panel(ui.tRobot);
+        panel->resize(640, 800);
+        panel->show();
+        panel->activateWindow();
+        QCoreApplication::processEvents();
         QToolButton* const stepButtons[] = {ui.tbStepXMinus, ui.tbStepXPlus, ui.tbStepYMinus,
             ui.tbStepYPlus, ui.tbStepZMinus, ui.tbStepZPlus};
         const QStringList names = {"tbStepXMinus", "tbStepXPlus", "tbStepYMinus", "tbStepYPlus",
                                    "tbStepZMinus", "tbStepZPlus"};
-        QToolButton* const holdButtons[] = {ui.tbHoldXMinus, ui.tbHoldXPlus, ui.tbHoldYMinus,
-            ui.tbHoldYPlus, ui.tbHoldZMinus, ui.tbHoldZPlus};
+        ui.rb100->click();
         for (int i = 0; i < 6; ++i) {
-            QCOMPARE(stepButtons[i]->objectName(), names[i]);
-            // Signal receiver is a recorder; no hardware is connected.
-            auto* hold = holdButtons[i];
-            QVERIFY(QMetaObject::invokeMethod(hold, "pressed"));
-            QVERIFY(ui.rb10->isChecked());
-            QCOMPARE(configured, 10.0f);
-            QCOMPARE(holds.last().first, QChar::fromLatin1("XYZ"[i / 2]));
-            QCOMPARE(holds.last().second, i % 2 ? 1.0f : -1.0f);
-            QVERIFY(QMetaObject::invokeMethod(hold, "released"));
-            QCOMPARE(holds.last().second, 0.0f);
-            QVERIFY(ui.rb10->isChecked());
-            stepButtons[i]->click();
-            QVERIFY(ui.rb100->isChecked());
+            auto* button = stepButtons[i];
+            QCOMPARE(button->objectName(), names[i]);
+            const QChar axis = QChar::fromLatin1("XYZ"[i / 2]);
+            const int before = steps.size();
+            QTest::mousePress(button, Qt::LeftButton);
+            QCOMPARE(steps.size(), before);
+            QTest::mouseRelease(button, Qt::LeftButton);
+            QCOMPARE(steps.size(), before + 1);
+            QCOMPARE(steps.last(), qMakePair(axis, i % 2 ? 10.f : -10.f));
             QVERIFY(restoredAtStepDispatch);
-            QCOMPARE(steps.last().first, QChar::fromLatin1("XYZ"[i / 2]));
-            QCOMPARE(steps.last().second, i % 2 ? 10.0f : -10.0f);
+            const int starts = holds.size();
+            QTest::mousePress(button, Qt::LeftButton);
+            QTest::qWait(125);
+            QCOMPARE(holds.size(), starts);
+            QTRY_COMPARE(holds.size(), starts + 1);
+            QCOMPARE(holds.last(), qMakePair(axis, i % 2 ? 1.f : -1.f));
+            QVERIFY(ui.rb100->isChecked());
+            QCOMPARE(configured, 10.f);
+            QTest::mouseRelease(button, Qt::LeftButton);
+            QCOMPARE(holds.last(), qMakePair(axis, 0.f));
+            QCOMPARE(steps.size(), before + 1);
         }
-        ui.tbHoldXMinus->click();
-        ui.tbHoldYPlus->click();
-        ui.tbHoldZPlus->click();
-        QVERIFY(ui.rb10->isChecked());
-        ui.tbStepXMinus->click();
-        QVERIFY(restoredAtStepDispatch);
-        QCOMPARE(steps.last().second, -10.0f);
 
-        ui.tbHoldXMinus->click();
-        ui.rb10->click(); // Explicitly choose the temporarily displayed value.
-        QCOMPARE(configured, 1.0f);
-        ui.tbStepZPlus->click();
-        QCOMPARE(steps.last().second, 1.0f);
-        ui.rb05->click();
-        ui.tbHoldZMinus->click();
-        ui.tbStepYMinus->click();
-        QVERIFY(ui.rb05->isChecked());
-        QCOMPARE(steps.last().second, -0.5f);
-
-        configured = 2.5f; // A custom step supplied by external control.
-        ui.tbHoldXMinus->click();
+        QTest::mousePress(ui.tbStepZPlus, Qt::LeftButton);
+        QEvent cancel(QEvent::Leave);
+        QApplication::sendEvent(ui.tbStepZPlus, &cancel);
+        QTest::qWait(350);
+        QTest::mouseRelease(ui.tbStepZPlus, Qt::LeftButton);
+        QCOMPARE(holds.size(), 12);
+        QCOMPARE(steps.size(), 6);
+        QTest::mousePress(ui.tbStepXPlus, Qt::LeftButton);
+        QTRY_COMPARE(holds.size(), 13);
+        QEvent hide(QEvent::Hide);
+        QApplication::sendEvent(ui.tbStepXPlus, &hide);
+        QCOMPARE(holds.last(), qMakePair(QChar('X'), 0.f));
+        QTest::mouseRelease(ui.tbStepXPlus, Qt::LeftButton);
+        QCOMPARE(steps.size(), 6);
+        ui.tbStepXPlus->setFocus();
+        QTRY_COMPARE(QApplication::focusWidget(), ui.tbStepXPlus);
+        QTest::keyPress(ui.tbStepXPlus, Qt::Key_Space);
+        QTRY_COMPARE(holds.size(), 15);
+        QTest::keyRelease(ui.tbStepXPlus, Qt::Key_Space);
+        QCOMPARE(holds.last(), qMakePair(QChar('X'), 0.f));
+        QCOMPARE(steps.size(), 6);
+        QTest::keyClick(ui.tbStepXPlus, Qt::Key_PageDown);
+        QCOMPARE(steps.last(), qMakePair(QChar('Z'), -10.f));
+        // A real click reaches the window before the button; it must still step.
+        {
+            const int before = steps.size();
+            const int holdsBefore = holds.size();
+            auto* window = ui.tbStepYPlus->window()->windowHandle();
+            QVERIFY(window);
+            const QPoint centre = ui.tbStepYPlus->mapTo(ui.tbStepYPlus->window(), ui.tbStepYPlus->rect().center());
+            QTest::mousePress(window, Qt::LeftButton, {}, centre);
+            QTest::mouseRelease(window, Qt::LeftButton, {}, centre);
+            QCOMPARE(steps.size(), before + 1);
+            QCOMPARE(steps.last(), qMakePair(QChar('Y'), 10.f));
+            QCOMPARE(holds.size(), holdsBefore);
+            // Releasing over another control cancels without a step.
+            const QPoint elsewhere = ui.tbStepZPlus->mapTo(ui.tbStepZPlus->window(), ui.tbStepZPlus->rect().center());
+            QTest::mousePress(window, Qt::LeftButton, {}, centre);
+            QTest::mouseRelease(window, Qt::LeftButton, {}, elsewhere);
+            QCOMPARE(steps.size(), before + 1);
+        }
+        configured = 2.5f;
         ui.tbStepXPlus->click();
-        QVERIFY(!ui.rb10->isChecked());
         QCOMPARE(steps.last().second, 2.5f);
-
         QToolButton* const rotaryMinus[] = {ui.pbSubRoll, ui.pbSubYaw, ui.pbSubPitch};
         QToolButton* const rotaryPlus[] = {ui.pbPlusRoll, ui.pbPlusYaw, ui.pbPlusPitch};
         for (int rotaryAxes : {0, 1, 2, 3}) {
@@ -1155,21 +1271,32 @@ class UiThemeTest : public QObject
         QSignalSpy dofCommands(ui.cbRobotDOF, qOverload<int>(&QComboBox::currentIndexChanged));
         RobotPanelLayout::setup(ui);
         RobotPanelLayout::setup(ui); // Idempotent; no duplicated pages/bindings.
-        const QList<QPair<QToolButton*, QString>> holdControls = {
-            {ui.tbHoldXMinus, "X−"}, {ui.tbHoldXPlus, "X+"},
-            {ui.tbHoldYMinus, "Y−"}, {ui.tbHoldYPlus, "Y+"},
-            {ui.tbHoldZMinus, "Z−"}, {ui.tbHoldZPlus, "Z+"},
-        };
-        for (const auto& control : holdControls) {
-            const QString name = QStringLiteral("Hold to move %1").arg(control.second);
-            QCOMPARE(control.first->accessibleName(), name);
-            QCOMPARE(control.first->accessibleDescription(), QStringLiteral("Release the button to stop."));
-            QCOMPARE(control.first->toolTip(), name + QStringLiteral(". Release the button to stop."));
-            QVERIFY(control.first->text().isEmpty());
+        QCOMPARE(ui.tbDisableRobot->toolButtonStyle(), Qt::ToolButtonIconOnly);
+        QCOMPARE(ui.tbDisableRobot->accessibleName(), QStringLiteral("Motor hold"));
+        const QIcon motorIcon = ui.tbDisableRobot->icon();
+        const auto released = motorIcon.pixmap(20, 20, QIcon::Normal, QIcon::Off);
+        const auto held = motorIcon.pixmap(20, 20, QIcon::Normal, QIcon::On);
+        QVERIFY(!released.isNull() && !held.isNull());
+        QVERIFY(released.toImage() != held.toImage());
+        for (auto* button : {ui.tbStepXMinus, ui.tbStepXPlus, ui.tbStepYMinus,
+                             ui.tbStepYPlus, ui.tbStepZMinus, ui.tbStepZPlus}) {
+            QVERIFY(button->toolTip().contains("0.3 s"));
+            QCOMPARE(button->accessibleDescription(), button->toolTip());
         }
         QCOMPARE(homeCommands.count(), 0);
         QCOMPARE(jogCommands.count(), 0);
         QCOMPARE(outputCommands.count(), 0);
+        for (auto* button : {ui.pbPump, ui.pbPumpX3}) {
+            QSignalSpy transitions(button, &QPushButton::toggled);
+            button->click();
+            QVERIFY(!button->isChecked());
+            button->setChecked(true);
+            button->click();
+            QVERIFY(button->isChecked());
+            QCOMPARE(transitions.count(), 1);
+            button->setChecked(false);
+        }
+        outputCommands.clear();
         QCOMPARE(dofCommands.count(), 0);
         QCOMPARE(ui.pbReadI0X3->parent(), inputParent);
         QCOMPARE(ui.cbToggle0X3->parent(), inputOptionParent);
@@ -1267,8 +1394,6 @@ class UiThemeTest : public QObject
             }
         }
         QCOMPARE(ui.tbStepYPlus->size(), QSize(48, 48));
-        QCOMPARE(ui.tbHoldYPlus->height(), 10);
-        QCOMPARE(ui.tbHoldXMinus->width(), 10);
         QVERIFY(ui.leW->isEnabled());
         QVERIFY(ui.pbPlusPitch->isEnabled());
         QCOMPARE(homeCommands.count(), 0);
@@ -1421,16 +1546,20 @@ class UiThemeTest : public QObject
         QVERIFY(QLineF(box.center(), QPointF(90,100)).length() < 3.);
         QTRY_VERIFY(state->text().startsWith("Sampled color"));
         QTRY_VERIFY(apply->isEnabled());
-        auto preview = mask->grab().toImage();
-        QCOMPARE(preview.pixelColor(point(mask,{90,100})), QColor(Qt::white));
-        QCOMPARE(preview.pixelColor(point(mask,{245,102})), QColor(Qt::white));
-        QCOMPARE(preview.pixelColor(point(mask,{216,169})), QColor(Qt::black));
-        QCOMPARE(preview.pixelColor(point(mask,{159,155})), QColor(Qt::black));
+        const auto sample = [&](const QImage& image, QPointF sourcePoint) {
+            const auto logical = point(mask, sourcePoint);
+            return image.pixelColor(logical * image.devicePixelRatio());
+        };
+        const auto preview = mask->grab().toImage();
+        QCOMPARE(sample(preview, {90,100}), QColor(Qt::white));
+        QCOMPARE(sample(preview, {245,102}), QColor(Qt::white));
+        QCOMPARE(sample(preview, {216,169}), QColor(Qt::black));
+        QCOMPARE(sample(preview, {159,155}), QColor(Qt::black));
         QVERIFY(matchSize->isChecked());
         QVERIFY(dimensions->text().endsWith("px"));
         matchSize->setChecked(false);
         QTRY_VERIFY(apply->isEnabled());
-        QCOMPARE(mask->grab().toImage().pixelColor(point(mask,{216,169})), QColor(Qt::white));
+        QCOMPARE(sample(mask->grab().toImage(), {216,169}), QColor(Qt::white));
         matchSize->setChecked(true);
         QTRY_VERIFY(apply->isEnabled());
         QCOMPARE(changes.size(), 0);

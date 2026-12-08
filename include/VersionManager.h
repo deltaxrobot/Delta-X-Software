@@ -28,6 +28,8 @@ public:
 signals:
     void restartRequested();
     void notice(const QString& message);
+    void downloadProgress(const QString& version, int percent);
+    void downloadFailed();
     void updateReady(const QString& version);
 
 private:

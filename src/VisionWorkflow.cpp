@@ -41,7 +41,9 @@ State evaluate(const Inputs& in)
     }
 
     auto& parts = state.steps[Parts];
-    if (in.partCount == 0) {
+    if (!in.detectorIssue.isEmpty()) {
+        parts = {Level::Attention, in.detectorIssue};
+    } else if (in.partCount == 0) {
         parts = {Level::Attention, text("No parts set up")};
     } else {
         QString summary = in.method;
@@ -72,6 +74,9 @@ State evaluate(const Inputs& in)
         state.blocked = testMedia ? text("Test media is preview only")
                                   : text("Connect your camera in Devices");
         state.blockedStep = Image;
+    } else if (!in.detectorIssue.isEmpty()) {
+        state.blocked = in.detectorIssue;
+        state.blockedStep = Parts;
     } else if (!in.calibrated) {
         state.blocked = text("Calibrate the camera before tracking");
         state.blockedStep = Calibration;
@@ -97,9 +102,9 @@ State evaluate(const Inputs& in)
                                               : text("Waiting for detections and encoder");
         }
     } else {
-        run = {Level::Idle, in.preview ? text("Preview")
+        run = {Level::Idle, in.preview ? text("Not tracking")
                           : in.sourceReady ? text("Paused") : text("Offline")};
-        state.runDetail = state.blocked.isEmpty() && in.preview ? text("Preview only")
+        state.runDetail = state.blocked.isEmpty() && in.preview ? text("Detections are not sent to tracking")
                                                                 : state.blocked;
     }
     return state;

@@ -279,7 +279,6 @@ BlockCanvas::BlockCanvas(QWidget* parent)
     setTransformationAnchor(QGraphicsView::AnchorUnderMouse);
     setResizeAnchor(QGraphicsView::AnchorViewCenter);
     setFrameShape(QFrame::NoFrame);
-    setBackgroundBrush(QColor(QStringLiteral("#17171a")));
     setFocusPolicy(Qt::StrongFocus);
     setToolTip(tr("Drag blocks from the toolbox. Drag existing blocks to reorder or nest them."));
 }
@@ -360,11 +359,11 @@ void BlockCanvas::rebuild()
         titleFont.setPointSizeF(14.0);
         titleFont.setBold(true);
         title->setFont(titleFont);
-        title->setDefaultTextColor(QColor(QStringLiteral("#cbd5e1")));
+        title->setDefaultTextColor(palette().color(QPalette::Text));
         title->setPos(72.0, 105.0);
         auto* hint = scene()->addText(
             tr("Use the toolbox on the left, then connect blocks into a program stack."));
-        hint->setDefaultTextColor(QColor(QStringLiteral("#7c8798")));
+        hint->setDefaultTextColor(palette().color(QPalette::PlaceholderText));
         hint->setPos(72.0, 142.0);
         y = 230.0;
     }
@@ -533,13 +532,20 @@ void BlockCanvas::keyPressEvent(QKeyEvent* event)
     QGraphicsView::keyPressEvent(event);
 }
 
+void BlockCanvas::changeEvent(QEvent* event)
+{
+    QGraphicsView::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange && scene() && m_visualItems.isEmpty())
+        rebuild();
+}
+
 void BlockCanvas::drawBackground(QPainter* painter, const QRectF& rect)
 {
-    painter->fillRect(rect, QColor(QStringLiteral("#17171a")));
+    painter->fillRect(rect, palette().base());
     const qreal grid = 24.0;
     const qreal left = std::floor(rect.left() / grid) * grid;
     const qreal top = std::floor(rect.top() / grid) * grid;
-    painter->setPen(QPen(QColor(255, 255, 255, 18), 1.0));
+    painter->setPen(QPen(palette().mid().color(), 1.0));
     for (qreal x = left; x < rect.right(); x += grid) {
         for (qreal y = top; y < rect.bottom(); y += grid)
             painter->drawPoint(QPointF(x, y));

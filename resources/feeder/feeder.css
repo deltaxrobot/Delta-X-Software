@@ -1,17 +1,17 @@
+@import url("../web/control-theme.css");
 :root, :host {
-  color-scheme: light;
-  --font-ui: "Helvetica Neue", Arial, sans-serif;
-  --shell: #eeefec;
-  --paper: #fbfcf9;
-  --ink: #19282b;
-  --muted: #4e5b5b;
-  --line: #c4cbc6;
+  --font-ui: var(--dx-font);
+  --shell: var(--dx-window);
+  --paper: var(--dx-surface);
+  --ink: var(--dx-text);
+  --muted: var(--dx-muted);
+  --line: var(--dx-border);
   --text: #f7f8ef;
   --sub: #bdc9c7;
   --frame: #263436;
   --edge: #435053;
   --highlight: #c7f06c;
-  --focus: #007193;
+  --focus: var(--dx-focus);
   --bed: #f5f3e9;
   --bed-rim: #192526;
   --bed-wall: #97a6a3;
@@ -103,8 +103,8 @@ fieldset input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .levels label { display: grid; place-items: center; min-height: 44px; border-radius: .3rem; }
 .levels label:has(:checked) { background: var(--frame); color: var(--text); }
 .action { width: 100%; min-height: 49px; font-size: 1.02rem; }
-.add { background: var(--ink); color: var(--text); }
-.shake { background: var(--highlight); color: var(--ink); border: 1px solid color-mix(in srgb, var(--highlight), var(--ink) 20%); }
+.add { background: var(--ink); color: var(--paper); }
+.shake { background: var(--dx-action); color: var(--dx-on-action); border: 1px solid color-mix(in srgb, var(--dx-action), var(--dx-text) 20%); }
 .plus-icon { width: .8em; height: .8em; background: linear-gradient(currentColor,currentColor) center / 100% 2px, linear-gradient(currentColor,currentColor) center / 2px 100%; background-repeat: no-repeat; }
 .wave-icon { font-size: 1.55rem; line-height: .7; }
 .utilities { display: flex; justify-content: flex-end; padding-top: .35rem; }
@@ -138,7 +138,7 @@ fieldset input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .embedded .mast { display: none; }
 .embedded .tray-head { flex-wrap: wrap; }
 .embedded #focus-mode { border-color: var(--edge); }
-.embedded #focus-mode[aria-pressed="true"] { color: var(--ink); background: var(--highlight); }
+.embedded #focus-mode[aria-pressed="true"] { color: var(--dx-on-action); background: var(--dx-action); }
 @media (max-width: 32rem) {
   .embedded .tray-head { gap: .25rem; }
   .embedded .tray-head button { padding-inline: .5rem; font-size: .83rem; }

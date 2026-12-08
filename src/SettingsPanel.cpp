@@ -306,7 +306,7 @@ QWidget* SettingsPanel::createSettingsGroup(const QString& title, QWidget* paren
 void SettingsPanel::addSettingsRow(QFormLayout* layout, const QString& label, QWidget* control, const QString& tooltip)
 {
     QLabel* labelWidget = new QLabel(label);
-    labelWidget->setProperty("settingsLabel", true);
+    labelWidget->setProperty("textRole", "hint");
     
     if (!tooltip.isEmpty()) {
         labelWidget->setToolTip(tooltip);
@@ -874,17 +874,10 @@ void SettingsPanel::updateColorButton(QPushButton* button, const QColor& color)
         const double luminance = 0.2126 * linear(color.redF())
             + 0.7152 * linear(color.greenF()) + 0.0722 * linear(color.blueF());
         button->setProperty("colorSwatch", true);
+        // Only the user's selected color is local. Geometry, focus and hover
+        // come from the same stylesheet as the other settings controls.
         button->setStyleSheet(QString(
-            "QPushButton { "
-            "    background-color: %1; "
-            "    border: 1px solid rgb(90, 90, 90); "
-            "    border-radius: 3px; "
-            "    padding: 5px 10px; "
-            "    color: %2; "
-            "}"
-            "QPushButton:hover { "
-            "    border: 1px solid #007ACC; "
-            "}"
+            "QPushButton { background-color: %1; color: %2; }"
         ).arg(color.name(), 
              (luminance > 0.179) ? "black" : "white"));
     }

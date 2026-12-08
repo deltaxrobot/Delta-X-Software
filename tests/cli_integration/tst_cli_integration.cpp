@@ -10,18 +10,25 @@
 #include <memory>
 #include <QDialogButtonBox>
 #include <QMessageBox>
+#include <QPainter>
 #include <QTabBar>
 #include <stdexcept>
 #include "RobotWindow.h"
 #include "MainWindow.h"
+#include "ActivityPanel.h"
+#include <QTreeWidget>
 #include "SettingsManager.h"
 #include <QInputDialog>
 #include <QMenu>
 #include <QStandardPaths>
 #include <QToolButton>
 #include "ImageViewer.h"
+#include "HomographyImageView.h"
 #include "UpdateNotice.h"
+#include "YoloTrainingKit.h"
+#include "YoloDatasetDialog.h"
 #include <QScrollBar>
+#include <QSlider>
 #include "ProjectManager.h"
 #include "GScriptCliBridge.h"
 #include "CliProtocol.h"
@@ -151,6 +158,65 @@ class CliIntegrationTest : public QObject
 {
     Q_OBJECT
 private slots:
+    void activityHistoryIsCompactAndBounded()
+    {
+        ActivityPanel panel(new QWidget);
+        panel.resize(700, 400);
+        panel.show();
+        auto* toggle = panel.findChild<QToolButton*>("activityToggle");
+        auto* summary = panel.findChild<QToolButton*>("activitySummary");
+        auto* link = panel.findChild<QToolButton*>("activityAction");
+        auto* history = panel.findChild<QWidget*>("activityHistory");
+        auto* list = panel.findChild<QTreeWidget*>("activityEvents");
+        QVERIFY(toggle && summary && link && history && list);
+        panel.setProject("projectA");
+        ActivityEntry fault{"Connection lost", "projectA", "robot0"};
+        fault.error = true;
+        emit ActivityLog::instance().recorded(fault);
+        emit ActivityLog::instance().recorded(fault);
+        emit ActivityLog::instance().recorded({"Camera ready"});
+        QCOMPARE(list->topLevelItemCount(), 2);
+        QVERIFY(summary->text().contains("Connection lost ×2"));
+        QVERIFY(history->isHidden());
+        QSignalSpy opened(&panel, &ActivityPanel::navigate);
+        link->click();
+        QCOMPARE(opened.count(), 1);
+        QCOMPARE(opened.first().first().value<ActivityEntry>().device, QString("robot0"));
+        emit ActivityLog::instance().resolved("projectA", "robot0", -1);
+        QVERIFY(summary->text().contains("Camera ready"));
+        summary->click();
+        QVERIFY(history->isVisible());
+        for (int i = 0; i < 502; ++i)
+            emit ActivityLog::instance().recorded({QString::number(i)});
+        QCOMPARE(list->topLevelItemCount(), 500);
+        QCOMPARE(list->topLevelItem(0)->text(2), QString("2"));
+        toggle->click();
+        QVERIFY(history->isHidden());
+    }
+
+    void activityOpensTheFailedRuntimeLine()
+    {
+        RobotWindow project(nullptr, "activity_runtime_test");
+        closeTestNetworkListeners(project);
+        ActivityPanel panel(new QWidget);
+        panel.setProject(project.ProjectName);
+        auto* link = panel.findChild<QToolButton*>("activityAction");
+        QVERIFY(link);
+        QString navigationError;
+        connect(&panel, &ActivityPanel::navigate, &project, [&](const ActivityEntry& event) {
+            navigationError = project.openActivityTarget(event);
+        });
+        const QString source = "#Test.Value = 1\n#Test.Value = 2\nassert(0, \"Activity test\")";
+        project.ui->pteGcodeArea->setPlainText(source);
+        QString failure;
+        QVERIFY2(project.startGScript(0, source, &failure, true), qPrintable(failure));
+        QTRY_COMPARE_WITH_TIMEOUT(link->text(), QString("Go to line 3"), 5000);
+        link->click();
+        QVERIFY2(navigationError.isEmpty(), qPrintable(navigationError));
+        QCOMPARE(project.ui->pteGcodeArea->textCursor().blockNumber(), 2);
+        QCOMPARE(project.ui->pteGcodeArea->textCursor().block().text(), source.section('\n', 2, 2));
+    }
+
     void projectStorageLifecycle()
     {
         const QString phase = qEnvironmentVariable("DELTAX_TEST_PROJECT_PHASE");
@@ -205,6 +271,12 @@ private slots:
         preferences.theme = "Dark";
         settings.setGeneralSettings(preferences);
 
+        QSignalSpy preferenceSaves(&settings, &SettingsManager::settingsSaved);
+        bool verifyCloseSaves = false;
+        const auto verifyAfterDestruction = qScopeGuard([&] {
+            if (verifyCloseSaves)
+                QCOMPARE(preferenceSaves.count(), 1);
+        });
         MainWindow window;
         window.show();
         auto* tabs = window.findChild<QTabWidget*>("twProjectManager");
@@ -316,6 +388,38 @@ private slots:
             create(0);
             create(1);
             create(2);
+            // A background worker failure must open its own project and source file.
+            auto* b = window.SoftwareProjectManager->GetProject("project1");
+            auto* history = window.findChild<QWidget*>("activityHistory");
+            auto* scope = window.findChild<QComboBox*>("activityScope");
+            auto* link = window.findChild<QToolButton*>("activityAction");
+            QVERIFY(b && history && scope && link);
+            scope->setCurrentIndex(1);
+            b->ui->cbProgramThreadID->setCurrentIndex(0);
+            GScriptDiagnostic diagnostic;
+            diagnostic.severity = GScriptDiagnostic::Error;
+            diagnostic.line = 1;
+            diagnostic.message = "Worker input rejected";
+            emit b->GcodeScripts.at(1)->DiagnosticsReady({diagnostic});
+            QTRY_COMPARE(link->text(), QString("Go to line 1"));
+            QVERIFY(history->isHidden());
+            link->click();
+            QCOMPARE(current(), b);
+            QCOMPARE(b->ui->cbProgramThreadID->currentIndex(), 1);
+            QCOMPARE(b->ui->pteGcodeArea->textCursor().blockNumber(), 0);
+            QVERIFY(b->ui->pteGcodeArea->isVisibleTo(b));
+            QVERIFY(b->ui->pteGcodeArea->toPlainText().contains("SecondWorker"));
+            auto* a = window.SoftwareProjectManager->GetProject("project0");
+            QVERIFY(a);
+            a->GetDeviceInfo(R"({"device":"robot","id":0,"state":"open","com_name":"test"})");
+            a->GetDeviceInfo(R"({"device":"robot","id":0,"state":"close","gcode":"disconnect","connection_error":"Cable unplugged"})");
+            QTRY_COMPARE(link->text(), QString("Open device"));
+            link->click();
+            QCOMPARE(current(), a);
+            auto* pills = a->findChild<QTabBar*>("devicePills");
+            QVERIFY(pills && pills->isVisible());
+            QCOMPARE(pills->tabData(pills->currentIndex()).toString(), QString("robot0"));
+            scope->setCurrentIndex(0);
             exerciseRunStop(false);
             QVERIFY(!QTest::currentTestFailed());
             vars.updateVarScoped("project1", "Test.Runtime", 1, VariableManager::Persistence::Runtime);
@@ -331,7 +435,9 @@ private slots:
                     if (prompt->isVisible() && prompt->button(QMessageBox::Yes))
                         prompt->button(QMessageBox::Yes)->click();
             });
+            preferenceSaves.clear();
             QVERIFY(window.close());
+            verifyCloseSaves = true;
             return;
         }
 
@@ -405,6 +511,185 @@ private slots:
         exerciseRunStop(true);
     }
 
+    void externalDetectorFromProjectFolder_data()
+    {
+        QTest::addColumn<QString>("script");
+        QTest::addColumn<QString>("python");
+        QTest::addColumn<int>("expectedCount");
+        auto python = QStandardPaths::findExecutable("python3");
+        if (python.isEmpty())
+            python = QStandardPaths::findExecutable("python");
+        QTest::newRow("empty result") << QString("receive_image_json.py") << python << 0;
+        const auto cvPython = qEnvironmentVariable("DELTAX_TEST_OPENCV_PYTHON");
+        if (!cvPython.isEmpty())
+            QTest::newRow("OpenCV parts") << QString("opencv_detect.py") << cvPython << 2;
+    }
+
+    void externalDetectorFromProjectFolder()
+    {
+        QFETCH(QString, script);
+        QFETCH(QString, python);
+        QFETCH(int, expectedCount);
+        if (python.isEmpty())
+            QSKIP("Python 3 is required to launch a detector");
+        const auto sdk = QFINDTESTDATA("../../script-example/deltax_vision.py");
+        QVERIFY(!sdk.isEmpty());
+        const auto previousDir = QDir::currentPath();
+        const auto restoreDir = qScopeGuard([previousDir] { QDir::setCurrent(previousDir); });
+        auto scripts = QFileInfo(sdk).absoluteDir();
+        QVERIFY(QDir::setCurrent(scripts.absoluteFilePath("..")));
+        QTemporaryDir projectDir;
+        const auto entry = projectDir.filePath("my detector.py");
+        QVERIFY(QFile::copy(scripts.filePath(script), entry));
+        QTextEdit log;
+        teSoftwareLog = &log;
+        const auto cleanup = qScopeGuard([] { teSoftwareLog = nullptr; });
+        const auto project = "external_test_" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        VariableManager::instance().updateVarScoped(project, "detect0.DetectAlgorithm", "External Script");
+        RobotWindow window(nullptr, project);
+        const auto closeListeners = qScopeGuard([&] { closeTestNetworkListeners(window); });
+        QCOMPARE(window.ui->cbDetectingAlgorithm->currentText(), QStringLiteral("External Script"));
+        auto* panel = window.ui->fExternalScriptPanel;
+        auto* interpreter = panel->findChild<QLineEdit*>("externalDetectorPython");
+        QVERIFY(interpreter && interpreter->isVisibleTo(panel));
+        QVERIFY(window.ui->cbImageSource->isHidden());
+        interpreter->setText(python);
+        window.ui->lePythonUrl->setText(entry);
+        window.ui->pbRunExternalScript->click();
+        QTRY_VERIFY_WITH_TIMEOUT(VariableManager::instance().getVarScoped(
+            project, "ExternalVision.Connected").toBool(), 10000);
+        auto* pipeline = window.findChild<ImagePipelineController*>();
+        QVERIFY(pipeline);
+        pipeline->setInputEpoch(42);
+        pipeline->configureWarpCrop(false, false);
+        pipeline->configureAutoResize(false);
+        QSignalSpy views(pipeline, &ImagePipelineController::detectorViewReady);
+        VisionFrame frame;
+        frame.inputEpoch = 42;
+        frame.frameId = 123;
+        frame.trackingId = -1;
+        frame.image = cv::Mat::zeros(100, 160, CV_8UC3);
+        frame.image(cv::Rect(8, 20, 30, 12)).setTo(cv::Scalar::all(255));
+        frame.image(cv::Rect(80, 40, 15, 24)).setTo(cv::Scalar::all(255));
+        pipeline->inputFrame(frame);
+        QTRY_COMPARE_WITH_TIMEOUT(views.size(), 1, 10000);
+        const auto detected = views.first().first().value<DetectorViewFrame>().detections;
+        QCOMPARE(detected.frameId, frame.frameId);
+        QCOMPARE(detected.objects.size(), expectedCount);
+        for (const auto& part : detected.objects) {
+            QVERIFY(!part.angleKnown);
+            QCOMPARE(part.type, 1);
+            const bool left = part.center.x() < 50;
+            QCOMPARE(part.width, left ? 12. : 24.);
+            QCOMPARE(part.height, left ? 30. : 15.);
+        }
+        QCOMPARE(window.ui->lbMatSize->text(), QStringLiteral("160 × 100"));
+        pipeline->inputCropArea({4, 15, 50, 32});
+        pipeline->configureWarpCrop(false, true);
+        ++frame.frameId;
+        pipeline->inputFrame(frame);
+        QTRY_COMPARE_WITH_TIMEOUT(views.size(), 2, 10000);
+        const auto cropped = views.last().first().value<DetectorViewFrame>();
+        QCOMPARE(cropped.image.size(), QSize(50, 32));
+        QCOMPARE(cropped.detections.objects.size(), expectedCount ? 1 : 0);
+        QCOMPARE(window.ui->lbMatSize->text(), QStringLiteral("50 × 32"));
+        window.ui->pbRunExternalScript->click();
+        QTRY_VERIFY(window.ui->pbRunExternalScript->isEnabled());
+        QTRY_VERIFY(!VariableManager::instance().getVarScoped(project, "ExternalVision.Connected").toBool());
+    }
+
+    void yoloRestoresPerJobModelAndDoesNotFallBack()
+    {
+        QTextEdit log;
+        teSoftwareLog = &log;
+        const auto cleanup = qScopeGuard([] { teSoftwareLog = nullptr; });
+        const auto project = "yolo_test_" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        auto& vars = VariableManager::instance();
+        vars.updateVarScoped(project, "detect0.DetectAlgorithm", "YOLO");
+        vars.updateVarScoped(project, "detect0.YOLO.Model", "/missing/test model.pt");
+        vars.updateVarScoped(project, "detect0.YOLO.ConfidencePercent", 67);
+        RobotWindow window(nullptr, project);
+        const auto closeListeners = qScopeGuard([&] { closeTestNetworkListeners(window); });
+        QCOMPARE(window.ui->cbDetectingAlgorithm->currentText(), QString("YOLO"));
+        auto* load = window.findChild<QPushButton*>("loadYoloModel");
+        auto* status = window.findChild<QLabel*>("yoloStatus");
+        QVERIFY(load && status);
+        auto* confidence = window.findChild<QSlider*>("yoloConfidenceSlider");
+        auto* percent = window.findChild<QSpinBox*>("yoloConfidencePercent");
+        QVERIFY(confidence && percent);
+        QCOMPARE(confidence->value(), 67);
+        QCOMPARE(percent->value(), 67);
+        percent->setValue(0);
+        QCOMPARE(confidence->value(), 0);
+        QCOMPARE(vars.getVarScoped(project, "detect0.YOLO.ConfidencePercent").toInt(), 0);
+        confidence->setValue(93);
+        QCOMPARE(percent->value(), 93);
+        QCOMPARE(vars.getVarScoped(project, "detect0.YOLO.ConfidencePercent").toInt(), 93);
+        QCOMPARE(load->text(), QString("test model.pt"));
+        QVERIFY(status->text().contains("unavailable"));
+        QVERIFY(window.ui->fExternalScriptPanel->isHidden());
+        auto* manager = window.ConnectionManager;
+        QTcpSocket other;
+        other.connectToHost(QHostAddress::LocalHost, manager->Server->serverPort());
+        QTRY_VERIFY(other.canReadLine());
+        other.readLine();
+        other.write("ExternalVision DXV2\n");
+        QTRY_COMPARE(other.state(), QAbstractSocket::UnconnectedState);
+        QVERIFY(!vars.getVarScoped(project, "ExternalVision.Connected").toBool());
+        window.ui->cbDetectingAlgorithm->setCurrentText("External Script");
+        QVERIFY(!window.ui->fExternalScriptPanel->isHidden());
+        other.connectToHost(QHostAddress::LocalHost, manager->Server->serverPort());
+        QTRY_VERIFY(other.canReadLine());
+        other.readAll();
+        other.write("ExternalVision DXV2\n");
+        QTRY_VERIFY(vars.getVarScoped(project, "ExternalVision.Connected").toBool());
+        window.ui->cbDetectingAlgorithm->setCurrentText("YOLO");
+        QTRY_COMPARE(other.state(), QAbstractSocket::UnconnectedState);
+        QCOMPARE(load->text(), QString("test model.pt"));
+    }
+
+    void addCameraSelectsVisionSource_data()
+    {
+        QTest::addColumn<bool>("existingCamera");
+        QTest::addColumn<QString>("source");
+        QTest::addColumn<QString>("expected");
+        QTest::newRow("first camera") << false << QString() << QString("camera0");
+        QTest::newRow("existing camera source") << true << QString("camera0") << QString("camera0");
+        QTest::newRow("media source") << false << QString("media") << QString("media");
+        QTest::newRow("later camera with empty source") << true << QString() << QString();
+    }
+
+    void addCameraSelectsVisionSource()
+    {
+        QFETCH(bool, existingCamera);
+        QFETCH(QString, source);
+        QFETCH(QString, expected);
+        QTextEdit log;
+        teSoftwareLog = &log;
+        const auto cleanup = qScopeGuard([] { teSoftwareLog = nullptr; });
+        const auto project = "first_camera_" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        auto& vars = VariableManager::instance();
+        if (existingCamera)
+            CellScene::rememberCamera(project, "webcam:fixture", "Fixture");
+        vars.updateVarScoped(project, "detect0.CameraSourceId", source);
+        RobotWindow window(nullptr, project);
+        closeTestNetworkListeners(window);
+        auto* add = window.findChild<QToolButton*>("addDevicePill");
+        auto* selector = window.findChild<QComboBox*>("detectorCamera");
+        QVERIFY(add && add->menu() && selector);
+        QCOMPARE(selector->currentData().toString(), source);
+        const auto actions = add->menu()->actions();
+        const auto item = std::find_if(actions.begin(), actions.end(), [](QAction* action) {
+            return action->text() == QStringLiteral("Phone camera");
+        });
+        QVERIFY(item != actions.end());
+        (*item)->trigger();
+        QCOMPARE(CellScene::cameras(project, {}).size(), existingCamera ? 2 : 1);
+        QCOMPARE(selector->currentData().toString(), expected);
+        QCOMPARE(vars.getVarScoped(project, "detect0.CameraSourceId").toString(), expected);
+        QVERIFY(!window.CameraTimer.isActive());
+    }
+
     void devicePillsSwitchControls()
     {
         QTemporaryDir settings;
@@ -425,8 +710,22 @@ private slots:
         const QString camera = CellScene::rememberCamera(project, "webcam:fixture", "Fixture");
         RobotWindow window(nullptr, project);
         closeTestNetworkListeners(window);
-        window.resize(1550, 900);
+        window.resize(1200, 800);
         window.show();
+        auto* manual = window.findChild<QWidget*>("robotControlPage");
+        QVERIFY(manual);
+        QTRY_VERIFY(manual->isVisible());
+        auto* start = window.findChild<QWidget*>("programStartPage");
+        QVERIFY(start && start->isVisible());
+        auto* create = start->findChild<QPushButton*>("programStartNew");
+        QVERIFY(create && create->text() == "New program");
+        QCOMPARE(create->property("controlRole").toString(), QString("primary"));
+        create->click();
+        auto* editorNew = window.findChild<QPushButton*>("programNew");
+        QVERIFY(editorNew && editorNew->isVisible());
+        QCOMPARE(editorNew->text(), create->text());
+        QCOMPARE(editorNew->property("controlRole").toString(), QString("primary"));
+        window.resize(1550, 900);
         auto* pills = window.findChild<QTabBar*>("devicePills");
         auto* add = window.findChild<QToolButton*>("addDevicePill");
         auto* cameraPage = window.findChild<QWidget*>("cameraDevicePage");
@@ -573,6 +872,411 @@ private slots:
         QVERIFY2(issues.isEmpty(), qPrintable(issues.join("\n")));
     }
 
+    void perspectiveAppliesWithoutPreview_data()
+    {
+        QTest::addColumn<bool>("detectBoard");
+        QTest::newRow("manual corners") << false;
+        QTest::newRow("detected chessboard") << true;
+    }
+
+    void perspectiveAppliesWithoutPreview()
+    {
+        QFETCH(bool, detectBoard);
+        QTemporaryDir dir;
+        QImage frame(400, 300, QImage::Format_RGB32);
+        frame.fill(Qt::white);
+        {
+            QPainter painter(&frame);
+            for (int row = 0; row < 7; ++row)
+                for (int col = 0; col < 10; ++col)
+                    if ((row + col) % 2 == 0)
+                        painter.fillRect(60 + 24 * col, 50 + 24 * row, 24, 24, Qt::black);
+        }
+        const QString path = dir.filePath("board.png");
+        QVERIFY(frame.save(path));
+        QTextEdit log;
+        teSoftwareLog = &log;
+        const auto cleanup = qScopeGuard([] { teSoftwareLog = nullptr; });
+        RobotWindow window(nullptr, "perspective_" + QUuid::createUuid().toString(QUuid::WithoutBraces));
+        closeTestNetworkListeners(window);
+        window.automationOperation("set_vision_source", {{"source", "media"}});
+        auto* pipeline = window.findChild<ImagePipelineController*>();
+        QVERIFY(window.automationOperation("open_vision_media", {{"path", path}}).value("preview").toBool());
+        QTRY_VERIFY(!pipeline->perspectiveFrame().image.empty());
+        QTimer::singleShot(0, &window, [&] {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            QVERIFY(dialog);
+            const auto closeOnFailure = qScopeGuard([dialog] { if (dialog->isVisible()) dialog->reject(); });
+            auto* apply = dialog->findChild<QPushButton*>("perspectiveApply");
+            auto* image = dialog->findChild<HomographyImageView*>("perspectiveOriginal");
+            auto* tabs = dialog->findChild<QTabWidget*>();
+            QVERIFY(apply && image && tabs && image->hasFrame());
+            QVERIFY(!apply->isEnabled());
+            if (detectBoard) {
+                dialog->findChild<QPushButton*>("perspectiveFindChessboard")->click();
+                QTRY_VERIFY_WITH_TIMEOUT(apply->isEnabled(), 10000);
+            } else {
+                const QPointF points[] = {{60,50},{276,50},{276,194},{60,194}};
+                for (int i = 0; i < 4; ++i) {
+                    QVERIFY(!apply->isEnabled());
+                    image->setReference(i, points[i]);
+                    image->referencePicked(i, points[i]);
+                }
+                QVERIFY(apply->isEnabled());
+                dialog->findChild<QDoubleSpinBox*>()->setValue(1.5);
+            }
+            QCOMPARE(tabs->currentIndex(), 0);
+            QVERIFY(!tabs->isTabEnabled(1));
+            apply->click();
+            QCOMPARE(dialog->result(), int(QDialog::Accepted));
+        });
+        window.ui->pbWarpTool->click();
+        QVERIFY(pipeline->warpEnabled());
+        auto& vars = VariableManager::instance();
+        const QString key = "Cell.Vision.detect0.media.Perspective.";
+        QCOMPARE(vars.getVarScoped(window.ProjectName, key + "Corners").value<QPolygonF>().size(), 4);
+        QCOMPARE(vars.getVarScoped(window.ProjectName, key + "Aspect").toDouble(), detectBoard ? 8. / 5. : 1.5);
+    }
+
+    void xyCalibrationReopens_data()
+    {
+        QTest::addColumn<int>("count");
+        QTest::newRow("similarity") << 2;
+        QTest::newRow("planar") << 4;
+    }
+
+    void xyCalibrationReopens()
+    {
+        QFETCH(int, count);
+        QTemporaryDir dir;
+        QImage frame(200, 160, QImage::Format_RGB32);
+        frame.fill(Qt::white);
+        const QString path = dir.filePath("calibration.png");
+        QVERIFY(frame.save(path));
+        QTextEdit log;
+        teSoftwareLog = &log;
+        const auto cleanup = qScopeGuard([] { teSoftwareLog = nullptr; });
+        RobotWindow window(nullptr, "test_xy_" + QUuid::createUuid().toString(QUuid::WithoutBraces));
+        closeTestNetworkListeners(window);
+        window.automationOperation("set_vision_source", {{"source", "media"}});
+        QSignalSpy live(window.findChild<ImagePipelineController*>(), &ImagePipelineController::detectorViewReady);
+        QVERIFY(window.automationOperation("open_vision_media", {{"path", path}}).value("preview").toBool());
+        QTRY_VERIFY(live.count() >= 2);
+        window.resize(1280, 800);
+        window.ui->twModule->setCurrentWidget(window.ui->tObjectDetecting);
+        window.show();
+        QTcpServer simulator;
+        QTcpSocket* peer = nullptr;
+        if (count == 4) {
+            QVERIFY(simulator.listen(QHostAddress::LocalHost));
+            emit window.ChangeDeviceState("robot0", true, QString("127.0.0.1:%1").arg(simulator.serverPort()), 115200);
+            QTRY_VERIFY(simulator.hasPendingConnections());
+            peer = simulator.nextPendingConnection();
+            QTRY_VERIFY(peer->canReadLine());
+            QCOMPARE(peer->readLine().trimmed(), QByteArray("Position"));
+            peer->write("2,3,-300\n");
+            QTRY_COMPARE(window.ui->leZ->text().toDouble(), -300.);
+        }
+        const QVector<QPointF> marks{{10,10}, {80,10}, {80,70}, {10,70}};
+        auto& vars = VariableManager::instance();
+        const QString inputsKey = "Cell.Vision.detect0.media.MappingInputs";
+        QString checkX, checkY; // robot XY of the check mark, as picked in pass 0
+        for (int pass = 0; pass < 5; ++pass) {
+            if (pass == 3) {
+                auto stored = vars.getVarScoped(window.ProjectName, inputsKey).toMap();
+                QVERIFY(!stored.isEmpty());
+                stored["width"] = 1;
+                vars.updateVarScoped(window.ProjectName, inputsKey, stored);
+            } else if (pass == 4)
+                vars.removeVarScoped(window.ProjectName, inputsKey);
+            window.ui->pbCalibrateImageMapping->click();
+            const auto exercisePage = [&] {
+                auto* dialog = window.ui->tObjectDetecting->findChild<QWidget*>("detectorXYCalibration");
+                QVERIFY(dialog && dialog->isVisible() && !dialog->isWindow());
+                QVERIFY(!QApplication::activeModalWidget());
+                QVERIFY(window.ui->tbStepXPlus->isVisible());
+                const auto close = qScopeGuard([&] {
+                    if (dialog->isVisible())
+                        dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Cancel)->click();
+                });
+                auto* record = dialog->findChild<QPushButton*>("recordCalibrationXY");
+                QVERIFY(record);
+                auto* image = dialog->findChild<HomographyImageView*>();
+                auto* method = dialog->findChild<QComboBox*>("detectorXYMethod");
+                auto* apply = dialog->findChild<QPushButton*>("detectorXYApplyMapping");
+                auto* limit = dialog->findChild<QDoubleSpinBox*>();
+                QVERIFY(image && method && apply && limit);
+                QTRY_VERIFY2_WITH_TIMEOUT(image->hasFrame(),
+                    qPrintable(dialog->findChild<QLabel*>("homographyStatus")->text()), 2500);
+                const auto field = [&](QString name) -> QLineEdit* {
+                    for (auto* edit : dialog->findChildren<QLineEdit*>())
+                        if (edit->accessibleName() == name) return edit;
+                    return nullptr;
+                };
+                if (pass == 0) method->setCurrentIndex(count == 2 ? 1 : 0);
+                QCOMPARE(method->currentIndex(), count == 2 ? 1 : 0);
+                if (pass >= 3) {
+                    QVERIFY(!image->reference(0));
+                    QVERIFY(!apply->isEnabled());
+                    if (pass == 4) {
+                        const auto labels = dialog->findChildren<QLabel*>();
+                        QVERIFY(std::any_of(labels.cbegin(), labels.cend(), [](auto* label) {
+                            return label->isVisible() && label->text().startsWith("Saved matrix:");
+                        }));
+                    }
+                    return;
+                }
+                for (int i = 0; i < count; ++i) {
+                    auto* x = field(QString("Reference %1 robot X in millimeters").arg(i + 1));
+                    auto* y = field(QString("Reference %1 robot Y in millimeters").arg(i + 1));
+                    QVERIFY(x && y);
+                    if (pass == 0) {
+                        image->setReference(i, marks[i]);
+                        image->referencePicked(i, marks[i]);
+                        const auto xx = QString::number(marks[i].x() - 17.25);
+                        const auto yy = QString::number(marks[i].y() + 5);
+                        if (peer) {
+                            if (i == 0) {
+                                window.ui->tbStepXPlus->click();
+                                QTRY_VERIFY(peer->canReadLine());
+                                QVERIFY(peer->readLine().startsWith("G01 X"));
+                                peer->write("Ok\n");
+                                QTRY_VERIFY(record->isEnabled());
+                                record->click();
+                                QTRY_VERIFY(peer->canReadLine());
+                                QCOMPARE(peer->readLine().trimmed(), QByteArray("PositionOffset"));
+                                dialog->findChild<QToolButton*>("homographyReference2")->click();
+                                peer->write("999,999,-300\n");
+                                QTRY_VERIFY(!record->text().contains("Reading"));
+                                QVERIFY(x->text().isEmpty());
+                                QVERIFY(field("Reference 2 robot X in millimeters")->text().isEmpty());
+                                dialog->findChild<QToolButton*>("homographyReference1")->click();
+                            }
+                            QVERIFY(record->isEnabled());
+                            record->click();
+                            QTRY_VERIFY(peer->canReadLine());
+                            QCOMPARE(peer->readLine().trimmed(), QByteArray("PositionOffset"));
+                            peer->write((xx + "," + yy + ",-300\n").toLatin1());
+                            QTRY_COMPARE(x->text(), xx);
+                            QCOMPARE(y->text(), yy);
+                        } else {
+                            QVERIFY(!record->isEnabled());
+                            x->setText(xx);
+                            y->setText(yy);
+                        }
+                    } else {
+                        QVERIFY(image->reference(i).has_value());
+                        QCOMPARE(*image->reference(i), marks[i]);
+                        QCOMPARE(x->text().toDouble(), marks[i].x() - 17.25);
+                        QCOMPARE(y->text().toDouble(), marks[i].y() + 5);
+                    }
+                }
+                auto* mx = field("Independent point measured X (mm)");
+                auto* my = field("Independent point measured Y (mm)");
+                QVERIFY(mx && my);
+                auto* verify = dialog->findChild<QToolButton*>("homographyVerify");
+                QVERIFY(verify && verify->isEnabled());
+                if (pass == 0) {
+                    auto* hint = dialog->findChild<QLabel*>("homographyStatus");
+                    QVERIFY(!verify->isChecked());
+                    QVERIFY(apply->isEnabled());
+                    verify->click();
+                    QVERIFY(hint && hint->isVisible() && hint->parentWidget() == image->parentWidget());
+                    QVERIFY(hint->text().contains("Click a different mark"));
+                    QVERIFY(!record->isEnabled() && !apply->isEnabled());
+                    QTest::mouseClick(image->viewport(), Qt::LeftButton, {}, image->mapFromScene(marks[0]));
+                    QVERIFY(hint->text().contains("Invalid check point"));
+                    QVERIFY(!mx->isEnabled() && !my->isEnabled() && !record->isEnabled());
+                    // A click lands on a whole view pixel, so the picked image point depends on the
+                    // view's scale. Derive the true robot XY from the point the view really picked.
+                    const QPoint checkClick = image->mapFromScene(QPointF(40, 30));
+                    const QPointF checkMark = image->mapToScene(checkClick);
+                    checkX = QString::number(qRound((checkMark.x() - 17.25) * 1000.) / 1000.);
+                    checkY = QString::number(qRound((checkMark.y() + 5) * 1000.) / 1000.);
+                    QTest::mouseClick(image->viewport(), Qt::LeftButton, {}, checkClick);
+                    QCOMPARE(*image->reference(0), marks[0]);
+                    QVERIFY(mx->isEnabled() && my->isEnabled() && !apply->isEnabled());
+                    QVERIFY(hint->text().contains(peer ? "Record XY" : "Enter the measured X and Y"));
+                    mx->setText("999");
+                    my->setText("999");
+                    QVERIFY(!apply->isEnabled() && hint->text().contains("exceeds"));
+                    if (peer) {
+                        QVERIFY(record->isEnabled() && record->text().contains("Check"));
+                        record->click();
+                        QTRY_VERIFY(peer->canReadLine());
+                        QCOMPARE(peer->readLine().trimmed(), QByteArray("PositionOffset"));
+                        peer->write(QString("%1,%2,-300\n").arg(checkX, checkY).toLatin1());
+                        QTRY_COMPARE(mx->text(), checkX);
+                        QCOMPARE(my->text(), checkY);
+                    } else {
+                        mx->setText(checkX);
+                        my->setText(checkY);
+                    }
+                    limit->setValue(0.45);
+                    QVERIFY2(apply->isEnabled(), qPrintable(hint->text()));
+                    QVERIFY(hint->text().contains("Click Apply mapping"));
+                    QVERIFY(!vars.containsFullKeyScoped(window.ProjectName, inputsKey));
+                    QVERIFY(!window.findChild<ImagePipelineController*>()->hasValidMapping());
+                    apply->click();
+                    QVERIFY(window.findChild<ImagePipelineController*>()->hasValidMapping());
+                } else if (pass == 1) {
+                    QCOMPARE(limit->value(), 0.45);
+                    QCOMPARE(mx->text().toDouble(), checkX.toDouble());
+                    QCOMPARE(my->text().toDouble(), checkY.toDouble());
+                    QVERIFY(verify->isChecked());
+                    QVERIFY(!apply->isEnabled());
+                    verify->click();
+                    QVERIFY(apply->isEnabled());
+                    apply->click();
+                    QVERIFY(!vars.getVarScoped(window.ProjectName, inputsKey).toMap().contains("verification"));
+                    QVERIFY(!vars.containsFullKeyScoped(window.ProjectName,
+                        "detect0.Calibration.Mapping.VerificationErrorMm"));
+                } else {
+                    QVERIFY(!verify->isChecked());
+                    QVERIFY(mx->text().isEmpty() && my->text().isEmpty());
+                    QVERIFY(apply->isEnabled());
+                    auto* firstX = field("Reference 1 robot X in millimeters");
+                    firstX->clear();
+                    QVERIFY(!apply->isEnabled());
+                    firstX->setText("-7.25");
+                    QVERIFY(apply->isEnabled());
+                    apply->click();
+                    QVERIFY(window.findChild<ImagePipelineController*>()->hasValidMapping());
+                }
+            };
+            exercisePage();
+            QVERIFY(!QTest::currentTestFailed());
+            QVERIFY(!window.ui->tObjectDetecting->findChild<QWidget*>("detectorXYCalibration"));
+        }
+    }
+
+    void externalVisionProtocolErrorsHaveFaultStyling()
+    {
+        QTextEdit log;
+        teSoftwareLog = &log;
+        const auto cleanup = qScopeGuard([] { teSoftwareLog = nullptr; });
+        RobotWindow window(nullptr, "vision_status_regression");
+        closeTestNetworkListeners(window);
+        auto* label = window.findChild<QLabel*>("externalVisionStatus");
+        QVERIFY(label);
+        emit window.ConnectionManager->externalVisionProtocolError("test camera", "Unexpected frame");
+        QTRY_COMPARE(label->property("statusRole").toString(), QStringLiteral("danger"));
+        QVERIFY(label->text().contains("Unexpected frame"));
+    }
+
+    void datasetSettingsFitShortWindows()
+    {
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        YoloDatasetDialog dialog(directory.path());
+        QVERIFY(dialog.isReady());
+        dialog.resize(700, 460);
+        dialog.showCollection();
+        dialog.show();
+        auto* settings = dialog.findChild<QPushButton*>("learnConveyorReference");
+        QTRY_VERIFY(settings && settings->isVisible());
+        QVERIFY(dialog.width() <= 700);
+        QVERIFY(dialog.height() <= 460);
+        auto* area = settings->parentWidget();
+        while (area && !qobject_cast<QScrollArea*>(area)) area = area->parentWidget();
+        QVERIFY(area);
+        auto* scroll = qobject_cast<QScrollArea*>(area);
+        scroll->ensureWidgetVisible(settings);
+        QVERIFY(scroll->viewport()->rect().contains(settings->mapTo(scroll->viewport(), settings->rect().center())));
+    }
+
+    void liveViewFreezesIndependentlyOfTracking()
+    {
+        QTextEdit log;
+        teSoftwareLog = &log;
+        const auto cleanup = qScopeGuard([] { teSoftwareLog = nullptr; });
+        const QString project = "vision_frame_test";
+        const QString camera = CellScene::rememberCamera(project, "industrial:Mock", "Mock");
+        VariableManager::instance().updateBatchScoped(project, {
+            {"detect0.CameraSourceId", camera}, {"detect0.TrackingTarget", 0},
+            {camera + ".Capture.Fps", 0.1}});
+        RobotWindow window(nullptr, project);
+        closeTestNetworkListeners(window);
+        auto* freeze = window.findChild<QToolButton*>("visionFrameAction");
+        auto* track = window.findChild<QPushButton*>("detectorTrackingAction");
+        auto* state = window.findChild<QLabel*>("visionFrameState");
+        auto* detected = window.findChild<QTableWidget*>("detectedObjectsTable");
+        auto* pipeline = window.findChild<ImagePipelineController*>();
+        QVERIFY(freeze && track && state && detected && pipeline);
+        auto* viewer = window.ui->fImageViewer;
+        // Exercise the preview at exact widths independently of the desktop splitter.
+        window.ui->vlImageViewer->removeWidget(viewer);
+        viewer->setParent(&window, Qt::Window);
+        viewer->show();
+        const auto bounds = [viewer](QWidget* widget) {
+            return QRect(widget->mapTo(viewer, QPoint()), widget->size());
+        };
+        for (int width : {310, 610, 800}) {
+            viewer->resize(width, 500);
+            QCoreApplication::processEvents();
+            QTRY_COMPARE(viewer->width() < 520, width < 520);
+            const auto zoom = bounds(window.ui->pbZoomInCameraView);
+            const auto image = bounds(window.ui->gvImageViewer);
+            for (auto* control : QList<QWidget*>{state, freeze}) {
+                const auto rect = bounds(control);
+                QVERIFY(control->isVisibleTo(viewer));
+                QVERIFY(viewer->rect().contains(rect));
+                QVERIFY(rect.top() > image.bottom());
+                QVERIFY(rect.top() <= zoom.center().y() && rect.bottom() >= zoom.center().y());
+            }
+            QCOMPARE(freeze->toolButtonStyle(), width < 520 ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
+        }
+        QVERIFY(!freeze->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(&window, "industrialSceneConnection",
+            Q_ARG(bool, true), Q_ARG(QString, QString("Mock"))));
+        QVERIFY(window.CameraTimer.isActive());
+        const auto closePerspective = [&window] {
+            QTimer::singleShot(0, &window, [] {
+                if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
+                    dialog->reject();
+            });
+            window.ui->pbWarpTool->click();
+        };
+        closePerspective();
+        QVERIFY(window.CameraTimer.isActive());
+        window.StartContinuousCapture(false);
+        closePerspective();
+        QVERIFY(!window.CameraTimer.isActive());
+        QCOMPARE(freeze->text(), QString("Start preview"));
+        QVERIFY(freeze->isEnabled());
+        freeze->click();
+        QVERIFY(window.CameraTimer.isActive());
+        DetectorViewFrame frame;
+        frame.image = QPixmap(64, 64);
+        frame.image.fill(Qt::white);
+        pipeline->detectorViewReady(frame);
+        QVERIFY(pipeline->setProjectiveMapping(QTransform(), false, QSize(64, 64)));
+        frame.detections.objects.resize(1);
+        pipeline->detectorViewReady(frame);
+        QCOMPARE(state->text(), QString("Live"));
+        freeze->click();
+        QCOMPARE(state->text(), QString("Frozen"));
+        track->click();
+        QCOMPARE(track->text(), QString("Stop tracking"));
+        frame.detections.objects.resize(2);
+        pipeline->detectorViewReady(frame);
+        QCOMPARE(detected->rowCount(), 1);
+        freeze->click();
+        QCOMPARE(detected->rowCount(), 2);
+        QCOMPARE(track->text(), QString("Stop tracking"));
+        QVERIFY(window.CameraTimer.isActive());
+        freeze->click();
+        track->click();
+        QCOMPARE(track->text(), QString("Start tracking"));
+        QVERIFY(window.CameraTimer.isActive());
+        QCOMPARE(state->text(), QString("Frozen"));
+        QVERIFY(QMetaObject::invokeMethod(&window, "industrialSceneConnection",
+            Q_ARG(bool, false), Q_ARG(QString, QString("Mock"))));
+        QVERIFY(!window.CameraTimer.isActive());
+        QVERIFY(!freeze->isEnabled());
+        QCOMPARE(detected->rowCount(), 0);
+    }
+
     void industrialCameraPageInTwoProjects()
     {
         const QString plugin = qEnvironmentVariable("DELTA_X_INDUSTRIAL_PLUGIN");
@@ -657,7 +1361,18 @@ private slots:
         first->write("Delta:Stop\n");
         QTRY_COMPARE(window.cellStateName(), QString("Faulted"));
         QVERIFY(broker->needsReconnect("robot0"));
-        QVERIFY(!deviceRecover->isHidden());
+        // The robot is checked first; one halted by its firmware still needs a reconnect.
+        QVERIFY(broker->isResyncing("robot0"));
+        QByteArrayList stopLines;
+        QTRY_VERIFY([&] {
+            while (first->canReadLine())
+                stopLines.append(first->readLine().trimmed());
+            return stopLines.contains("DeltaState");
+        }());
+        first->write("Stop\n");
+        QTRY_VERIFY(!broker->isResyncing("robot0"));
+        QVERIFY(broker->needsReconnect("robot0"));
+        QTRY_VERIFY(!deviceRecover->isHidden());
         QCOMPARE(programRecover->text(), QString("Recover robot"));
         QVERIFY(!window.ui->pbHome->isEnabled());
 
@@ -697,6 +1412,65 @@ private slots:
         QCOMPARE(dispatched.size(), 2);
         for (const auto& event : dispatched)
             QCOMPARE(event[3].toString(), QString("Position"));
+    }
+
+    void robotResyncsAfterStopWithoutReconnect()
+    {
+        QTemporaryDir settings;
+        QVERIFY(settings.isValid());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        const auto originalDirectory = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(settings.path()));
+        QTextEdit log;
+        teSoftwareLog = &log;
+        const auto restore = qScopeGuard([&] {
+            teSoftwareLog = nullptr;
+            QDir::setCurrent(originalDirectory);
+        });
+        RobotWindow window(nullptr, "robot_resync_test");
+        closeTestNetworkListeners(window);
+        QTcpServer simulator;
+        QVERIFY(simulator.listen(QHostAddress::LocalHost));
+        auto* broker = window.findChild<DeviceCommandBroker*>();
+        auto* deviceRecover = window.findChild<QPushButton*>("deviceRobotRecovery");
+        QVERIFY(broker && deviceRecover);
+
+        emit window.ChangeDeviceState("robot0", true, QString("127.0.0.1:%1").arg(simulator.serverPort()), 115200);
+        QTRY_VERIFY(simulator.hasPendingConnections());
+        auto* robot = simulator.nextPendingConnection();
+        QTRY_VERIFY(robot->canReadLine());
+        QCOMPARE(robot->readLine().trimmed(), QByteArray("Position"));
+        robot->write("0,0,-300\n");
+        QTRY_VERIFY(!broker->hasActiveCommand("robot0"));
+        QTRY_VERIFY(window.ui->pbHome->isEnabled());
+
+        QByteArrayList lines;
+        const auto received = [robot, &lines](const QByteArray& line) {
+            while (robot->canReadLine())
+                lines.append(robot->readLine().trimmed());
+            return lines.contains(line);
+        };
+        // A move is stopped before its Ok arrives.
+        QVERIFY(broker->Submit("manual/ui", "robot0", "G01 X10", DeviceCommandBroker::Origin::Manual));
+        QVERIFY(broker->hasActiveCommand("robot0"));
+        QVERIFY(broker->Submit("manual/ui", "robot0", "M410", DeviceCommandBroker::Origin::Manual));
+        QTRY_VERIFY(received("M410"));
+        QVERIFY2(std::any_of(lines.cbegin(), lines.cend(), [](const QByteArray& line) {
+            return line.startsWith("G01 X10");
+        }), lines.join(" | ").constData());
+        QVERIFY(broker->needsReconnect("robot0"));
+        QVERIFY(!window.ui->pbHome->isEnabled());
+        QVERIFY(deviceRecover->isHidden()); // being checked, not offered yet
+
+        robot->write("Ok\n"); // the stopped move's late reply
+        QTRY_VERIFY(received("DeltaState"));
+        robot->write("Free\n");
+        QTRY_VERIFY(!broker->needsReconnect("robot0"));
+        QTRY_VERIFY(window.ui->pbHome->isEnabled());
+        QVERIFY(deviceRecover->isHidden());
+        QCOMPARE(window.cellStateName(), QString("Ready"));
+        QVERIFY(!simulator.hasPendingConnections()); // never reconnected
     }
 
     void gscriptZoomSetsTheEditorFontAndPreservesSource()
@@ -768,7 +1542,22 @@ private slots:
         UpdateNotice notice;
         QVERIFY(notice.isHidden());
         QSignalSpy install(&notice, &UpdateNotice::installRequested);
-        notice.showReady(QStringLiteral("2.2.1"));
+        auto* action = notice.findChild<QPushButton*>(QStringLiteral("updateNoticeInstall"));
+        auto* progress = notice.findChild<QLabel*>(QStringLiteral("updateNoticeText"));
+        for (int percent : {0, 43, 100}) {
+            notice.showDownload(QStringLiteral("2.2.1"), percent);
+            QVERIFY(!notice.isHidden());
+            QVERIFY(progress->text().contains(QString::number(percent) + '%'));
+            QVERIFY(action->isHidden());
+        }
+        notice.showReady(QStringLiteral("2.2.1"), false);
+        QVERIFY(!action->isHidden());
+        QVERIFY(!action->isEnabled());
+        QVERIFY(progress->text().contains(QStringLiteral("disconnect")));
+        action->click();
+        QCOMPARE(install.count(), 0);
+        notice.setInstallAvailable(true);
+        QCOMPARE(action->text(), QStringLiteral("Install and restart"));
         QVERIFY(!notice.isHidden());
         QCOMPARE(notice.version(), QStringLiteral("2.2.1"));
         auto* text = notice.findChild<QLabel*>(QStringLiteral("updateNoticeText"));
@@ -794,6 +1583,495 @@ private slots:
         QVERIFY(!UpdateNotice::installButton(busy.get()));
         QVERIFY(busy->defaultButton() == busy->button(QMessageBox::Cancel));
         QVERIFY(busy->informativeText().contains(QStringLiteral("disconnect")));
+    }
+
+    void poseKitContainsOnlyReviewedImagesAndTravelsAcrossDirectories()
+    {
+        QTemporaryDir source, destination;
+        QVERIFY(source.isValid() && destination.isValid());
+        QDir root(source.path());
+        QVERIFY(root.mkdir("images"));
+        QVERIFY(root.mkdir("labels"));
+        auto put = [&](const QString& key, const QByteArray& content) {
+            QFile f(root.filePath(key));
+            return f.open(QIODevice::WriteOnly) && f.write(content) == content.size();
+        };
+        QVERIFY(put("classes.txt", "part\n"));
+        const QByteArray label("0 0.5 0.5 0.8 0.8 0.8 0.5 2 0.2 0.5 2\n");
+        QImage image(320, 200, QImage::Format_RGB32);
+        image.fill(Qt::white);
+        QVERIFY(image.save(root.filePath("images/first.png")));
+        QVERIFY(image.save(root.filePath("images/second.jpg")));
+        QVERIFY(image.save(root.filePath("images/background.png")));
+        QVERIFY(image.save(root.filePath("images/unreviewed.png")));
+        QVERIFY(put("labels/first.txt", label));
+        QVERIFY(put("labels/second.txt", label));
+        QVERIFY(put("labels/background.txt", {}));
+        std::atomic_bool cancel{true};
+        QVERIFY(YoloTrainingKit::exportTo(source.path(), destination.path(), cancel).directory.isEmpty());
+        cancel = false;
+        const auto kit = YoloTrainingKit::exportTo(source.path(), destination.path(), cancel);
+        QVERIFY2(!kit.directory.isEmpty(), qPrintable(kit.error));
+        QCOMPARE(kit.reviewed, 3);
+        QCOMPARE(kit.unreviewed, 1);
+        const QDir out(kit.directory);
+        QVERIFY(!QFileInfo::exists(out.filePath("images/unreviewed.png")));
+        QVERIFY(QFileInfo::exists(out.filePath("images/second.jpg")));
+        QVERIFY(QFileInfo::exists(out.filePath("labels/background.txt")));
+        for (const auto& name : {"README.md", "requirements.txt", "classes.txt", "train_pose.py"})
+            QVERIFY(QFileInfo(out.filePath(name)).size() > 0);
+        const QString python = QStandardPaths::findExecutable("python3");
+        if (!python.isEmpty()) {
+            QProcess check;
+            check.setWorkingDirectory(source.path());
+            check.start(python, {out.filePath("train_pose.py"), "--check"});
+            QVERIFY(check.waitForFinished(15000));
+            QVERIFY2(check.exitCode() == 0, check.readAllStandardError().constData());
+        }
+    }
+
+    void automaticGalleryFilteringPreservesLabelsAndRestores()
+    {
+        QTemporaryDir source;
+        QDir root(source.path());
+        { YoloDatasetDialog init(source.path()); QVERIFY(init.isReady()); }
+        QImage belt(180, 120, QImage::Format_RGB32);
+        belt.fill(QColor(75, 80, 85));
+        QVERIFY(belt.save(root.filePath(".empty-belt.png")));
+        QVERIFY(belt.save(root.filePath("images/empty.png")));
+        QVERIFY(belt.save(root.filePath("images/reviewed.png")));
+        QFile reviewed(root.filePath("labels/reviewed.txt"));
+        QVERIFY(reviewed.open(QIODevice::WriteOnly));
+        reviewed.close();
+        QImage head = belt;
+        for (int y = 50; y < 65; ++y)
+            for (int x = 77; x < 100; ++x)
+                head.setPixelColor(x, y, x < 83 ? Qt::red : Qt::white);
+        QVERIFY(head.save(root.filePath("images/a.png")));
+        QImage near = head;
+        near.setPixelColor(5,5, QColor(80,85,90));
+        QVERIFY(near.save(root.filePath("images/b.png")));
+        QVERIFY(head.mirrored(true, false).save(root.filePath("images/other-direction.png")));
+        {
+            YoloDatasetDialog dialog(source.path());
+            dialog.showGallery();
+            auto* images = dialog.findChild<QComboBox*>("datasetImages");
+            QTRY_COMPARE(images->count(), 3);
+            QVERIFY(images->findData("a.png") >= 0);
+            QVERIFY(images->findData("other-direction.png") >= 0);
+            QVERIFY(images->findData("reviewed.png") >= 0);
+            dialog.findChild<QComboBox*>("galleryFilter")->setCurrentIndex(1);
+            auto* grid = dialog.findChild<QListWidget*>("datasetGalleryGrid");
+            QCOMPARE(grid->count(), 2);
+            grid->selectAll();
+            dialog.findChild<QPushButton*>("galleryExcludeRestore")->click();
+            QCOMPARE(images->count(), 5);
+        }
+        QVERIFY(belt.save(root.filePath("images/another-empty.png")));
+        YoloDatasetDialog reopened(source.path());
+        reopened.showGallery();
+        auto* images = reopened.findChild<QComboBox*>("datasetImages");
+        QTRY_COMPARE(images->count(), 5);
+        QVERIFY(images->findData("empty.png") >= 0);
+        QVERIFY(images->findData("b.png") >= 0);
+        QVERIFY(images->findData("another-empty.png") < 0);
+        QVERIFY(QFileInfo::exists(root.filePath("images/another-empty.png")));
+    }
+
+    void gallerySeparatesBeltShadowFromPartAtImageEdge()
+    {
+        QTemporaryDir source;
+        QDir root(source.path());
+        { YoloDatasetDialog init(source.path()); QVERIFY(init.isReady()); }
+        QImage belt(180, 120, QImage::Format_RGB32);
+        belt.fill(QColor(110, 100, 90));
+        QVERIFY(belt.save(root.filePath(".empty-belt.png")));
+        QImage shadow = belt;
+        for (int y = 0; y < belt.height(); ++y) {
+            for (int x = 0; x < belt.width(); ++x) {
+                const int shade = -32 + 64*x/(belt.width()-1);
+                shadow.setPixelColor(x, y, QColor(110 + shade, 100 + shade, 90 + shade));
+            }
+        }
+        QVERIFY(shadow.save(root.filePath("images/shadow.png")));
+        for (int y = 0; y < 6; ++y)
+            for (int x = 85; x < 96; ++x)
+                shadow.setPixelColor(x, y, QColor(140, 135, 130));
+        QVERIFY(shadow.save(root.filePath("images/edge-part.png")));
+        YoloDatasetDialog dialog(source.path());
+        dialog.showGallery();
+        auto* images = dialog.findChild<QComboBox*>("datasetImages");
+        QTRY_COMPARE(images->count(), 1);
+        QCOMPARE(images->currentData().toString(), QString("edge-part.png"));
+    }
+
+    void datasetGalleryExcludesAndRestoresSelection()
+    {
+        QTemporaryDir source, destination;
+        QDir root(source.path());
+        QImage frame(160, 100, QImage::Format_RGB32);
+        frame.fill(Qt::blue);
+        const QByteArray pose("0 0.5 0.5 0.8 0.8 0.8 0.5 2 0.2 0.5 2\n");
+        {
+            YoloDatasetDialog create(source.path());
+            QVERIFY(create.isReady());
+        }
+        for (int i = 0; i < 4; ++i) {
+            QVERIFY(frame.save(root.filePath(QString("images/%1.png").arg(i))));
+            QFile label(root.filePath(QString("labels/%1.txt").arg(i)));
+            QVERIFY(label.open(QIODevice::WriteOnly));
+            QCOMPARE(label.write(pose), pose.size());
+        }
+        {
+            YoloDatasetDialog dialog(source.path());
+            dialog.show();
+            dialog.showGallery();
+            auto* grid = dialog.findChild<QListWidget*>("datasetGalleryGrid");
+            QVERIFY(grid && grid->isVisible());
+            QCOMPARE(grid->count(), 4);
+            grid->item(0)->setSelected(true);
+            grid->item(1)->setSelected(true);
+            dialog.findChild<QPushButton*>("galleryExcludeRestore")->click();
+            QCOMPARE(grid->count(), 2);
+            QCOMPARE(dialog.findChild<QComboBox*>("datasetImages")->count(), 2);
+            const auto kit = YoloTrainingKit::exportTo(source.path(), destination.path(), false);
+            QVERIFY2(!kit.directory.isEmpty(), qPrintable(kit.error));
+            QCOMPARE(kit.reviewed, 2);
+            QVERIFY(!QFileInfo::exists(QDir(kit.directory).filePath("images/0.png")));
+            QVERIFY(!QFileInfo::exists(QDir(kit.directory).filePath("labels/0.txt")));
+        }
+        YoloDatasetDialog reopened(source.path());
+        reopened.showGallery();
+        reopened.findChild<QComboBox*>("galleryFilter")->setCurrentIndex(1);
+        auto* grid = reopened.findChild<QListWidget*>("datasetGalleryGrid");
+        QCOMPARE(grid->count(), 2);
+        grid->selectAll();
+        reopened.findChild<QPushButton*>("galleryExcludeRestore")->click();
+        QCOMPARE(grid->count(), 0);
+        QCOMPARE(reopened.findChild<QComboBox*>("datasetImages")->count(), 4);
+        QFile label(root.filePath("labels/0.txt"));
+        QVERIFY(label.open(QIODevice::ReadOnly));
+        QCOMPARE(label.readAll(), pose);
+    }
+
+    void galleryTrashPersistsAndDeletesImageLabelPairs()
+    {
+        QTemporaryDir source, destination;
+        const QDir root(source.path());
+        {
+            YoloDatasetDialog init(source.path());
+            QVERIFY(init.isReady());
+        }
+        const QByteArray pose("0 0.5 0.5 0.8 0.8 0.8 0.5 2 0.2 0.5 2\n");
+        QImage frame(80, 80, QImage::Format_RGB32);
+        for (int i = 0; i < 4; ++i) {
+            frame.fill(QColor::fromHsv(i * 65, 255, 200));
+            QVERIFY(frame.save(root.filePath(QString("images/%1.png").arg(i))));
+            QFile label(root.filePath(QString("labels/%1.txt").arg(i)));
+            QVERIFY(label.open(QIODevice::WriteOnly));
+            QCOMPARE(label.write(pose), pose.size());
+        }
+        const auto gridFor = [](YoloDatasetDialog& dialog) { return dialog.findChild<QListWidget*>("datasetGalleryGrid"); };
+        const auto filterFor = [](YoloDatasetDialog& dialog) { return dialog.findChild<QComboBox*>("galleryFilter"); };
+        const auto button = [](YoloDatasetDialog& dialog, const char* name) { return dialog.findChild<QPushButton*>(name); };
+        {
+            YoloDatasetDialog dialog(source.path());
+            dialog.showGallery();
+            dialog.show();
+            auto* grid = gridFor(dialog);
+            grid->setFocus();
+            QTRY_VERIFY(grid->hasFocus());
+            grid->item(1)->setSelected(true);
+#ifdef Q_OS_MACOS
+            QTest::keyClick(grid, Qt::Key_Backspace);
+#else
+            QTest::keyClick(grid, Qt::Key_Delete);
+#endif
+            QCOMPARE(grid->count(), 3);
+            grid->item(0)->setSelected(true);
+            button(dialog, "galleryExcludeRestore")->click();
+            filterFor(dialog)->setCurrentIndex(1);
+            button(dialog, "galleryBulkCleanup")->click();
+            QCOMPARE(filterFor(dialog)->currentIndex(), 2);
+            QCOMPARE(grid->count(), 2);
+            QVERIFY(QFileInfo::exists(root.filePath("images/0.png")));
+            QVERIFY(QFileInfo::exists(root.filePath("labels/0.txt")));
+            const auto kit = YoloTrainingKit::exportTo(source.path(), destination.path(), false);
+            QVERIFY2(!kit.directory.isEmpty(), qPrintable(kit.error));
+            QCOMPARE(kit.reviewed, 2);
+            QVERIFY(!QFileInfo::exists(QDir(kit.directory).filePath("images/1.png")));
+        }
+        YoloDatasetDialog dialog(source.path());
+        dialog.showGallery();
+        auto* grid = gridFor(dialog);
+        filterFor(dialog)->setCurrentIndex(2);
+        QCOMPARE(grid->count(), 2);
+        grid->item(0)->setSelected(true);
+        button(dialog, "galleryExcludeRestore")->click();
+        QCOMPARE(grid->count(), 1);
+        filterFor(dialog)->setCurrentIndex(1);
+        QCOMPARE(grid->count(), 1);
+        QCOMPARE(grid->item(0)->data(Qt::UserRole).toString(), QString("0.png"));
+        filterFor(dialog)->setCurrentIndex(2);
+        // The keyboard opens the same confirmation as the bulk button.
+        dialog.show();
+        grid->setFocus();
+        QTRY_VERIFY(grid->hasFocus());
+        grid->item(0)->setSelected(true);
+        bool confirmationShown = false;
+        QTimer::singleShot(0, &dialog, [&] {
+            if (auto* box = dialog.findChild<QMessageBox*>("confirmGalleryDelete")) {
+                confirmationShown = true;
+                box->reject();
+            }
+        });
+        QTest::keyClick(grid, Qt::Key_Delete);
+        QVERIFY(confirmationShown);
+        QVERIFY(QFileInfo::exists(root.filePath("images/1.png")));
+        QTimer::singleShot(0, &dialog, [&dialog] {
+            if (auto* box = dialog.findChild<QMessageBox*>("confirmGalleryDelete")) {
+                for (auto* action : box->buttons())
+                    if (box->buttonRole(action) == QMessageBox::DestructiveRole) action->click();
+            }
+        });
+        button(dialog, "galleryBulkCleanup")->click();
+        QCOMPARE(grid->count(), 0);
+        QVERIFY(!QFileInfo::exists(root.filePath("images/1.png")));
+        QVERIFY(!QFileInfo::exists(root.filePath("labels/1.txt")));
+        QVERIFY(QFileInfo::exists(root.filePath("labels/0.txt")));
+        QSet<QString> trash;
+        QVERIFY(YoloTrainingKit::readTrash(root.path(), trash).isEmpty());
+        QVERIFY(trash.isEmpty());
+    }
+
+    void nativeYoloDatasetLabelsSurviveReopen()
+    {
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        const QDir directory(folder.path());
+        QString labelsPath;
+        {
+            YoloDatasetDialog dialog(folder.path());
+            QVERIFY2(dialog.isReady(), qPrintable(dialog.errorString()));
+            dialog.show();
+            QCoreApplication::processEvents();
+            auto* capture = dialog.findChild<QPushButton*>("captureDatasetFrame");
+            auto* exportKit = dialog.findChild<QPushButton*>("exportTrainingKit");
+            auto* canvas = dialog.findChild<QWidget*>("datasetCanvas");
+            auto* objects = dialog.findChild<QListWidget*>("datasetObjects");
+            auto* images = dialog.findChild<QComboBox*>("datasetImages");
+            QVERIFY(capture && exportKit && canvas && objects && images);
+            QSignalSpy requested(&dialog, &YoloDatasetDialog::captureRequested);
+            dialog.showCollection();
+            QVERIFY(capture->isVisible());
+            QVERIFY(!canvas->isVisible());
+            capture->click();
+            QCOMPARE(requested.count(), 1);
+            QVERIFY(!exportKit->isEnabled());
+            dialog.captureFailed("Camera unavailable");
+            QVERIFY(capture->isEnabled());
+            capture->click();
+            QImage image(320, 240, QImage::Format_RGB32);
+            image.fill(Qt::white);
+            dialog.acceptCapture(image);
+            QCOMPARE(images->count(), 1);
+            QVERIFY(canvas->isVisible());
+            QCOMPARE(images->currentText(), QString("Image 1 · Unlabeled"));
+            QVERIFY(!exportKit->isEnabled());
+            labelsPath = directory.filePath("labels/" +
+                QFileInfo(images->currentData().toString()).completeBaseName() + ".txt");
+            QVERIFY(!QFileInfo::exists(labelsPath));
+            auto drawPart = [&](QPoint p) {
+                const auto corner = QPoint(40, 30);
+                QTest::mousePress(canvas, Qt::LeftButton, {}, p - corner);
+                QTest::mouseMove(canvas, p + corner);
+                QTest::mouseRelease(canvas, Qt::LeftButton, {}, p + corner);
+                QVERIFY(!exportKit->isEnabled());
+                QTest::mouseClick(canvas, Qt::LeftButton, {}, p + QPoint(20, 0)); // Head
+                QTest::mouseClick(canvas, Qt::LeftButton, {}, p - QPoint(20, 0)); // Tail
+                QVERIFY(exportKit->isEnabled());
+            };
+            const auto center = canvas->rect().center();
+            drawPart(center);
+            QCOMPARE(objects->count(), 1);
+            dialog.findChild<QPushButton*>("datasetAddObject")->click();
+            drawPart(center + QPoint(0, 70));
+            QCOMPARE(objects->count(), 2);
+            dialog.findChild<QPushButton*>("datasetSwapEndpoints")->click();
+            QFile saved(labelsPath);
+            QVERIFY(saved.open(QIODevice::ReadOnly));
+            const auto lines = saved.readAll().trimmed().split('\n');
+            QCOMPARE(lines.size(), 2);
+            const auto right = lines[0].split(' ');
+            const auto left = lines[1].split(' ');
+            QCOMPARE(right.size(), 11);
+            QCOMPARE(left.size(), 11);
+            QVERIFY(right[5].toDouble() > right[8].toDouble());
+            QVERIFY(left[5].toDouble() < left[8].toDouble());
+
+            YoloDatasetDialog concurrent(folder.path());
+            QVERIFY(!concurrent.isReady());
+        }
+        YoloDatasetDialog reopened(folder.path());
+        QVERIFY(reopened.isReady());
+        auto* objects = reopened.findChild<QListWidget*>("datasetObjects");
+        QCOMPARE(objects->count(), 2);
+        auto* remove = reopened.findChild<QPushButton*>("datasetRemoveObject");
+        for (int i = 0; i < 2; ++i) {
+            objects->setCurrentRow(0);
+            remove->click();
+        }
+        QVERIFY(!QFileInfo::exists(labelsPath));
+        reopened.findChild<QPushButton*>("datasetMarkBackground")->click();
+        QVERIFY(QFileInfo::exists(labelsPath));
+        QCOMPARE(QFileInfo(labelsPath).size(), 0);
+    }
+
+    void conveyorDatasetCapturesOnlyUsefulPasses()
+    {
+        QTemporaryDir folder;
+        QVERIFY(folder.isValid());
+        QTextEdit log;
+        teSoftwareLog = &log;
+        const auto cleanup = qScopeGuard([] { teSoftwareLog = nullptr; });
+        const auto project = "belt_dataset_" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        VariableManager::instance().updateVarScoped(project, "detect0.DetectAlgorithm", "YOLO");
+        RobotWindow window(nullptr, project);
+        const auto closeListeners = qScopeGuard([&] { closeTestNetworkListeners(window); });
+        QCOMPARE(window.automationOperation("set_vision_source", {{"source", "media"}})
+                     .value("source").toString(), QStringLiteral("media"));
+        auto* pipeline = window.findChild<ImagePipelineController*>();
+        QVERIFY(pipeline);
+        auto* camera = window.CameraInstance;
+        const QRect crop(32, 16, 256, 144);
+        pipeline->configureAutoResize(false);
+        pipeline->inputCropArea(crop);
+        pipeline->configureWarpCrop(false, true);
+        const cv::Mat empty(176, 320, CV_8UC3, cv::Scalar(45, 45, 45));
+        auto setFrames = [&](const QList<cv::Mat>& frames) {
+            return QMetaObject::invokeMethod(camera, [camera, frames] { camera->SetImages(frames); },
+                                             Qt::BlockingQueuedConnection);
+        };
+        QVERIFY(setFrames({empty}));
+
+        // Feed two separate passages. A fixed object across many camera ticks is still
+        // the same part. Distinct colors let us check the saved pixels independently.
+        QList<cv::Mat> frames;
+        auto appendPart = [&](int x, cv::Scalar color) {
+            auto image = empty.clone();
+            const auto center = cv::Point(x, 85);
+            cv::circle(image, center, 17, color, cv::FILLED);
+            cv::circle(image, center, 6, cv::Scalar(240, 240, 240), cv::FILLED);
+            frames.append(std::move(image));
+        };
+        for (const auto& color : {cv::Scalar(30, 75, 220), cv::Scalar(230, 125, 30)}) {
+            for (int x = 16; x <= 304; x += 12) {
+                appendPart(x, color);
+                if (x == 160)
+                    for (int hold = 0; hold < 20; ++hold) appendPart(x, color);
+            }
+            for (int tail = 0; tail < 10; ++tail) frames.append(empty);
+        }
+        int received = 0;
+        connect(pipeline, &ImagePipelineController::calibrationImageReady, &window,
+                [&](quint64, const QPixmap&) { ++received; });
+        QSignalSpy sentToYolo(pipeline, &ImagePipelineController::externalFrameReady);
+        bool stopped = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            const auto closeDialog = qScopeGuard([&] { if (modal) modal->reject(); });
+            auto* dialog = qobject_cast<YoloDatasetDialog*>(modal);
+            QVERIFY(dialog);
+            auto* panel = dialog->findChild<QAbstractButton*>("openConveyorCapture");
+            auto* learn = dialog->findChild<QAbstractButton*>("learnConveyorReference");
+            auto* run = dialog->findChild<QAbstractButton*>("runConveyorCapture");
+            auto* fps = dialog->findChild<QSpinBox*>("conveyorCaptureFps");
+            QVERIFY(panel && learn && run && fps);
+            QVERIFY(panel->isChecked());
+            auto* labels = dialog->findChild<QPushButton*>("labelDatasetImages");
+            QVERIFY(labels);
+            QCOMPARE(fps->value(), 12);
+            fps->setValue(30);
+            QVERIFY(!run->isEnabled());
+            learn->click();
+            QTRY_VERIFY_WITH_TIMEOUT(run->text() == "Start" && run->isEnabled(), 8000);
+            const QDir images(folder.filePath("images"));
+            QCOMPARE(images.entryList({"*.png"}, QDir::Files).size(), 0);
+            QVERIFY(setFrames(frames));
+            received = 0;
+            run->click();
+            QVERIFY(!labels->isEnabled());
+            dialog->showGallery();
+            auto* gallery = dialog->findChild<QListWidget*>("datasetGalleryGrid");
+            QVERIFY(gallery && gallery->isVisible());
+            // Stop before the image source loops around to the first full object.
+            QTRY_VERIFY_WITH_TIMEOUT(received >= frames.size() - 2, 12000);
+            QCOMPARE(gallery->count(), 2);
+            panel->click();
+            QVERIFY(run->isVisible());
+            run->click();
+            QTRY_COMPARE_WITH_TIMEOUT(images.entryList({"*.png"}, QDir::Files).size(), 2, 3000);
+            const int countAtStop = received;
+            QTest::qWait(200);
+            QVERIFY(received <= countAtStop + 1);
+            QVERIFY(labels->isEnabled());
+            labels->click();
+            QVERIFY(dialog->findChild<QWidget*>("datasetCanvas")->isVisible());
+            stopped = true;
+        });
+        window.editYoloDatasetAt(folder.path(), true);
+        QVERIFY(stopped);
+        QCOMPARE(sentToYolo.count(), 0);
+        QCOMPARE(QDir(folder.filePath("labels")).entryList(QDir::Files).size(), 0);
+        const QDir images(folder.filePath("images"));
+        QSet<bool> colors;
+        for (const auto& name : images.entryList({"*.png"}, QDir::Files)) {
+            QImage saved(images.filePath(name));
+            QCOMPARE(saved.size(), crop.size());
+            int red = 0, blue = 0;
+            for (int y = 0; y < saved.height(); ++y) {
+                for (int x = 0; x < saved.width(); ++x) {
+                    const auto c = saved.pixelColor(x, y);
+                    if (c.red() - c.blue() > 80) ++red;
+                    if (c.blue() - c.red() > 80) ++blue;
+                }
+            }
+            QVERIFY(qMax(red, blue) > 700); // Most of a fully visible colored disc.
+            colors.insert(red > blue);
+        }
+        QCOMPARE(colors.size(), 2);
+    }
+
+    void yoloBadgesStayInsideImageAndClearWithFrame()
+    {
+        ImageViewer viewer;
+        viewer.resize(640, 400);
+        viewer.show();
+        QPixmap image(320, 200);
+        image.fill(Qt::white);
+        viewer.SetImage(image);
+        viewer.FitImage();
+        QCoreApplication::processEvents();
+        const auto grab = [&viewer] { return viewer.viewport()->grab().toImage(); };
+        const QImage before = grab();
+        const QRectF edgeBox(307, 0, 12, 12);
+        const QPoint topRight = viewer.mapFromScene(edgeBox.topRight());
+        // Both labels must extend left of the box and downward from the top edge.
+        const QRect sampleArea(topRight.x() - 65, topRight.y() + 2, 32, 14);
+        const QRect physicalArea(sampleArea.topLeft() * before.devicePixelRatio(),
+                                 sampleArea.size() * before.devicePixelRatio());
+        const auto original = before.copy(physicalArea);
+        auto label = DetectionBoxOverlay{QPolygonF(edgeBox), QStringLiteral("washer"), 0.76, false};
+        viewer.setDetectionBoxes({label});
+        const auto accepted = grab().copy(physicalArea);
+        QVERIFY(accepted != original);
+        label.belowThreshold = true;
+        viewer.setDetectionBoxes({label});
+        const auto rejected = grab().copy(physicalArea);
+        QVERIFY(rejected != original);
+        QVERIFY(rejected != accepted);
+        viewer.DrawObjects({});
+        QCOMPARE(grab().copy(physicalArea), original);
     }
 
     void fittedImageSettlesWithoutScrollBars()
@@ -1447,7 +2725,7 @@ private slots:
         auto* pipeline = window.findChild<ImagePipelineController*>();
         auto* detected = window.findChild<QTableWidget*>(QStringLiteral("detectedObjectsTable"));
         auto* modes = window.findChild<QTabBar*>(QStringLiteral("detectorObjectModes"));
-        auto* liveView = window.findChild<QToolButton*>(QStringLiteral("resumeDetectedView"));
+        auto* liveView = window.findChild<QToolButton*>(QStringLiteral("visionFrameAction"));
         QVERIFY(pipeline && detected && modes && liveView);
         pipeline->configureAutoResize(false);
         pipeline->configureWarpCrop(false, false);
@@ -1837,30 +3115,17 @@ private slots:
         QCOMPARE(hardware.count(), 0);
 
         window.ui->pteGcodeArea->setPlainText(clean);
-        QLocalSocket fault;
-        request(fault, runRequest("M98 Passert(0, \"intentional test failure\")"));
-        QCOMPARE(readEvent(fault).value("event").toString(), "accepted");
-        do { result = readEvent(fault); } while (!result.isEmpty() && result.value("event") != "finished");
+        QLocalSocket assertion;
+        request(assertion, runRequest("M98 Passert(0, \"intentional test failure\")\n#CliTest.AfterAssertion = 1"));
+        QCOMPARE(readEvent(assertion).value("event").toString(), "accepted");
+        do { result = readEvent(assertion); }
+        while (!result.isEmpty() && result.value("event") != "finished");
         QCOMPARE(result.value("event").toString(), "finished");
         QVERIFY(!result.value("success").toBool());
-        QLocalSocket faultedCell;
-        request(faultedCell, runRequest("#CliTest.Value = 0"));
-        const auto blocked = readEvent(faultedCell);
-        QCOMPARE(blocked.value("event").toString(), "error");
-        QVERIFY(blocked.value("message").toString().contains("cell"));
-        QCOMPARE(hardware.count(), 0);
-
-        QLocalSocket unsafeReset;
-        request(unsafeReset, {{"command", "reset-fault"}, {"project", "cli_test"}});
-        const auto unsafeResetResult = readEvent(unsafeReset);
-        QCOMPARE(unsafeResetResult.value("event").toString(), "error");
-        QVERIFY(unsafeResetResult.value("message").toString().contains("confirm-safe"));
-
-        QLocalSocket reset;
-        request(reset, {{"command", "reset-fault"}, {"project", "cli_test"},
-                        {"confirmSafe", true}});
-        QCOMPARE(readEvent(reset).value("event").toString(), "fault-reset");
+        QVERIFY(result.value("message").toString().contains("Line 1: intentional test failure"));
+        QVERIFY(!VariableManager::instance().containsFullKeyScoped("cli_test", "CliTest.AfterAssertion"));
         QTRY_COMPARE(window.cellStateName(), QStringLiteral("Ready"));
+        QCOMPARE(hardware.count(), 0);
 
         QLocalSocket recovered;
         request(recovered, runRequest("#CliTest.Recovered = 1"));
@@ -1891,6 +3156,16 @@ private slots:
             QVERIFY(provider.calledOnOwnerThread);
             QVERIFY(!VariableManager::instance().containsFullKeyScoped("cli_test", "CliTest.AfterFailure"));
             QTRY_COMPARE(window.cellStateName(), QStringLiteral("Faulted"));
+            QLocalSocket blockedRun;
+            request(blockedRun, runRequest("#CliTest.Value = 0"));
+            const auto blocked = readEvent(blockedRun);
+            QCOMPARE(blocked.value("event").toString(), "error");
+            QVERIFY(blocked.value("message").toString().contains("cell"));
+            QLocalSocket unsafeReset;
+            request(unsafeReset, {{"command", "reset-fault"}, {"project", "cli_test"}});
+            const auto unsafeResetResult = readEvent(unsafeReset);
+            QCOMPARE(unsafeResetResult.value("event").toString(), "error");
+            QVERIFY(unsafeResetResult.value("message").toString().contains("confirm-safe"));
             QLocalSocket resetPluginFault;
             request(resetPluginFault, {{"command", "reset-fault"}, {"project", "cli_test"}, {"confirmSafe", true}});
             QCOMPARE(readEvent(resetPluginFault).value("event").toString(), "fault-reset");

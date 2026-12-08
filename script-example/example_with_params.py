@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Example Python script showing how to receive parameters from Delta X Software
+Legacy uncorrelated socket demo. For Vision > Parts > External Script, use opencv_detect.py.
 This script demonstrates parameter parsing and basic object detection setup.
 
 Parameters passed from software:

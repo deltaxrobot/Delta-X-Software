@@ -62,6 +62,7 @@ private slots:
     void claimResolvesOwnerValueAndResultIdentifier();
     void localWhileAndSwitchStayInsideFunction();
     void concurrentUseOfOnePhysicalDeviceFaultsSecondThread();
+    void assertionStopsProgramAfterMotionReply();
     void deviceErrorFaultsImmediately_data();
     void deviceErrorFaultsImmediately();
     void robotInfoTimeoutStopsOnlyTheScript();
@@ -78,6 +79,8 @@ private slots:
     void commandTour();
     void commandTourCoverage();
     void detectionListCanBeEditedAndRejectsStaleReply();
+    void pickRoiBatch_data();
+    void pickRoiBatch();
     void tabletopWorkshopModes_data();
     void tabletopWorkshopModes();
     void movingPickExample_data();
@@ -550,13 +553,13 @@ void GScriptRuntimeTest::movingPickExample()
     }
     script.ExecuteGcode(source, GcodeScript::BEGIN);
     if (scenario == "slip") {
-        QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::Faulted);
+        QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::Failed);
         QCOMPARE(captures, 0);
         QVERIFY(commands.isEmpty());
         return;
     }
     if (scenario == "lost" || scenario == "changed-uid") {
-        QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::Faulted);
+        QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::Failed);
         QCOMPARE(captures, finalFrame);
         QCOMPARE(commands.filter(QRegularExpression("^G01\\b")).size(), 1);
         QVERIFY(!commands.contains("M03"));
@@ -1442,6 +1445,25 @@ void GScriptRuntimeTest::concurrentUseOfOnePhysicalDeviceFaultsSecondThread()
     QCOMPARE(first.State(), GcodeScript::ExecutionState::Idle);
 }
 
+void GScriptRuntimeTest::assertionStopsProgramAfterMotionReply()
+{
+    GcodeScript script;
+    script.ProjectName = scope;
+    script.ID = "assert-after-move";
+    QSignalSpy finished(&script, &GcodeScript::ExecutionFinished);
+    QSignalSpy commands(&script, &GcodeScript::SendGcodeToDevice);
+    QSignalSpy diagnostics(&script, &GcodeScript::DiagnosticsReady);
+    script.ExecuteGcode("robot0 G01 X10 F100\nassert(0, \"Part missing\")\nrobot0 G01 X20\n", GcodeScript::BEGIN);
+    QTRY_COMPARE(commands.count(), 1);
+    script.GetResponse("robot0", "Ok");
+    QTRY_COMPARE(finished.count(), 1);
+    QCOMPARE(script.State(), GcodeScript::ExecutionState::Failed);
+    QVERIFY(!finished.first().at(0).toBool());
+    QVERIFY(finished.first().at(1).toString().contains("Line 2: Part missing"));
+    QCOMPARE(commands.count(), 1);
+    QVERIFY(!diagnostics.isEmpty());
+}
+
 void GScriptRuntimeTest::deviceErrorFaultsImmediately_data()
 {
     QTest::addColumn<QString>("response");
@@ -1795,6 +1817,70 @@ void GScriptRuntimeTest::detectionListCanBeEditedAndRejectsStaleReply()
     QCOMPARE(vars.getVarScoped(scope, "VisionLists.Parts.Count").toInt(), 0);
 }
 
+void GScriptRuntimeTest::pickRoiBatch_data()
+{
+    QTest::addColumn<int>("parts");
+    QTest::addColumn<bool>("missFirst");
+    QTest::newRow("empty") << 0 << false;
+    QTest::newRow("one") << 1 << false;
+    QTest::newRow("seven") << 7 << false;
+    QTest::newRow("single-miss") << 1 << true;
+    QTest::newRow("miss-then-continue") << 3 << true;
+}
+
+void GScriptRuntimeTest::pickRoiBatch()
+{
+    QFETCH(int, parts);
+    QFETCH(bool, missFirst);
+    QFile file(QFINDTESTDATA("../../output/tabletop-four-color-sort.gcode"));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    auto source = QString::fromUtf8(file.readAll());
+    source.replace("#Table.Mode = 0", "#Table.Mode = 1");
+    source.replace("#Table.Taught = 0", "#Table.Taught = 1");
+    source.replace("delay(400)", "delay(1)").replace("delay(300)", "delay(1)");
+    GcodeScript script;
+    script.ProjectName = scope;
+    script.ID = "roi_batch";
+    QSignalSpy finished(&script, &GcodeScript::ExecutionFinished);
+    QSignalSpy logs(&script, &GcodeScript::LogMessage);
+    int attempts = 0, frames = 0;
+    connect(&script, &GcodeScript::SendGcodeToDevice, &script, [&](QString device, QString command) {
+        if (command == "M03") ++attempts;
+        QTimer::singleShot(0, &script, [&, device, command] {
+            script.GetResponse(device, command == "PositionOffset" ? "0,0,-238" : "Ok");
+        });
+    });
+    connect(&script, &GcodeScript::DetectRequest, &script, [&](quint64 request, QString, bool) {
+        ++frames;
+        QVariantMap rows{{"PickRoi", 1}, {"TestMedia", 0}, {"Ambiguous", 0}, {"Revision", 4},
+                         {"MinX", -26}, {"MaxX", 76}, {"MinY", -35}, {"MaxY", 77}};
+        int count = 0;
+        // Reverse ordering on alternating frames. A later arrival must not join this batch.
+        for (int k = 0; k < parts + (frames > 1); ++k) {
+            int i = (frames % 2 == 0) ? parts - k : k;
+            if (i < attempts && !(missFirst && i == 0)) continue;
+            const auto key = QString::number(count++) + '.';
+            rows[key + "Type"] = (i % 2) + 1;
+            rows[key + "X"] = (i % 4) * 17;
+            rows[key + "Y"] = (i / 4) * 23;
+            rows[key + "Ignored"] = 0;
+        }
+        rows["Count"] = count;
+        QTimer::singleShot(0, &script, [&, request, rows] { script.GetDetectionList(request, frames, rows); });
+    });
+    script.ExecuteGcode(source, GcodeScript::BEGIN);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 15000);
+    QVERIFY2(finished.first()[0].toBool(), qPrintable(finished.first()[1].toString()));
+    QCOMPARE(attempts, parts);
+    auto& vars = VariableManager::instance();
+    QCOMPARE(vars.getVarScoped(scope, "Table.Missed").toInt(), int(missFirst));
+    QCOMPARE(vars.getVarScoped(scope, "Table.LeftSource").toInt(), parts - int(missFirst));
+    QCOMPARE(vars.getVarScoped(scope, "Table.Skipped").toInt(), 0);
+    bool sawMiss = false;
+    for (const auto& entry : logs) sawMiss |= entry.first().toString().contains("Pick missed");
+    QCOMPARE(sawMiss, missFirst);
+}
+
 void GScriptRuntimeTest::tabletopWorkshopModes_data()
 {
     QTest::addColumn<int>("mode");
@@ -2017,7 +2103,9 @@ void GScriptRuntimeTest::commandTour()
     script.ExecuteGcode(source, GcodeScript::BEGIN);
     QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 10000);
     if (completionVariable.isEmpty()) {
-        QCOMPARE(script.State(), GcodeScript::ExecutionState::Faulted);
+        const auto expected = fileName == "90-expected-assert-failure.gcode"
+            ? GcodeScript::ExecutionState::Failed : GcodeScript::ExecutionState::Faulted;
+        QCOMPARE(script.State(), expected);
         QVERIFY(!finished.first().first().toBool());
         QVERIFY(finished.first().at(1).toString().contains("EXPECTED"));
         QVERIFY(!variables.containsFullKeyScoped(scope, "Examples.Unreachable"));

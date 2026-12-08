@@ -11,6 +11,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QVBoxLayout>
+#include <algorithm>
 
 FrameTransformEditor::FrameTransformEditor(QWidget* parent) : QWidget(parent)
 {
@@ -46,7 +47,7 @@ FrameTransformEditor::FrameTransformEditor(QWidget* parent) : QWidget(parent)
     for (int col = 0; col < 4; ++col)
         points->addWidget(new QLabel(columns[col]), 0, col + 1);
     for (int row = 0; row < 5; ++row) {
-        rowLabels[row] = new QLabel(row == 4 ? tr("Check point") : tr("Reference %1").arg(row + 1));
+        rowLabels[row] = new QLabel(row == 4 ? tr("Check point (optional)") : tr("Reference %1").arg(row + 1));
         points->addWidget(rowLabels[row], row + 1, 0);
         for (int col = 0; col < 4; ++col) {
             auto* edit = pairs[row][col] = field(QString("pair%1_%2").arg(row).arg(col));
@@ -127,31 +128,39 @@ void FrameTransformEditor::evaluate()
         if (!fit.isValid) { status->setText(fit.errorMessage); return; }
         transform = fit.transform;
     }
-    const auto check = readXY(4,0), measured = readXY(4,2);
-    if (!check) {
-        status->setText(tr("Transform solved. Enter an independent source point."));
-        return;
-    }
-    if (inputs.contains(*check) || (measured && outputs.contains(*measured))) {
-        status->setText(tr("The check point must differ from every reference."));
-        return;
-    }
-    const auto mapped = PlanarPointMap::map(transform, *check);
-    if (!mapped) { status->setText(tr("No finite result at the check point.")); return; }
-    if (!measured) {
-        status->setText(tr("Mapped: (%1, %2) %3. Enter the measured target point.")
-            .arg(mapped->x(), 0, 'g', 10).arg(mapped->y(), 0, 'g', 10).arg(outUnit));
-        return;
-    }
-    const double error = std::hypot(mapped->x() - measured->x(), mapped->y() - measured->y());
-    const bool pass = error <= tolerance->value();
-    status->setText(tr("%1: (%2, %3) %4 | XY error: %5 %4 | %6").arg(to)
-        .arg(mapped->x(), 0, 'g', 10).arg(mapped->y(), 0, 'g', 10).arg(outUnit)
-        .arg(error, 0, 'g', 6).arg(pass ? tr("within limit") : tr("above limit")));
-    if (!pass) return;
     details = {{"source", from}, {"target", to}, {"sourceUnit", inUnit}, {"targetUnit", outUnit},
-               {"method", count == 2 ? "similarity" : "homography"},
-               {"checkError", error}, {"tolerance", tolerance->value()}};
+               {"method", count == 2 ? "similarity" : "homography"}};
+    const bool hasCheck = std::any_of(pairs[4].begin(), pairs[4].end(), [](const QLineEdit* field) {
+        return !field->text().trimmed().isEmpty();
+    });
+    if (hasCheck) {
+        const auto check = readXY(4,0), measured = readXY(4,2);
+        if (!check) {
+            status->setText(tr("Complete the check point or clear it to save without checking."));
+            return;
+        }
+        if (inputs.contains(*check) || (measured && outputs.contains(*measured))) {
+            status->setText(tr("The check point must differ from every reference."));
+            return;
+        }
+        const auto mapped = PlanarPointMap::map(transform, *check);
+        if (!mapped) { status->setText(tr("No finite result at the check point.")); return; }
+        if (!measured) {
+            status->setText(tr("Mapped: (%1, %2) %3. Enter the measured target point.")
+                .arg(mapped->x(), 0, 'g', 10).arg(mapped->y(), 0, 'g', 10).arg(outUnit));
+            return;
+        }
+        const double error = std::hypot(mapped->x() - measured->x(), mapped->y() - measured->y());
+        const bool pass = error <= tolerance->value();
+        status->setText(tr("%1: (%2, %3) %4 | XY error: %5 %4 | %6").arg(to)
+            .arg(mapped->x(), 0, 'g', 10).arg(mapped->y(), 0, 'g', 10).arg(outUnit)
+            .arg(error, 0, 'g', 6).arg(pass ? tr("within limit") : tr("above limit")));
+        if (!pass) return;
+        details.insert("checkError", error);
+        details.insert("tolerance", tolerance->value());
+    } else {
+        status->setText(tr("Transform ready to save."));
+    }
     static const QRegularExpression identifier("^[A-Za-z_][A-Za-z0-9_]{0,47}$");
     if (identifier.match(name->text().trimmed()).hasMatch()) save->setEnabled(true);
     else status->setText(tr("Use an identifier for the variable name (e.g. TrayToRobot)."));

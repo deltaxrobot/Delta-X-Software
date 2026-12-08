@@ -44,7 +44,15 @@ public:
     bool conveyorPositionNeedsModeChange(const QString& deviceId) const;
     bool conveyorPositionResetActive(const QString& deviceId) const;
     quint64 resetConveyorPositionOrigin(const QString& owner, const QString& deviceId);
+    quint64 requestRobotVacuum(const QString& deviceId, bool on);
     void setConveyorProfile(const QString& deviceId, int profile);
+    void setDeltaX2Robot(const QString& deviceId, bool enabled);
+    // Robots whose firmware answers DeltaState at any time (Delta X 2 and 3).
+    // An overdue command on such a robot is asked about before it times out.
+    void setRobotStateQuery(const QString& deviceId, bool supported);
+    // True while a locked robot is being checked so it can be unlocked
+    // without reconnecting.
+    bool isResyncing(const QString& deviceId) const;
 
 public slots:
     quint64 Submit(const QString& owner, const QString& deviceId,
@@ -73,6 +81,8 @@ signals:
     void QueryReconnectChanged();
     void ReconnectRequiredChanged();
     void ConveyorModeChanged(QString deviceId);
+    void RobotVacuumConfirmed(QString deviceId, bool on);
+    void CommunicationResynced(QString deviceId);
 
 private:
     struct PendingCommand {
@@ -86,12 +96,27 @@ private:
         bool homeAcknowledged = false;
         bool conveyorStopFence = false;
         bool conveyorOriginReset = false;
+        QString vacuumCommand;
+        qint64 positionProbeAtMs = 0;
+        bool waitingForDeltaState = false;
+        QString positionBeforeState;
         qint64 deadlineMs = 0;
+        // Overdue command: when DeltaState was sent (0 = not asked, -1 = do not ask).
+        qint64 stateProbeMs = 0;
+        qint64 firstDeadlineMs = 0;
+    };
+    struct Resync {
+        enum class Phase { Quiet, Asked, Settling } phase = Phase::Quiet;
+        qint64 lastLineMs = 0;
+        qint64 askedMs = 0;
+        qint64 giveUpMs = 0;
+        int unanswered = 0;
     };
 
     QString normalizeDevice(const QString& deviceId) const;
     quint64 submit(const QString& owner, const QString& deviceId, const QString& command,
-                   Origin origin, bool waitForResponse, int timeoutMs, bool conveyorOriginReset);
+                   Origin origin, bool waitForResponse, int timeoutMs, bool conveyorOriginReset,
+                   const QString& vacuumCommand = {});
     bool canSubmit(const PendingCommand& command, QString& reason) const;
     bool isStopCommand(const QString& deviceId, const QString& command) const;
     void submitSafetyCommand(PendingCommand command);
@@ -106,6 +131,15 @@ private:
     // Locks a transport and remembers the first cause until the device is reset.
     void markProtocolFault(const QString& deviceId, ProtocolFault fault, const QString& reason);
     QString protocolFaultCause(const QString& deviceId) const;
+    // A locked robot is unlocked once it reports Free and the line stays quiet:
+    // every reply to earlier commands has then arrived and been discarded.
+    void startResync(const QString& deviceId);
+    void stepResync(const QString& deviceId, qint64 now);
+    void feedResync(const QString& deviceId, const QString& line);
+    void endResync(const QString& deviceId, bool synced, const QString& why = {});
+    // A command left while its DeltaState question was unanswered.
+    void noteStrayState(const QString& deviceId, const PendingCommand& command);
+    bool consumeStrayState(const QString& deviceId, const QString& line);
     struct ProtocolFaultCause {
         QString reason;
         QDateTime at;
@@ -118,6 +152,11 @@ private:
     QHash<QString, ProtocolFault> m_protocolFaults;
     QHash<QString, ProtocolFaultCause> m_protocolFaultCauses;
     QSet<QString> m_knownDevices;
+    QSet<QString> m_deltaX2Robots;
+    QSet<QString> m_stateQueryRobots;
+    QHash<QString, Resync> m_resyncs;
+    struct Stray { int count = 0; qint64 untilMs = 0; };
+    QHash<QString, Stray> m_strayStateReplies;
     QHash<QString, QString> m_manualControllers;
     QHash<QString, QString> m_deviceRoutes;
     QHash<QString, int> m_encoderChannels;

@@ -38,284 +38,7 @@
   <property name="layoutDirection">
    <enum>Qt::LayoutDirection::LeftToRight</enum>
   </property>
-  <property name="styleSheet">
-   <string notr="true">/* ---------- General Background -------*/
-
-QWidget#centralWidget
-{	
-	background-color: #1E1E20;
-}
-
-QFrame
-{
-	border: none;
-}
-
-QTextEdit
-{	
-	background: #262629;
-	border: none;
-}
-
-/* -------- Global Button ---------*/
-
-QPushButton {
-    background-color: #4A4A4F;
-    border-radius: 5px;
-	color: rgb(208, 208, 209);
-}
-
-QPushButton:hover
-{	
-	background-color: rgb(111, 111, 111);
-}
-
-QPushButton:pressed
-{
-	background-color: rgb(49, 149, 239);
-}
-
-/* -------- Global CheckBox ---------*/
-
-QCheckBox
-{
-	
-	color: rgb(208, 208, 209);
-}
-
-QCheckBox::indicator {
-    height: 25px; 
-	width:25px;
-    border: none; 
-    image: url(:/icon/icons8_switch_off_52px.png); 
-}
-
-QCheckBox::indicator:checked {
-    image: url(:/icon/icons8_switch_on_52px.png); 
-}
-
-/* -------- Global Slider ---------*/
-
-QSlider
-{	
-	background-color: transparent;
-}
-
-QSlider::groove:horizontal {
-    background: white;
-    height: 2px;
-}
-
-QSlider::sub-page:horizontal {
-    background:  #2196F3;
-}
-
-QSlider::add-page:horizontal {
-    background: #D0D0D1;
-}
-
-QSlider::handle:horizontal {
-    background: #2196F3;
-    width: 12px;
-    margin-top: -5px;
-    margin-bottom: -5px;
-    border-radius: 6px;
-}
-
-/* -------- Global ComboBox ---------*/
-
-QComboBox {
-    background-color: #4A4A4F;
-    color: #eaeaea;
-    border: 1px solid #555;
-    border-radius: 3px;
-    selection-background-color: #4a4a4a;
-    selection-color: #eaeaea;
-}
-
-QComboBox::drop-down {
-    width: 30px;
-    border: none;
-}
-
-QComboBox::down-arrow {
-    image: url(:/icon/icons8_expand_arrow_10px.png);
-    width: 16px;
-    height: 16px;
-}
-
-QComboBox QAbstractItemView {
-    color: #eaeaea;
-    background-color: #2a2a2a;
-    selection-color: white;
-    selection-background-color: #4a4a4a;
-    border: 1px solid #555;
-}
-
-QComboBox:hover {
-    border: 1px solid #888;
-}
-
-QComboBox:focus {
-    border: 1px solid #0078d4;
-}
-
-/* -------- Global LineEdit ---------*/
-
-QLineEdit
-{
-	color: #D0D0D1;
-	background-color: #545454;
-	/*border: 1px solid #D0D0D1;*/
-	border-radius: 2px;
-	padding-left: 10px;
-	text-align: center;
-}
-
-QLineEdit:focus {
-    border: 1px solid #2196F3;
-}
-
-/* -------- Global ScrollArea ---------*/
-
-QScrollArea
-{
-	border: none;
-}
-
-/*------- VERTICAL SCROLLBAR -------*/
-
- QScrollBar:vertical {
-	border: none;
-    background: #262629;
-    width: 14px;
-    margin: 15px 0 15px 0;
-	border-radius: 0px;
- }
-
-/*  HANDLE BAR VERTICAL */
-QScrollBar::handle:vertical {	
-	background-color: #333337;
-	min-height: 30px;
-	border-radius: 7px;
-}
-QScrollBar::handle:vertical:hover{	
-	background-color: #2196F3;
-}
-QScrollBar::handle:vertical:pressed {	
-	background-color: #70BBF7;
-}
-
-/* BTN TOP - SCROLLBAR */
-QScrollBar::sub-line:vertical {
-	border: none;
-	background-color: rgb(59, 59, 90);
-	height: 15px;
-	subcontrol-position: top;
-	subcontrol-origin: margin;
-}
-QScrollBar::sub-line:vertical:hover {	
-	background-color: rgb(255, 0, 127);
-}
-QScrollBar::sub-line:vertical:pressed {	
-	background-color: rgb(185, 0, 92);
-}
-
-/* BTN BOTTOM - SCROLLBAR */
-QScrollBar::add-line:vertical {
-	border: none;
-	background-color: #333337;
-	height: 15px;
-	subcontrol-position: bottom;
-	subcontrol-origin: margin;
-}
-QScrollBar::add-line:vertical:hover {	
-	background-color: rgb(255, 0, 127);
-}
-QScrollBar::add-line:vertical:pressed {	
-	background-color: rgb(185, 0, 92);
-}
-
-/* RESET ARROW */
-QScrollBar::up-arrow:vertical, QScrollBar::down-arrow:vertical {
-	background: none;
-}
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
-	background: none;
-}
-
-QScrollBar:horizontal {
-	border: none;
-    background: #333337;
- }
-
-/* HORIZONTAL SCROLLBAR */
-QScrollBar:horizontal {
-	border: none;
-    background: #262629;
-    height: 14px;
-    margin: 0 15px 0 15px;
-	border-radius: 0px;
-}
-
-/* HANDLE BAR HORIZONTAL */
-QScrollBar::handle:horizontal {	
-	background-color: #333337;
-	min-width: 30px;
-	border-radius: 7px;
-}
-QScrollBar::handle:horizontal:hover{	
-	background-color: #2196F3;
-}
-QScrollBar::handle:horizontal:pressed {	
-	background-color: #70BBF7;
-}
-
-/* BTN LEFT - SCROLLBAR */
-QScrollBar::sub-line:horizontal {
-	border: none;
-	background-color: rgb(59, 59, 90);
-	width: 15px;
-	subcontrol-position: left;
-	subcontrol-origin: margin;
-}
-QScrollBar::sub-line:horizontal:hover {	
-	background-color: rgb(255, 0, 127);
-}
-QScrollBar::sub-line:horizontal:pressed {	
-	background-color: rgb(185, 0, 92);
-}
-
-/* BTN RIGHT - SCROLLBAR */
-QScrollBar::add-line:horizontal {
-	border: none;
-	background-color: #333337;
-	width: 15px;
-	subcontrol-position: right;
-	subcontrol-origin: margin;
-}
-QScrollBar::add-line:horizontal:hover {	
-	background-color: rgb(255, 0, 127);
-}
-QScrollBar::add-line:horizontal:pressed {	
-	background-color: rgb(185, 0, 92);
-}
-
-/* RESET ARROW */
-QScrollBar::left-arrow:horizontal, QScrollBar::right-arrow:horizontal {
-	background: none;
-}
-QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
-	background: none;
-}
-
-
-</string>
-  </property>
   <widget class="QWidget" name="centralWidget">
-   <property name="styleSheet">
-    <string notr="true"/>
-   </property>
    <layout class="QVBoxLayout" name="verticalLayout_15">
     <item>
      <widget class="QWidget" name="tabManagerLayout" native="true">
@@ -330,51 +53,6 @@ QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
         <width>0</width>
         <height>0</height>
        </size>
-      </property>
-      <property name="styleSheet">
-       <string notr="true">QTabWidget::pane { /* The tab widget frame */
-    border: none;
-}
-
-QTabWidget::tab-bar 
-{
-
-}
-
-QTabBar::tab 
-{
-    background: #3f3f3f;
-	background-color: rgb(35, 35, 35);
-	color: #f5f5f5;
-	font-size: 11px;
-	border-radius: 4px;
-	border: 1px solid;
-	border-color: rgb(51, 51, 51);
-	min-height: 24px;
-	padding: 2px 6px;
-	margin-right: 1px;
-}
-
-QTabBar::tab:selected {
-    background: #007cd6;	
-	
-	background-color: #6f6f6f;
-	color: rgb(255, 255, 255);
-	/*border-radius: 13px;*/
-}
-
-QTabBar::tab:hover {
-    background: rgb(48, 48, 48);	
-	color: rgb(255, 255, 255);
-	/*border-radius: 13px;*/
-}
-
-QTabBar::tab:selected {
-
-}
-
-QTabBar::tab:!selected {
-}</string>
       </property>
       <layout class="QVBoxLayout" name="verticalLayout_46">
        <property name="spacing">
@@ -400,14 +78,6 @@ QTabBar::tab:!selected {
            <height>220</height>
           </size>
          </property>
-         <property name="styleSheet">
-          <string notr="true">QSplitter::handle:horizontal {    
-	
-	image: url(:/icon/divider_50px.png);
-}
-
-</string>
-         </property>
          <property name="orientation">
           <enum>Qt::Orientation::Horizontal</enum>
          </property>
@@ -423,24 +93,6 @@ QTabBar::tab:!selected {
             <width>320</width>
             <height>0</height>
            </size>
-          </property>
-          <property name="styleSheet">
-           <string notr="true">QToolButton
-{
-	
-	color: rgb(255, 255, 255);
-	border-radius: 5px;
-	color: 
-}
-
-QToolButton::hover
-{
-	background-color: rgb(111, 111, 111);
-}
-QToolButton::pressed
-{
-	background-color: rgb(81, 176, 255);
-}</string>
           </property>
           <layout class="QVBoxLayout" name="ModuleTabManagerLayout">
            <property name="spacing">
@@ -474,61 +126,6 @@ QToolButton::pressed
              </property>
              <property name="toolTip">
               <string/>
-             </property>
-             <property name="styleSheet">
-              <string notr="true">/* General Tab Widget*/
-#tGcodeEditor, #tDrawing, #tObjectDetecting, #tPointTool, #TermiteTab
-{	
-	background-color: rgb(30, 30, 32);
-}
-
-QLabel
-{	
-	color: #D0D0D1;
-}
-
-QGroupBox {
-}
-
-QGroupBox[checkable=&quot;true&quot;]::title {
-	margin-top: 1px;
-}
-
-QGroupBox[checkable=&quot;true&quot;]::indicator {
-	padding: 0 -2 -0 2;
-	width: 13;
-	height: 13;
-}
-
-QGroupBox::indicator:checked {	
-	image: url(:/icon/collapse.png);
-}
-
-QGroupBox::indicator:unchecked {	
-	image: url(:/icon/expand.png);
-}
-
-QToolBox::tab
-{	
-	background-image: url(:/icon/icons8_collapse_arrow_10px.png);
-	background-repeat: no-repeat;
-	background-origin: content;
-	padding-left: 5px;
-	padding-top: 2px;
-	color: rgb(255, 255, 255);
-	background-color: rgb(33, 125, 206);
-}
-QToolBox::tab:selected
-{	
-	background-image: url(:/icon/icons8_expand_arrow_10px.png);
-	color: rgb(255, 255, 255);
-	background-color: rgb(33, 125, 206);
-}
-/*
-QToolBox QScrollArea&gt;QWidget&gt;QWidget
-{
-  background: rgb(255, 255, 255);
-}*/</string>
              </property>
              <property name="tabShape">
               <enum>QTabWidget::TabShape::Rounded</enum>
@@ -569,42 +166,6 @@ QToolBox QScrollArea&gt;QWidget&gt;QWidget
                    <width>16777215</width>
                    <height>40</height>
                   </size>
-                 </property>
-                 <property name="styleSheet">
-                  <string notr="true">QFrame
-{
-	
-	background-color: rgb(51, 51, 55);
-	border: none;
-}
-
-QRadioButton {
-    background-color: #434347;
-    padding: 5px;
-	 width:25px;
-    border: 1px solid #646469;
-	color: #D0D0D1;
-}
-
-QRadioButton::indicator {
-    width: 0px;
-    height: 0px;
-}
-
-QRadioButton:checked {
-    background-color: #646469;
-    border-color: #646469;
-    color: white;
-}
-
-QRadioButton:hover {
-    border-color: #2196F3;
-}
-
-QRadioButton:disabled {
-    background-color: #D0D0D0;
-    color: #B0B0B0;
-}</string>
                  </property>
                  <property name="frameShape">
                   <enum>QFrame::Shape::StyledPanel</enum>
@@ -774,12 +335,6 @@ QRadioButton:disabled {
                    <height>100</height>
                   </size>
                  </property>
-                 <property name="styleSheet">
-                  <string notr="true">QFrame
-{
-	border: 1px solid rgb(20, 20, 20);
-}</string>
-                 </property>
                  <property name="frameShape">
                   <enum>QFrame::Shape::StyledPanel</enum>
                  </property>
@@ -809,14 +364,6 @@ QRadioButton:disabled {
                       <width>16777215</width>
                       <height>40</height>
                      </size>
-                    </property>
-                    <property name="styleSheet">
-                     <string notr="true">QFrame
-{
-	
-	background-color: rgb(51, 51, 55);
-	border: none;
-}</string>
                     </property>
                     <property name="frameShape">
                      <enum>QFrame::Shape::StyledPanel</enum>
@@ -887,27 +434,6 @@ QRadioButton:disabled {
                       <width>0</width>
                       <height>0</height>
                      </size>
-                    </property>
-                    <property name="styleSheet">
-                     <string notr="true">QFrame
-{	
-	background: #262629;
-	border: none;
-}
-
-QLabel
-{
-	background-color: transparent;
-}
-
-QGroupBox
-{
-	background-color: transparent;
-	border-radius: 5px;
-	border: 1px solid #4A4A4F;
-	
-	color: rgb(219, 219, 220);
-}</string>
                     </property>
                     <property name="frameShape">
                      <enum>QFrame::Shape::StyledPanel</enum>
@@ -1039,13 +565,6 @@ QGroupBox
                        </item>
                        <item>
                         <widget class="QTreeView" name="tvGcodeExplorer">
-                         <property name="styleSheet">
-                          <string notr="true">QTreeView
-{
-	
-	color: rgb(219, 219, 220);
-}</string>
-                         </property>
                          <property name="verticalScrollBarPolicy">
                           <enum>Qt::ScrollBarPolicy::ScrollBarAlwaysOn</enum>
                          </property>
@@ -1056,18 +575,6 @@ QGroupBox
                        </item>
                        <item>
                         <widget class="QTreeView" name="tvCurrentVariable">
-                         <property name="styleSheet">
-                          <string notr="true">QTreeView
-{
-	color: rgb(224, 224, 224);
-	
-	background-color: rgb(56, 56, 60);
-}
-
-QTreeView::header {
-	background-color: rgb(243, 243, 243);
-}</string>
-                         </property>
                         </widget>
                        </item>
                        <item>
@@ -1111,12 +618,6 @@ QTreeView::header {
                            <width>0</width>
                            <height>0</height>
                           </size>
-                         </property>
-                         <property name="styleSheet">
-                          <string notr="true">QFrame
-{	
-	background-color: #333337;
-}</string>
                          </property>
                          <property name="frameShape">
                           <enum>QFrame::Shape::StyledPanel</enum>
@@ -1274,10 +775,6 @@ QTreeView::header {
                             <property name="toolTip">
                              <string>Open the visual block editor</string>
                             </property>
-                            <property name="styleSheet">
-                             <string notr="true">background-color: rgb(207, 207, 207);
-color: rgb(44, 44, 44);</string>
-                            </property>
                             <property name="text">
                              <string>Blocks</string>
                             </property>
@@ -1373,9 +870,6 @@ color: rgb(44, 44, 44);</string>
                                <height>300</height>
                               </size>
                              </property>
-                             <property name="styleSheet">
-                              <string notr="true"/>
-                             </property>
                              <property name="verticalScrollBarPolicy">
                               <enum>Qt::ScrollBarPolicy::ScrollBarAlwaysOn</enum>
                              </property>
@@ -1393,9 +887,6 @@ color: rgb(44, 44, 44);</string>
                           </layout>
                          </widget>
                          <widget class="QWidget" name="tab_3">
-                          <property name="styleSheet">
-                           <string notr="true">background-color: rgb(39, 39, 39);</string>
-                          </property>
                           <attribute name="title">
                            <string>Help</string>
                           </attribute>
@@ -1437,13 +928,6 @@ color: rgb(44, 44, 44);</string>
                                <width>526</width>
                                <height>213</height>
                               </rect>
-                             </property>
-                             <property name="styleSheet">
-                              <string notr="true">QWidget#wgTermite
-{
-	
-	background-color: #262629;
-}</string>
                              </property>
                              <layout class="QVBoxLayout" name="verticalLayout_27">
                               <property name="leftMargin">
@@ -1541,10 +1025,6 @@ color: rgb(44, 44, 44);</string>
                                     <kerning>true</kerning>
                                    </font>
                                   </property>
-                                  <property name="styleSheet">
-                                   <string notr="true">color: rgb(255, 82, 87);
-background-color: rgb(30, 30, 30);</string>
-                                  </property>
                                   <property name="html">
                                    <string>&lt;!DOCTYPE HTML PUBLIC &quot;-//W3C//DTD HTML 4.0//EN&quot; &quot;http://www.w3.org/TR/REC-html40/strict.dtd&quot;&gt;
 &lt;html&gt;&lt;head&gt;&lt;meta name=&quot;qrichtext&quot; content=&quot;1&quot; /&gt;&lt;meta charset=&quot;utf-8&quot; /&gt;&lt;style type=&quot;text/css&quot;&gt;
@@ -1577,9 +1057,6 @@ li.checked::marker { content: &quot;\2612&quot;; }
               </layout>
              </widget>
              <widget class="QWidget" name="tObjectDetecting">
-              <property name="styleSheet">
-               <string notr="true"/>
-              </property>
               <attribute name="title">
                <string>Vision</string>
               </attribute>
@@ -1622,25 +1099,9 @@ li.checked::marker { content: &quot;\2612&quot;; }
                     <height>0</height>
                    </size>
                   </property>
-                  <property name="styleSheet">
-                   <string notr="true">QWidget#wObjectDetecting
-{	
-	background-color: #1E1E20;
-}
-
-</string>
-                  </property>
                   <layout class="QVBoxLayout" name="verticalLayout_17">
                    <item>
                     <widget class="QFrame" name="fObjectDetectingTitle">
-                     <property name="styleSheet">
-                      <string notr="true">QFrame#fObjectDetectingTitle
-{
-	padding: 3px;
-	background-color: #333337;
-	border: 1px solid rgb(16, 16, 16);
-}</string>
-                     </property>
                      <layout class="QHBoxLayout" name="horizontalLayout_17">
                       <item>
                        <widget class="QLabel" name="label_191">
@@ -1711,13 +1172,6 @@ li.checked::marker { content: &quot;\2612&quot;; }
                        <pointsize>10</pointsize>
                        <bold>false</bold>
                       </font>
-                     </property>
-                     <property name="styleSheet">
-                      <string notr="true">QGroupBox::title
-{
-	
-	color: rgb(208, 208, 209);
-}</string>
                      </property>
                      <property name="title">
                       <string>Image Provider</string>
@@ -1894,9 +1348,6 @@ li.checked::marker { content: &quot;\2612&quot;; }
                              <height>50</height>
                             </size>
                            </property>
-                           <property name="styleSheet">
-                            <string notr="true"/>
-                           </property>
                            <property name="frameShape">
                             <enum>QFrame::Shape::StyledPanel</enum>
                            </property>
@@ -1992,9 +1443,6 @@ li.checked::marker { content: &quot;\2612&quot;; }
                              <width>16777215</width>
                              <height>50</height>
                             </size>
-                           </property>
-                           <property name="styleSheet">
-                            <string notr="true"/>
                            </property>
                            <property name="frameShape">
                             <enum>QFrame::Shape::StyledPanel</enum>
@@ -2094,9 +1542,6 @@ li.checked::marker { content: &quot;\2612&quot;; }
                              <height>50</height>
                             </size>
                            </property>
-                           <property name="styleSheet">
-                            <string notr="true"/>
-                           </property>
                            <property name="frameShape">
                             <enum>QFrame::Shape::StyledPanel</enum>
                            </property>
@@ -2131,13 +1576,7 @@ li.checked::marker { content: &quot;\2612&quot;; }
                                </size>
                               </property>
                               <property name="toolTip">
-                               <string>Creat New Editor</string>
-                              </property>
-                              <property name="styleSheet">
-                               <string notr="true">QToolButton
-{
-	background: transparent;
-}</string>
+                               <string>Resize camera images automatically</string>
                               </property>
                               <property name="text">
                                <string>Resize</string>
@@ -2333,60 +1772,6 @@ li.checked::marker { content: &quot;\2612&quot;; }
                               </property>
                               <property name="text">
                                <string>ms</string>
-                              </property>
-                             </widget>
-                            </item>
-                            <item>
-                             <widget class="QToolButton" name="pbStartAcquisition">
-                              <property name="enabled">
-                               <bool>true</bool>
-                              </property>
-                              <property name="sizePolicy">
-                               <sizepolicy hsizetype="Preferred" vsizetype="Preferred">
-                                <horstretch>0</horstretch>
-                                <verstretch>0</verstretch>
-                               </sizepolicy>
-                              </property>
-                              <property name="minimumSize">
-                               <size>
-                                <width>0</width>
-                                <height>0</height>
-                               </size>
-                              </property>
-                              <property name="font">
-                               <font>
-                                <pointsize>8</pointsize>
-                               </font>
-                              </property>
-                              <property name="toolTip">
-                               <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Play and Pause&lt;/p&gt;&lt;p&gt;M98 PpauseCamera&lt;/p&gt;&lt;p&gt;M98 PresumeCamera&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
-                              </property>
-                              <property name="text">
-                               <string/>
-                              </property>
-                              <property name="icon">
-                               <iconset resource="../resource.qrc">
-                                <normaloff>:/icon/icons8-play-48.png</normaloff>
-                                <normalon>:/icon/icons8-pause-48.png</normalon>
-                                <selectedoff>icon/icons8-play-48.png</selectedoff>:/icon/icons8-play-48.png</iconset>
-                              </property>
-                              <property name="iconSize">
-                               <size>
-                                <width>30</width>
-                                <height>30</height>
-                               </size>
-                              </property>
-                              <property name="checkable">
-                               <bool>true</bool>
-                              </property>
-                              <property name="checked">
-                               <bool>false</bool>
-                              </property>
-                              <property name="toolButtonStyle">
-                               <enum>Qt::ToolButtonStyle::ToolButtonTextBesideIcon</enum>
-                              </property>
-                              <property name="autoRaise">
-                               <bool>true</bool>
                               </property>
                              </widget>
                             </item>
@@ -2643,14 +2028,6 @@ li.checked::marker { content: &quot;\2612&quot;; }
                              <height>50</height>
                             </size>
                            </property>
-                           <property name="styleSheet">
-                            <string notr="true">QListWidget
-{	
-	background-color: #1E1E20;
-	
-	color: rgb(255, 255, 255);
-}</string>
-                           </property>
                            <property name="flow">
                             <enum>QListView::Flow::LeftToRight</enum>
                            </property>
@@ -2669,28 +2046,6 @@ li.checked::marker { content: &quot;\2612&quot;; }
                        <horstretch>0</horstretch>
                        <verstretch>0</verstretch>
                       </sizepolicy>
-                     </property>
-                     <property name="styleSheet">
-                      <string notr="true">/*QSplitter::handle:vertical 
-{	
-	background: rgb(37, 197, 255);
-}*/
-
-QGroupBox:title
-{
-	padding:2px;
-	color: rgb(208, 208, 209);
-	background-color: rgb(51, 51, 55);
-}
-
-QGroupBox
-{	
-	background-color: rgb(38, 38, 41);
-}
-QFrame
-{	
-	border: none;
-}</string>
                      </property>
                      <property name="orientation">
                       <enum>Qt::Orientation::Vertical</enum>
@@ -2723,13 +2078,6 @@ QFrame
                         <bold>false</bold>
                        </font>
                       </property>
-                      <property name="styleSheet">
-                       <string notr="true">QPushButton
-{	
-	padding-left:5px;
-	padding-right:5px;
-}</string>
-                      </property>
                       <property name="title">
                        <string>Image Viewer</string>
                       </property>
@@ -2759,9 +2107,6 @@ QFrame
                            <width>0</width>
                            <height>0</height>
                           </size>
-                         </property>
-                         <property name="styleSheet">
-                          <string notr="true"/>
                          </property>
                          <property name="frameShape">
                           <enum>QFrame::Shape::StyledPanel</enum>
@@ -2829,13 +2174,6 @@ QFrame
                                 <height>0</height>
                                </size>
                               </property>
-                              <property name="styleSheet">
-                               <string notr="true">QPushButton
-{
-	padding-left: 4px;
-	padding-right: 4px;
-}</string>
-                              </property>
                               <property name="frameShape">
                                <enum>QFrame::Shape::StyledPanel</enum>
                               </property>
@@ -2875,11 +2213,6 @@ QFrame
                                  <property name="toolTip">
                                   <string>Warp Perspective</string>
                                  </property>
-                                 <property name="styleSheet">
-                                  <string notr="true">QPushButton:checked {
-  border: 2px solid rgb(54, 178, 242);
-}</string>
-                                 </property>
                                  <property name="text">
                                   <string>Transform</string>
                                  </property>
@@ -2917,11 +2250,6 @@ QFrame
                                  </property>
                                  <property name="toolTip">
                                   <string>Warp Perspective</string>
-                                 </property>
-                                 <property name="styleSheet">
-                                  <string notr="true">QPushButton:checked {
-  border: 2px solid rgb(54, 178, 242);
-}</string>
                                  </property>
                                  <property name="text">
                                   <string>Crop Area</string>
@@ -2990,11 +2318,6 @@ QFrame
                                  <property name="toolTip">
                                   <string>Click the image to read robot XY using the saved mapping</string>
                                  </property>
-                                 <property name="styleSheet">
-                                  <string notr="true">QPushButton:checked {
-  border: 2px solid rgb(54, 178, 242);
-}</string>
-                                 </property>
                                  <property name="text">
                                   <string>Read XY</string>
                                  </property>
@@ -3058,11 +2381,6 @@ QFrame
                                  <property name="toolTip">
                                   <string>Measure the dimensions of the object. Please highlight the object in the image.
 </string>
-                                 </property>
-                                 <property name="styleSheet">
-                                  <string notr="true">QPushButton:checked {
-  border: 2px solid rgb(54, 178, 242);
-}</string>
                                  </property>
                                  <property name="text">
                                   <string>Measure</string>
@@ -3274,6 +2592,11 @@ QFrame
                                   </item>
                                   <item>
                                    <property name="text">
+                                    <string notr="true">YOLO</string>
+                                   </property>
+                                  </item>
+                                  <item>
+                                   <property name="text">
                                     <string>External Script</string>
                                    </property>
                                   </item>
@@ -3307,9 +2630,6 @@ QFrame
                                  <width>0</width>
                                  <height>0</height>
                                 </size>
-                               </property>
-                               <property name="styleSheet">
-                                <string notr="true"/>
                                </property>
                                <property name="frameShape">
                                 <enum>QFrame::Shape::StyledPanel</enum>
@@ -3623,9 +2943,6 @@ QFrame
                                  <height>0</height>
                                 </size>
                                </property>
-                               <property name="styleSheet">
-                                <string notr="true"/>
-                               </property>
                                <property name="frameShape">
                                 <enum>QFrame::Shape::StyledPanel</enum>
                                </property>
@@ -3643,7 +2960,7 @@ QFrame
                                 <item row="5" column="1">
                                  <widget class="QLabel" name="label_209">
                                   <property name="text">
-                                    <string>Response: DXV1 &lt;json_length&gt;\n + JSON detections</string>
+                                    <string>DXV2 · Detection results</string>
                                   </property>
                                  </widget>
                                 </item>
@@ -3668,14 +2985,8 @@ QFrame
                                     <height>30</height>
                                    </size>
                                   </property>
-                                  <property name="styleSheet">
-                                   <string notr="true">QPushButton
-{
-	padding: 5px;
-}</string>
-                                  </property>
                                   <property name="text">
-                                    <string>Open DXV1 examples</string>
+                                    <string>Open DXV2 examples</string>
                                   </property>
                                  </widget>
                                 </item>
@@ -3714,7 +3025,7 @@ QFrame
                                 <item row="4" column="1">
                                  <widget class="QLabel" name="label_186">
                                   <property name="text">
-                                    <string>DXV1 &lt;json_length&gt;\n + JSON (JPEG/Base64 image)</string>
+                                    <string>DXV2 · Binary JPEG</string>
                                   </property>
                                  </widget>
                                 </item>
@@ -3875,9 +3186,6 @@ QFrame
                                  <width>16777215</width>
                                  <height>16777215</height>
                                 </size>
-                               </property>
-                               <property name="styleSheet">
-                                <string notr="true"/>
                                </property>
                                <property name="frameShape">
                                 <enum>QFrame::Shape::StyledPanel</enum>
@@ -4072,12 +3380,6 @@ QFrame
                            <bold>false</bold>
                           </font>
                          </property>
-                         <property name="styleSheet">
-                          <string notr="true">QPushButton
-{
-	padding:5px;
-}</string>
-                         </property>
                          <property name="title">
                           <string>Tracking</string>
                          </property>
@@ -4117,12 +3419,6 @@ QFrame
                              </property>
                              <item>
                               <widget class="QTabWidget" name="tabWidget">
-                               <property name="styleSheet">
-                                <string notr="true">#widgetMatching
-{
-	background-color: rgb(38, 38, 41);
-}</string>
-                               </property>
                                <property name="currentIndex">
                                 <number>0</number>
                                </property>
@@ -4138,9 +3434,6 @@ QFrame
                                      <width>0</width>
                                      <height>0</height>
                                     </size>
-                                   </property>
-                                   <property name="styleSheet">
-                                    <string notr="true"/>
                                    </property>
                                    <property name="frameShape">
                                     <enum>QFrame::Shape::StyledPanel</enum>
@@ -4412,12 +3705,6 @@ QFrame
                            <bold>false</bold>
                           </font>
                          </property>
-                         <property name="styleSheet">
-                          <string notr="true">QPushButton
-{
-	padding:5px;
-}</string>
-                         </property>
                          <property name="title">
                           <string>Variable</string>
                          </property>
@@ -4483,9 +3770,6 @@ QFrame
                                 <width>16777215</width>
                                 <height>16777215</height>
                                </size>
-                              </property>
-                              <property name="styleSheet">
-                               <string notr="true"/>
                               </property>
                               <property name="text">
                                <string>Update</string>
@@ -4570,9 +3854,6 @@ QFrame
                                  <verstretch>0</verstretch>
                                 </sizepolicy>
                                </property>
-                               <property name="styleSheet">
-                                <string notr="true">font-weight: bold; color: white; font-size: 12px;</string>
-                               </property>
                                <property name="text">
                                 <string>Conveyor Belt Visualization (2D)</string>
                                </property>
@@ -4589,9 +3870,6 @@ QFrame
                                  <verstretch>0</verstretch>
                                 </sizepolicy>
                                </property>
-                               <property name="styleSheet">
-                                <string notr="true">background-color: #2A2A2C; border: 1px solid #404040;</string>
-                               </property>
                               </widget>
                              </item>
                             </layout>
@@ -4599,9 +3877,6 @@ QFrame
                           </item>
                           <item>
                            <widget class="QFrame" name="fAddObjectPanel">
-                            <property name="styleSheet">
-                             <string notr="true">QFrame { background-color: #3A3A3C; border: 1px solid #505050; }</string>
-                            </property>
                             <property name="frameShape">
                              <enum>QFrame::Shape::StyledPanel</enum>
                             </property>
@@ -4626,9 +3901,6 @@ QFrame
                              </property>
                              <item>
                               <widget class="QGroupBox" name="gbAddObjectControls">
-                               <property name="styleSheet">
-                                <string notr="true">QGroupBox { font-weight: bold; color: white; font-size: 11px; }</string>
-                               </property>
                                <property name="title">
                                 <string>Add Test Object</string>
                                </property>
@@ -4638,9 +3910,6 @@ QFrame
                                 </property>
                                 <item row="0" column="0">
                                  <widget class="QLabel" name="lblObjectX">
-                                  <property name="styleSheet">
-                                   <string notr="true">color: white;</string>
-                                  </property>
                                   <property name="text">
                                    <string>X (mm):</string>
                                   </property>
@@ -4654,9 +3923,6 @@ QFrame
                                     <height>16777215</height>
                                    </size>
                                   </property>
-                                  <property name="styleSheet">
-                                   <string notr="true">QLineEdit { background-color: #2A2A2C; border: 1px solid #505050; color: white; padding: 3px; }</string>
-                                  </property>
                                   <property name="placeholderText">
                                    <string>0</string>
                                   </property>
@@ -4664,9 +3930,6 @@ QFrame
                                 </item>
                                 <item row="0" column="2">
                                  <widget class="QLabel" name="lblObjectY">
-                                  <property name="styleSheet">
-                                   <string notr="true">color: white;</string>
-                                  </property>
                                   <property name="text">
                                    <string>Y (mm):</string>
                                   </property>
@@ -4680,9 +3943,6 @@ QFrame
                                     <height>16777215</height>
                                    </size>
                                   </property>
-                                  <property name="styleSheet">
-                                   <string notr="true">QLineEdit { background-color: #2A2A2C; border: 1px solid #505050; color: white; padding: 3px; }</string>
-                                  </property>
                                   <property name="placeholderText">
                                    <string>0</string>
                                   </property>
@@ -4690,9 +3950,6 @@ QFrame
                                 </item>
                                 <item row="1" column="0">
                                  <widget class="QLabel" name="lblObjectSize">
-                                  <property name="styleSheet">
-                                   <string notr="true">color: white;</string>
-                                  </property>
                                   <property name="text">
                                    <string>Size:</string>
                                   </property>
@@ -4706,9 +3963,6 @@ QFrame
                                     <height>16777215</height>
                                    </size>
                                   </property>
-                                  <property name="styleSheet">
-                                   <string notr="true">QLineEdit { background-color: #2A2A2C; border: 1px solid #505050; color: white; padding: 3px; }</string>
-                                  </property>
                                   <property name="text">
                                    <string>20</string>
                                   </property>
@@ -4716,9 +3970,6 @@ QFrame
                                 </item>
                                 <item row="1" column="2">
                                  <widget class="QLabel" name="lblObjectHeight">
-                                  <property name="styleSheet">
-                                   <string notr="true">color: white;</string>
-                                  </property>
                                   <property name="text">
                                    <string>×</string>
                                   </property>
@@ -4732,9 +3983,6 @@ QFrame
                                     <height>16777215</height>
                                    </size>
                                   </property>
-                                  <property name="styleSheet">
-                                   <string notr="true">QLineEdit { background-color: #2A2A2C; border: 1px solid #505050; color: white; padding: 3px; }</string>
-                                  </property>
                                   <property name="text">
                                    <string>40</string>
                                   </property>
@@ -4745,9 +3993,6 @@ QFrame
                              </item>
                              <item>
                               <widget class="QGroupBox" name="gbAddObjectActions">
-                               <property name="styleSheet">
-                                <string notr="true">QGroupBox { font-weight: bold; color: white; font-size: 11px; }</string>
-                               </property>
                                <property name="title">
                                 <string>Actions</string>
                                </property>
@@ -4757,11 +4002,6 @@ QFrame
                                 </property>
                                 <item>
                                  <widget class="QPushButton" name="pbAddObjectHere">
-                                  <property name="styleSheet">
-                                   <string notr="true">QPushButton { background-color: #4CAF50; color: white; border: none; padding: 8px 16px; font-weight: bold; border-radius: 4px; }
-QPushButton:hover { background-color: #45a049; }
-QPushButton:pressed { background-color: #3d8b40; }</string>
-                                  </property>
                                   <property name="text">
                                    <string>Add Object</string>
                                   </property>
@@ -4769,11 +4009,6 @@ QPushButton:pressed { background-color: #3d8b40; }</string>
                                 </item>
                                 <item>
                                  <widget class="QPushButton" name="pbAddRandomObject">
-                                  <property name="styleSheet">
-                                   <string notr="true">QPushButton { background-color: #2196F3; color: white; border: none; padding: 8px 16px; font-weight: bold; border-radius: 4px; }
-QPushButton:hover { background-color: #1976D2; }
-QPushButton:pressed { background-color: #1565C0; }</string>
-                                  </property>
                                   <property name="text">
                                    <string>Add Random</string>
                                   </property>
@@ -4784,9 +4019,6 @@ QPushButton:pressed { background-color: #1565C0; }</string>
                              </item>
                              <item>
                               <widget class="QGroupBox" name="gbObjectManagement">
-                               <property name="styleSheet">
-                                <string notr="true">QGroupBox { font-weight: bold; color: white; font-size: 11px; }</string>
-                               </property>
                                <property name="title">
                                 <string>Management</string>
                                </property>
@@ -4796,11 +4028,6 @@ QPushButton:pressed { background-color: #1565C0; }</string>
                                 </property>
                                 <item>
                                  <widget class="QPushButton" name="pbClearAllObjects">
-                                  <property name="styleSheet">
-                                   <string notr="true">QPushButton { background-color: #FF5722; color: white; border: none; padding: 8px 16px; font-weight: bold; border-radius: 4px; }
-QPushButton:hover { background-color: #E64A19; }
-QPushButton:pressed { background-color: #D84315; }</string>
-                                  </property>
                                   <property name="text">
                                    <string>Clear All</string>
                                   </property>
@@ -4808,9 +4035,6 @@ QPushButton:pressed { background-color: #D84315; }</string>
                                 </item>
                                 <item>
                                  <widget class="QLabel" name="lblObjectCount">
-                                  <property name="styleSheet">
-                                   <string notr="true">color: #B0B0B0; font-size: 10px;</string>
-                                  </property>
                                   <property name="text">
                                    <string>Objects: 0</string>
                                   </property>
@@ -5034,29 +4258,6 @@ QPushButton:pressed { background-color: #D84315; }</string>
                     <height>0</height>
                    </size>
                   </property>
-                  <property name="styleSheet">
-                   <string notr="true">QWidget#wPointTool
-{	
-	background-color: #1E1E20;
-}
-
-QFrame
-{
-	border: none;
-}
-
-QGroupBox
-{
-	background-color: rgb(51, 51, 55);
-}
-
-QGroupBox::title
-{	
-	color: rgb(208, 208, 209);
-}
-
-</string>
-                  </property>
                   <layout class="QVBoxLayout" name="verticalLayout_9">
                    <item>
                     <widget class="QFrame" name="fPointTool">
@@ -5101,9 +4302,6 @@ QGroupBox::title
                           <pointsize>10</pointsize>
                           <bold>false</bold>
                          </font>
-                        </property>
-                        <property name="styleSheet">
-                         <string notr="true"/>
                         </property>
                        <property name="title">
                          <string>Tracking Runtime Configuration</string>
@@ -5264,12 +4462,6 @@ QGroupBox::title
                               </property>
                               <property name="toolTip">
                                <string>Toggle continuous test-position updates</string>
-                              </property>
-                              <property name="styleSheet">
-                               <string notr="true">QToolButton
-{
-	background: transparent;
-}</string>
                               </property>
                               <property name="text">
                                <string/>
@@ -5915,9 +5107,6 @@ QGroupBox::title
                                 <verstretch>0</verstretch>
                                </sizepolicy>
                               </property>
-                              <property name="styleSheet">
-                               <string notr="true"/>
-                              </property>
                               <property name="text">
                                <string>#Vector1</string>
                               </property>
@@ -5995,12 +5184,6 @@ QGroupBox::title
                                 <height>100</height>
                                </size>
                               </property>
-                              <property name="styleSheet">
-                               <string notr="true">background-color: rgb(118, 118, 118);
-color: rgb(241, 241, 241);
-border-radius: 5px;
-padding: 5px;</string>
-                              </property>
                              </widget>
                             </item>
                             <item row="4" column="8">
@@ -6077,12 +5260,6 @@ padding: 5px;</string>
                                 <width>16777215</width>
                                 <height>100</height>
                                </size>
-                              </property>
-                              <property name="styleSheet">
-                               <string notr="true">background-color: rgb(118, 118, 118);
-color: rgb(241, 241, 241);
-border-radius: 5px;
-padding: 5px;</string>
                               </property>
                              </widget>
                             </item>
@@ -6523,12 +5700,6 @@ padding: 5px;</string>
                                 <width>16777215</width>
                                 <height>100</height>
                                </size>
-                              </property>
-                              <property name="styleSheet">
-                               <string notr="true">background-color: rgb(118, 118, 118);
-color: rgb(241, 241, 241);
-border-radius: 5px;
-padding: 5px;</string>
                               </property>
                              </widget>
                             </item>
@@ -7196,30 +6367,6 @@ padding: 5px;</string>
                                    <height>200</height>
                                   </size>
                                  </property>
-                                 <property name="styleSheet">
-                                  <string notr="true">QTableWidget {
-    background-color: rgb(118, 118, 118);
-    color: rgb(241, 241, 241);
-    border-radius: 5px;
-    padding: 5px;
-    gridline-color: rgb(100, 100, 100);
-}
-
-QTableWidget::item {
-    padding: 3px;
-}
-
-QTableWidget::item:selected {
-    background-color: rgb(0, 120, 215);
-}
-
-QHeaderView::section {
-    background-color: rgb(78, 78, 78);
-    color: rgb(241, 241, 241);
-    padding: 3px;
-    border: 1px solid rgb(100, 100, 100);
-}</string>
-                                 </property>
                                  <property name="selectionBehavior">
                                   <enum>QAbstractItemView::SelectionBehavior::SelectRows</enum>
                                  </property>
@@ -7592,9 +6739,6 @@ QHeaderView::section {
                                </item>
                                <item row="0" column="1">
                                 <widget class="QLabel" name="lbPointCount">
-                                 <property name="styleSheet">
-                                  <string notr="true">color: rgb(0, 255, 0);</string>
-                                 </property>
                                  <property name="text">
                                   <string>0</string>
                                  </property>
@@ -7615,9 +6759,6 @@ QHeaderView::section {
                                </item>
                                <item row="0" column="3">
                                 <widget class="QLabel" name="lbAvgError">
-                                 <property name="styleSheet">
-                                  <string notr="true">color: rgb(255, 255, 0);</string>
-                                 </property>
                                  <property name="text">
                                   <string>0.0</string>
                                  </property>
@@ -7638,9 +6779,6 @@ QHeaderView::section {
                                </item>
                                <item row="0" column="5">
                                 <widget class="QLabel" name="lbMaxError">
-                                 <property name="styleSheet">
-                                  <string notr="true">color: rgb(255, 100, 100);</string>
-                                 </property>
                                  <property name="text">
                                   <string>0.0</string>
                                  </property>
@@ -7661,9 +6799,6 @@ QHeaderView::section {
                                </item>
                                <item row="0" column="7">
                                 <widget class="QLabel" name="lbCoverage">
-                                 <property name="styleSheet">
-                                  <string notr="true">color: rgb(100, 200, 255);</string>
-                                 </property>
                                  <property name="text">
                                   <string>0%</string>
                                  </property>
@@ -7684,9 +6819,6 @@ QHeaderView::section {
                                </item>
                                <item row="0" column="9">
                                 <widget class="QLabel" name="lbCloudMappingStatus">
-                                 <property name="styleSheet">
-                                  <string notr="true">color: rgb(255, 190, 70); font-weight: bold;</string>
-                                 </property>
                                  <property name="text">
                                     <string>Not validated</string>
                                  </property>
@@ -7866,30 +6998,6 @@ QHeaderView::section {
                     <height>16777215</height>
                    </size>
                   </property>
-                  <property name="styleSheet">
-                   <string notr="true">QWidget[background='container']
-{	
-	background-color: #1E1E20;
-}
-
-QFrame
-{
-	border: none;
-}
-
-QGroupBox
-{
-	background-color: rgb(51, 51, 55);
-}
-
-QGroupBox::title
-{
-	
-	color: rgb(208, 208, 209);
-}
-
-</string>
-                  </property>
                   <property name="background" stdset="0">
                    <string>container</string>
                   </property>
@@ -7915,9 +7023,6 @@ QGroupBox::title
                          <width>16777215</width>
                          <height>48</height>
                         </size>
-                       </property>
-                       <property name="styleSheet">
-                        <string notr="true">background-color: rgb(38, 38, 41);</string>
                        </property>
                        <property name="frameShape">
                         <enum>QFrame::Shape::StyledPanel</enum>
@@ -7970,9 +7075,6 @@ QGroupBox::title
                           <property name="layoutDirection">
                            <enum>Qt::LayoutDirection::LeftToRight</enum>
                           </property>
-                          <property name="styleSheet">
-                           <string notr="true"/>
-                          </property>
                           <property name="text">
                            <string>Load Image</string>
                           </property>
@@ -7999,9 +7101,6 @@ QGroupBox::title
                      </item>
                      <item>
                       <widget class="QWidget" name="ImageFrame" native="true">
-                       <property name="styleSheet">
-                        <string notr="true"/>
-                       </property>
                        <layout class="QHBoxLayout" name="horizontalLayout_24">
                         <item>
                          <widget class="QFrame" name="frame_2">
@@ -8016,9 +7115,6 @@ QGroupBox::title
                             <width>0</width>
                             <height>250</height>
                            </size>
-                          </property>
-                          <property name="styleSheet">
-                           <string notr="true"/>
                           </property>
                           <property name="frameShape">
                            <enum>QFrame::Shape::StyledPanel</enum>
@@ -8047,15 +7143,6 @@ QGroupBox::title
                              <height>0</height>
                             </size>
                            </property>
-                           <property name="styleSheet">
-                            <string notr="true">/*background-color: rgb(142, 254, 255);*/
-QLabel
-{
-	/*background-color: rgb(255, 255, 255);*/
-	border: 1px solid rgb(140, 140, 140);
-	border-radius: 5px;
-}</string>
-                           </property>
                            <property name="text">
                             <string/>
                            </property>
@@ -8076,9 +7163,6 @@ QLabel
                           <layout class="QVBoxLayout" name="verticalLayout_36">
                            <item>
                             <widget class="QWidget" name="widget_3" native="true">
-                             <property name="styleSheet">
-                              <string notr="true"/>
-                             </property>
                              <layout class="QGridLayout" name="gridLayout_23">
                               <item row="0" column="0">
                                <widget class="QLabel" name="lbImageWidth">
@@ -8088,9 +7172,6 @@ QLabel
                                   <bold>false</bold>
                                   <kerning>true</kerning>
                                  </font>
-                                </property>
-                                <property name="styleSheet">
-                                 <string notr="true"/>
                                 </property>
                                 <property name="text">
                                  <string>W: 300</string>
@@ -8105,9 +7186,6 @@ QLabel
                                   <bold>false</bold>
                                   <kerning>true</kerning>
                                  </font>
-                                </property>
-                                <property name="styleSheet">
-                                 <string notr="true"/>
                                 </property>
                                 <property name="text">
                                  <string>H: 100</string>
@@ -8149,9 +7227,6 @@ QLabel
                          <width>16777215</width>
                          <height>80</height>
                         </size>
-                       </property>
-                       <property name="styleSheet">
-                        <string notr="true">/*background-color: rgb(171, 225, 224);*/</string>
                        </property>
                        <layout class="QGridLayout" name="gridLayout_25">
                         <item row="1" column="1">
@@ -8278,9 +7353,6 @@ QLabel
                          <width>16777215</width>
                          <height>48</height>
                         </size>
-                       </property>
-                       <property name="styleSheet">
-                        <string notr="true">background-color: rgb(38, 38, 41);</string>
                        </property>
                        <property name="frameShape">
                         <enum>QFrame::Shape::StyledPanel</enum>
@@ -8535,15 +7607,6 @@ QLabel
                           <height>300</height>
                          </size>
                         </property>
-                        <property name="styleSheet">
-                         <string notr="true">/*background-color: rgb(142, 254, 255);*/
-QLabel
-{
-	/*background-color: rgb(255, 255, 255);*/
-	border: 1px solid rgb(140, 140, 140);
-	border-radius: 150px;
-}</string>
-                        </property>
                         <property name="text">
                          <string/>
                         </property>
@@ -8560,9 +7623,6 @@ QLabel
                        </property>
                        <item>
                         <widget class="QWidget" name="widget_11" native="true">
-                         <property name="styleSheet">
-                          <string notr="true"/>
-                         </property>
                          <layout class="QHBoxLayout" name="horizontalLayout_22">
                           <item>
                            <widget class="QLabel" name="label_26">
@@ -8598,9 +7658,6 @@ QLabel
                        </item>
                        <item>
                         <widget class="QWidget" name="widget_10" native="true">
-                         <property name="styleSheet">
-                          <string notr="true"/>
-                         </property>
                          <layout class="QHBoxLayout" name="horizontalLayout_21">
                           <item>
                            <widget class="QLabel" name="label_25">
@@ -8643,9 +7700,6 @@ QLabel
                        </item>
                        <item>
                         <widget class="QWidget" name="widget_9" native="true">
-                         <property name="styleSheet">
-                          <string notr="true"/>
-                         </property>
                          <layout class="QHBoxLayout" name="horizontalLayout_20">
                           <item>
                            <widget class="QLabel" name="label_24">
@@ -8681,9 +7735,6 @@ QLabel
                        </item>
                        <item>
                         <widget class="QWidget" name="widget_8" native="true">
-                         <property name="styleSheet">
-                          <string notr="true"/>
-                         </property>
                          <layout class="QHBoxLayout" name="horizontalLayout_19">
                           <item>
                            <widget class="QLabel" name="label_22">
@@ -8719,9 +7770,6 @@ QLabel
                        </item>
                        <item>
                         <widget class="QWidget" name="widget_7" native="true">
-                         <property name="styleSheet">
-                          <string notr="true"/>
-                         </property>
                          <layout class="QHBoxLayout" name="horizontalLayout_18">
                           <item>
                            <widget class="QLabel" name="label_19">
@@ -9079,9 +8127,6 @@ QLabel
                          <width>16777215</width>
                          <height>16777215</height>
                         </size>
-                       </property>
-                       <property name="styleSheet">
-                        <string notr="true">background-color: rgb(38, 38, 41);</string>
                        </property>
                        <property name="frameShape">
                         <enum>QFrame::Shape::StyledPanel</enum>
@@ -9748,9 +8793,6 @@ QLabel
             <height>16777215</height>
            </size>
           </property>
-          <property name="styleSheet">
-           <string notr="true"/>
-          </property>
           <layout class="QVBoxLayout" name="GeometryTabManagerLayout">
            <property name="spacing">
             <number>0</number>
@@ -9781,9 +8823,6 @@ QLabel
                <bold>false</bold>
               </font>
              </property>
-             <property name="styleSheet">
-              <string notr="true"/>
-             </property>
              <property name="tabPosition">
               <enum>QTabWidget::TabPosition::North</enum>
              </property>
@@ -9797,9 +8836,6 @@ QLabel
               <bool>false</bool>
              </property>
              <widget class="QWidget" name="tRobot">
-              <property name="styleSheet">
-               <string notr="true"/>
-              </property>
               <attribute name="title">
                <string>Robot</string>
               </attribute>
@@ -9845,55 +8881,6 @@ QLabel
                     <height>16777215</height>
                    </size>
                   </property>
-                  <property name="styleSheet">
-                   <string notr="true">QWidget#wgJoggingScrollWidget
-{
-	background-color: #1E1E20;
-}
-
-QLabel, QCheckBox
-{	
-	color: rgb(208, 208, 209);
-}
-
-QFrame
-{	
-	border-radius: 5px;
-	background-color: #333337;
-}
-
-/* Apply this rule to a specific element, for example QPushButton. */
-QPushButton {
-    background-color: #4A4A4F;
-    border-radius: 5px;
-    
-	color: rgb(208, 208, 209);
-}
-
-QPushButton:hover
-{
-	border: 2px solid #FFFFFF;
-}
-
-QToolButton {
-    background-color: #4A4A4F;
-    border-radius: 5px;
-    
-	color: rgb(208, 208, 209);
-}
-
-QToolButton:hover
-{
-	
-	background-color: rgb(111, 111, 111);
-}
-
-QFrame[Func=Title]
-{
-	padding-top: 6px;
-	padding-bottom:6px;
-}</string>
-                  </property>
                   <layout class="QVBoxLayout" name="verticalLayout_5">
                    <property name="spacing">
                     <number>10</number>
@@ -9930,19 +8917,6 @@ QFrame[Func=Title]
                        <height>140</height>
                       </size>
                      </property>
-                     <property name="styleSheet">
-                      <string notr="true">#frame_23, #robotTitile
-{
-	border-radius: 0px;
-}
-
-#frame_12
-{	
-	border: 1px solid rgb(20, 20, 20);
-}
-
-</string>
-                     </property>
                      <property name="frameShape">
                       <enum>QFrame::Shape::StyledPanel</enum>
                      </property>
@@ -9972,9 +8946,6 @@ QFrame[Func=Title]
                           <width>16777215</width>
                           <height>40</height>
                          </size>
-                        </property>
-                        <property name="styleSheet">
-                         <string notr="true"/>
                         </property>
                         <property name="frameShape">
                          <enum>QFrame::Shape::StyledPanel</enum>
@@ -10045,13 +9016,7 @@ QFrame[Func=Title]
                             </size>
                            </property>
                            <property name="toolTip">
-                            <string>Creat New Editor</string>
-                           </property>
-                           <property name="styleSheet">
-                            <string notr="true">QToolButton
-{
-	background: transparent;
-}</string>
+                            <string>Find the robot port automatically</string>
                            </property>
                            <property name="text">
                             <string>Auto</string>
@@ -10102,24 +9067,6 @@ QFrame[Func=Title]
                              <bold>false</bold>
                             </font>
                            </property>
-                           <property name="styleSheet">
-                            <string notr="true">QPushButton
-{
-	background-color: #3195EF;
-	color: rgb(255, 255, 255);
-	border: none;
-}
-QPushButton:hover
-{	
-	background-color: rgb(129, 129, 129);
-}
-
-QPushButton:pressed
-{	
-	background-color: rgb(81, 176, 255);
-}
-</string>
-                           </property>
                            <property name="text">
                             <string>Connect</string>
                            </property>
@@ -10161,27 +9108,6 @@ QPushButton:pressed
                           <width>16777215</width>
                           <height>96</height>
                          </size>
-                        </property>
-                        <property name="styleSheet">
-                         <string notr="true">QFrame
-{
-	
-	background: #262629;
-}
-
-QLabel
-{
-	background-color: transparent;
-}
-
-QGroupBox
-{
-	background-color: transparent;
-	border-radius: 5px;
-	border: 1px solid #4A4A4F;
-	
-	color: rgb(219, 219, 220);
-}</string>
                         </property>
                         <property name="frameShape">
                          <enum>QFrame::Shape::StyledPanel</enum>
@@ -10278,9 +9204,6 @@ QGroupBox
                                 <pointsize>13</pointsize>
                                </font>
                               </property>
-                              <property name="styleSheet">
-                               <string notr="true"/>
-                              </property>
                               <property name="text">
                                <string>NONE</string>
                               </property>
@@ -10304,7 +9227,7 @@ QGroupBox
                             </size>
                            </property>
                            <property name="title">
-                            <string>Baudrate</string>
+                            <string>Baud rate</string>
                            </property>
                            <layout class="QHBoxLayout" name="horizontalLayout_52">
                             <property name="spacing">
@@ -10325,9 +9248,6 @@ QGroupBox
                                <font>
                                 <pointsize>13</pointsize>
                                </font>
-                              </property>
-                              <property name="styleSheet">
-                               <string notr="true"/>
                               </property>
                               <property name="text">
                                <string>115200</string>
@@ -10470,13 +9390,6 @@ QGroupBox
                              <height>16777215</height>
                             </size>
                            </property>
-                           <property name="styleSheet">
-                            <string notr="true">QLabel
-{	
-	background-color: rgb(239, 252, 255);
-	color: rgb(33, 125, 206)
-}</string>
-                           </property>
                            <layout class="QGridLayout" name="gridLayout_19">
                             <property name="leftMargin">
                              <number>0</number>
@@ -10507,19 +9420,6 @@ QGroupBox
                        <height>100</height>
                       </size>
                      </property>
-                     <property name="styleSheet">
-                      <string notr="true">#frame_23, #robotTitile
-{
-	border-radius: 0px;
-}
-
-#frame_12
-{	
-	border: 1px solid rgb(20, 20, 20);
-}
-
-</string>
-                     </property>
                      <property name="frameShape">
                       <enum>QFrame::Shape::StyledPanel</enum>
                      </property>
@@ -10549,9 +9449,6 @@ QGroupBox
                           <width>16777215</width>
                           <height>40</height>
                          </size>
-                        </property>
-                        <property name="styleSheet">
-                         <string notr="true"/>
                         </property>
                         <property name="frameShape">
                          <enum>QFrame::Shape::StyledPanel</enum>
@@ -10598,7 +9495,7 @@ QGroupBox
                          <item>
                           <widget class="QToolButton" name="tbDisableRobot">
                            <property name="sizePolicy">
-                            <sizepolicy hsizetype="Preferred" vsizetype="Preferred">
+                            <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
                              <horstretch>0</horstretch>
                              <verstretch>0</verstretch>
                             </sizepolicy>
@@ -10610,27 +9507,21 @@ QGroupBox
                             </size>
                            </property>
                            <property name="toolTip">
-                            <string>Creat New Editor</string>
-                           </property>
-                           <property name="styleSheet">
-                            <string notr="true">QToolButton
-{
-	background: transparent;
-}</string>
+                            <string>Toggle motor hold</string>
                            </property>
                            <property name="text">
-                            <string>  Hold</string>
+                            <string>Motor hold</string>
                            </property>
                            <property name="icon">
                             <iconset resource="../resource.qrc">
-                             <normaloff>:/icon/icons8_switch_off_52px.png</normaloff>
-                             <normalon>:/icon/icons8_switch_on_52px.png</normalon>
-                             <activeon>:/icon/icons8_switch_on_52px.png</activeon>:/icon/icons8_switch_off_52px.png</iconset>
+                             <normaloff>:/icon/theme/motor-release.svg</normaloff>
+                             <normalon>:/icon/theme/motor-hold.svg</normalon>
+                             <activeon>:/icon/theme/motor-hold.svg</activeon>:/icon/theme/motor-release.svg</iconset>
                            </property>
                            <property name="iconSize">
                             <size>
-                             <width>16</width>
-                             <height>16</height>
+                             <width>20</width>
+                             <height>20</height>
                             </size>
                            </property>
                            <property name="checkable">
@@ -10640,7 +9531,7 @@ QGroupBox
                             <bool>true</bool>
                            </property>
                            <property name="toolButtonStyle">
-                            <enum>Qt::ToolButtonStyle::ToolButtonTextBesideIcon</enum>
+                            <enum>Qt::ToolButtonStyle::ToolButtonIconOnly</enum>
                            </property>
                            <property name="autoRaise">
                             <bool>true</bool>
@@ -10662,7 +9553,7 @@ QGroupBox
                             </size>
                            </property>
                            <property name="toolTip">
-                            <string>Creat New Editor</string>
+                            <string>Read current robot position</string>
                            </property>
                            <property name="text">
                             <string>Refresh</string>
@@ -10692,27 +9583,6 @@ QGroupBox
                           <height>0</height>
                          </size>
                         </property>
-                        <property name="styleSheet">
-                         <string notr="true">QFrame
-{
-	
-	background: #262629;
-}
-
-QLabel
-{
-	background-color: transparent;
-}
-
-QGroupBox
-{
-	background-color: transparent;
-	border-radius: 5px;
-	border: 1px solid #4A4A4F;
-	
-	color: rgb(219, 219, 220);
-}</string>
-                        </property>
                         <property name="frameShape">
                          <enum>QFrame::Shape::StyledPanel</enum>
                         </property>
@@ -10732,12 +9602,6 @@ QGroupBox
                             <font>
                              <pointsize>10</pointsize>
                             </font>
-                           </property>
-                           <property name="styleSheet">
-                            <string notr="true">QToolButton
-{
-	padding: 5px;
-}</string>
                            </property>
                            <property name="text">
                             <string>Homing</string>
@@ -10777,9 +9641,6 @@ QGroupBox
                              <width>0</width>
                              <height>0</height>
                             </size>
-                           </property>
-                           <property name="styleSheet">
-                            <string notr="true"/>
                            </property>
                            <property name="frameShape">
                             <enum>QFrame::Shape::StyledPanel</enum>
@@ -11079,19 +9940,6 @@ QGroupBox
                        <height>0</height>
                       </size>
                      </property>
-                     <property name="styleSheet">
-                      <string notr="true">#frame_23, #robotTitile
-{
-	border-radius: 0px;
-}
-
-#frame_12
-{	
-	border: 1px solid rgb(20, 20, 20);
-}
-
-</string>
-                     </property>
                      <property name="frameShape">
                       <enum>QFrame::Shape::StyledPanel</enum>
                      </property>
@@ -11121,9 +9969,6 @@ QGroupBox
                           <width>16777215</width>
                           <height>40</height>
                          </size>
-                        </property>
-                        <property name="styleSheet">
-                         <string notr="true"/>
                         </property>
                         <property name="frameShape">
                          <enum>QFrame::Shape::StyledPanel</enum>
@@ -11199,52 +10044,6 @@ QGroupBox
                           <height>16777215</height>
                          </size>
                         </property>
-                        <property name="styleSheet">
-                         <string notr="true">QFrame
-{
-	border-radius:0px;
-	background: #262629;
-}
-
-QLabel
-{
-	background-color: transparent;
-}
-
-QGroupBox
-{
-	background-color: transparent;
-	border-radius: 5px;
-	border: 1px solid #4A4A4F;
-	
-	color: rgb(219, 219, 220);
-}
-
-QToolButton
-{
-	background-color: #3195EF;
-	color: rgb(255, 255, 255);
-	border: none;
-	border-radius: 5px;
-	width: 30px;
-	height: 30px;
-}
-QToolButton:hover
-{	
-	background-color: rgb(129, 129, 129);
-}
-
-QToolButton:pressed
-{	
-	background-color: rgb(81, 176, 255);
-}
-
-QToolButton[Func='Jogging'] 
-{
-	padding: 10px;
-}
-</string>
-                        </property>
                         <property name="frameShape">
                          <enum>QFrame::Shape::StyledPanel</enum>
                         </property>
@@ -11277,46 +10076,6 @@ QToolButton[Func='Jogging']
                            </property>
                            <property name="autoRaise">
                             <bool>false</bool>
-                           </property>
-                           <property name="Func" stdset="0">
-                            <string>Jogging</string>
-                           </property>
-                          </widget>
-                         </item>
-                         <item row="4" column="2">
-                          <widget class="QToolButton" name="tbHoldYMinus">
-                           <property name="sizePolicy">
-                            <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
-                             <horstretch>0</horstretch>
-                             <verstretch>0</verstretch>
-                            </sizepolicy>
-                           </property>
-                           <property name="maximumSize">
-                            <size>
-                             <width>16777215</width>
-                             <height>10</height>
-                            </size>
-                           </property>
-                           <property name="statusTip">
-                            <string/>
-                           </property>
-                           <property name="styleSheet">
-                            <string notr="true"/>
-                           </property>
-                           <property name="text">
-                            <string/>
-                           </property>
-                           <property name="iconSize">
-                            <size>
-                             <width>20</width>
-                             <height>20</height>
-                            </size>
-                           </property>
-                           <property name="shortcut">
-                            <string>Down</string>
-                           </property>
-                           <property name="toolButtonStyle">
-                            <enum>Qt::ToolButtonStyle::ToolButtonTextUnderIcon</enum>
                            </property>
                            <property name="Func" stdset="0">
                             <string>Jogging</string>
@@ -11398,37 +10157,6 @@ QToolButton[Func='Jogging']
                            </property>
                            <property name="shortcut">
                             <string>Shift+S</string>
-                           </property>
-                           <property name="toolButtonStyle">
-                            <enum>Qt::ToolButtonStyle::ToolButtonTextUnderIcon</enum>
-                           </property>
-                           <property name="Func" stdset="0">
-                            <string>Jogging</string>
-                           </property>
-                          </widget>
-                         </item>
-                         <item row="2" column="0">
-                          <widget class="QToolButton" name="tbHoldXMinus">
-                           <property name="maximumSize">
-                            <size>
-                             <width>10</width>
-                             <height>16777215</height>
-                            </size>
-                           </property>
-                           <property name="statusTip">
-                            <string/>
-                           </property>
-                           <property name="text">
-                            <string/>
-                           </property>
-                           <property name="iconSize">
-                            <size>
-                             <width>40</width>
-                             <height>40</height>
-                            </size>
-                           </property>
-                           <property name="shortcut">
-                            <string>Left</string>
                            </property>
                            <property name="toolButtonStyle">
                             <enum>Qt::ToolButtonStyle::ToolButtonTextUnderIcon</enum>
@@ -11607,37 +10335,6 @@ QToolButton[Func='Jogging']
                            </property>
                           </widget>
                          </item>
-                         <item row="2" column="5">
-                          <widget class="QToolButton" name="tbHoldXPlus">
-                           <property name="maximumSize">
-                            <size>
-                             <width>10</width>
-                             <height>16777215</height>
-                            </size>
-                           </property>
-                           <property name="statusTip">
-                            <string/>
-                           </property>
-                           <property name="text">
-                            <string/>
-                           </property>
-                           <property name="iconSize">
-                            <size>
-                             <width>40</width>
-                             <height>40</height>
-                            </size>
-                           </property>
-                           <property name="shortcut">
-                            <string>Right</string>
-                           </property>
-                           <property name="toolButtonStyle">
-                            <enum>Qt::ToolButtonStyle::ToolButtonTextUnderIcon</enum>
-                           </property>
-                           <property name="Func" stdset="0">
-                            <string>Jogging</string>
-                           </property>
-                          </widget>
-                         </item>
                          <item row="1" column="2">
                           <widget class="QToolButton" name="tbStepYPlus">
                            <property name="sizePolicy">
@@ -11651,9 +10348,6 @@ QToolButton[Func='Jogging']
                            </property>
                            <property name="statusTip">
                             <string/>
-                           </property>
-                           <property name="styleSheet">
-                            <string notr="true"/>
                            </property>
                            <property name="text">
                             <string>Y+</string>
@@ -11781,86 +10475,6 @@ QToolButton[Func='Jogging']
                            </property>
                           </widget>
                          </item>
-                         <item row="0" column="6">
-                          <widget class="QToolButton" name="tbHoldZPlus">
-                           <property name="sizePolicy">
-                            <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
-                             <horstretch>0</horstretch>
-                             <verstretch>0</verstretch>
-                            </sizepolicy>
-                           </property>
-                           <property name="maximumSize">
-                            <size>
-                             <width>16777215</width>
-                             <height>10</height>
-                            </size>
-                           </property>
-                           <property name="statusTip">
-                            <string/>
-                           </property>
-                           <property name="styleSheet">
-                            <string notr="true"/>
-                           </property>
-                           <property name="text">
-                            <string/>
-                           </property>
-                           <property name="iconSize">
-                            <size>
-                             <width>20</width>
-                             <height>20</height>
-                            </size>
-                           </property>
-                           <property name="shortcut">
-                            <string>PgUp</string>
-                           </property>
-                           <property name="toolButtonStyle">
-                            <enum>Qt::ToolButtonStyle::ToolButtonTextUnderIcon</enum>
-                           </property>
-                           <property name="Func" stdset="0">
-                            <string>Jogging</string>
-                           </property>
-                          </widget>
-                         </item>
-                         <item row="4" column="6">
-                          <widget class="QToolButton" name="tbHoldZMinus">
-                           <property name="sizePolicy">
-                            <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
-                             <horstretch>0</horstretch>
-                             <verstretch>0</verstretch>
-                            </sizepolicy>
-                           </property>
-                           <property name="maximumSize">
-                            <size>
-                             <width>16777215</width>
-                             <height>10</height>
-                            </size>
-                           </property>
-                           <property name="statusTip">
-                            <string/>
-                           </property>
-                           <property name="styleSheet">
-                            <string notr="true"/>
-                           </property>
-                           <property name="text">
-                            <string/>
-                           </property>
-                           <property name="iconSize">
-                            <size>
-                             <width>20</width>
-                             <height>20</height>
-                            </size>
-                           </property>
-                           <property name="shortcut">
-                            <string>PgDown</string>
-                           </property>
-                           <property name="toolButtonStyle">
-                            <enum>Qt::ToolButtonStyle::ToolButtonTextUnderIcon</enum>
-                           </property>
-                           <property name="Func" stdset="0">
-                            <string>Jogging</string>
-                           </property>
-                          </widget>
-                         </item>
                          <item row="0" column="7">
                           <widget class="QToolButton" name="pbContinuous4Plus">
                            <property name="sizePolicy">
@@ -11880,9 +10494,6 @@ QToolButton[Func='Jogging']
                            </property>
                            <property name="statusTip">
                             <string/>
-                           </property>
-                           <property name="styleSheet">
-                            <string notr="true"/>
                            </property>
                            <property name="text">
                             <string/>
@@ -11924,9 +10535,6 @@ QToolButton[Func='Jogging']
                            <property name="statusTip">
                             <string/>
                            </property>
-                           <property name="styleSheet">
-                            <string notr="true"/>
-                           </property>
                            <property name="text">
                             <string/>
                            </property>
@@ -11966,9 +10574,6 @@ QToolButton[Func='Jogging']
                            </property>
                            <property name="statusTip">
                             <string/>
-                           </property>
-                           <property name="styleSheet">
-                            <string notr="true"/>
                            </property>
                            <property name="text">
                             <string/>
@@ -12010,9 +10615,6 @@ QToolButton[Func='Jogging']
                            <property name="statusTip">
                             <string/>
                            </property>
-                           <property name="styleSheet">
-                            <string notr="true"/>
-                           </property>
                            <property name="text">
                             <string/>
                            </property>
@@ -12052,9 +10654,6 @@ QToolButton[Func='Jogging']
                            </property>
                            <property name="statusTip">
                             <string/>
-                           </property>
-                           <property name="styleSheet">
-                            <string notr="true"/>
                            </property>
                            <property name="text">
                             <string/>
@@ -12096,9 +10695,6 @@ QToolButton[Func='Jogging']
                            <property name="statusTip">
                             <string/>
                            </property>
-                           <property name="styleSheet">
-                            <string notr="true"/>
-                           </property>
                            <property name="text">
                             <string/>
                            </property>
@@ -12110,46 +10706,6 @@ QToolButton[Func='Jogging']
                            </property>
                            <property name="shortcut">
                             <string>Shift+W</string>
-                           </property>
-                           <property name="toolButtonStyle">
-                            <enum>Qt::ToolButtonStyle::ToolButtonTextUnderIcon</enum>
-                           </property>
-                           <property name="Func" stdset="0">
-                            <string>Jogging</string>
-                           </property>
-                          </widget>
-                         </item>
-                         <item row="0" column="2">
-                          <widget class="QToolButton" name="tbHoldYPlus">
-                           <property name="sizePolicy">
-                            <sizepolicy hsizetype="Fixed" vsizetype="Fixed">
-                             <horstretch>0</horstretch>
-                             <verstretch>0</verstretch>
-                            </sizepolicy>
-                           </property>
-                           <property name="maximumSize">
-                            <size>
-                             <width>16777215</width>
-                             <height>10</height>
-                            </size>
-                           </property>
-                           <property name="statusTip">
-                            <string/>
-                           </property>
-                           <property name="styleSheet">
-                            <string notr="true"/>
-                           </property>
-                           <property name="text">
-                            <string/>
-                           </property>
-                           <property name="iconSize">
-                            <size>
-                             <width>20</width>
-                             <height>20</height>
-                            </size>
-                           </property>
-                           <property name="shortcut">
-                            <string>Up</string>
                            </property>
                            <property name="toolButtonStyle">
                             <enum>Qt::ToolButtonStyle::ToolButtonTextUnderIcon</enum>
@@ -12175,41 +10731,6 @@ QToolButton[Func='Jogging']
                           <width>16777215</width>
                           <height>30</height>
                          </size>
-                        </property>
-                        <property name="styleSheet">
-                         <string notr="true">QFrame
-{
-	background: #262629;
-	border-radius:0px;
-}
-
-QRadioButton {
-    background-color: #434347;
-    padding: 5px;
-	 width:30px;
-    border: 1px solid #646469;
-	color: #D0D0D1;
-}
-
-QRadioButton::indicator {
-    width: 0px;
-    height: 0px;
-}
-
-QRadioButton:checked {
-    background-color: #646469;
-    border-color: #646469;
-    color: white;
-}
-
-QRadioButton:hover {
-    border-color: #2196F3;
-}
-
-QRadioButton:disabled {
-    background-color: #D0D0D0;
-    color: #B0B0B0;
-}</string>
                         </property>
                         <property name="frameShape">
                          <enum>QFrame::Shape::StyledPanel</enum>
@@ -12362,12 +10883,6 @@ QRadioButton:disabled {
                       </property>
                       <item>
                        <widget class="QFrame" name="frame">
-                        <property name="styleSheet">
-                         <string notr="true">QLabel
-{
-	padding-left: 6px;
-}</string>
-                        </property>
                         <layout class="QHBoxLayout" name="horizontalLayout_12">
                          <property name="leftMargin">
                           <number>1</number>
@@ -12417,13 +10932,6 @@ QRadioButton:disabled {
                           <width>0</width>
                           <height>50</height>
                          </size>
-                        </property>
-                        <property name="styleSheet">
-                         <string notr="true">QFrame
-{
-	border-radius:0px;
-	background: #262629;
-}</string>
                         </property>
                         <property name="frameShape">
                          <enum>QFrame::Shape::StyledPanel</enum>
@@ -12591,9 +11099,6 @@ QRadioButton:disabled {
                          </item>
                          <item row="2" column="2">
                           <widget class="QLabel" name="label_32">
-                           <property name="styleSheet">
-                            <string notr="true">color: rgb(95, 95, 95);</string>
-                           </property>
                            <property name="text">
                             <string>mm/s2</string>
                            </property>
@@ -12601,9 +11106,6 @@ QRadioButton:disabled {
                          </item>
                          <item row="1" column="2">
                           <widget class="QLabel" name="label_30">
-                           <property name="styleSheet">
-                            <string notr="true">color: rgb(95, 95, 95);</string>
-                           </property>
                            <property name="text">
                             <string>mm/s</string>
                            </property>
@@ -12624,9 +11126,6 @@ QRadioButton:disabled {
                          </item>
                          <item row="1" column="5">
                           <widget class="QLabel" name="label_63">
-                           <property name="styleSheet">
-                            <string notr="true">color: rgb(95, 95, 95);</string>
-                           </property>
                            <property name="text">
                             <string>mm/s</string>
                            </property>
@@ -12650,9 +11149,6 @@ QRadioButton:disabled {
                          </item>
                          <item row="2" column="5">
                           <widget class="QLabel" name="label_117">
-                           <property name="styleSheet">
-                            <string notr="true">color: rgb(95, 95, 95);</string>
-                           </property>
                            <property name="text">
                             <string>mm/s</string>
                            </property>
@@ -12688,9 +11184,6 @@ QRadioButton:disabled {
                          </item>
                          <item row="3" column="2">
                           <widget class="QLabel" name="label_64">
-                           <property name="styleSheet">
-                            <string notr="true">color: rgb(95, 95, 95);</string>
-                           </property>
                            <property name="text">
                             <string>mm/s3</string>
                            </property>
@@ -12723,19 +11216,6 @@ QRadioButton:disabled {
                        <height>100</height>
                       </size>
                      </property>
-                     <property name="styleSheet">
-                      <string notr="true">#frame_23, #robotTitile
-{
-	border-radius: 0px;
-}
-
-#frame_12
-{	
-	border: 1px solid rgb(20, 20, 20);
-}
-
-</string>
-                     </property>
                      <property name="frameShape">
                       <enum>QFrame::Shape::StyledPanel</enum>
                      </property>
@@ -12765,9 +11245,6 @@ QRadioButton:disabled {
                           <width>16777215</width>
                           <height>40</height>
                          </size>
-                        </property>
-                        <property name="styleSheet">
-                         <string notr="true"/>
                         </property>
                         <property name="frameShape">
                          <enum>QFrame::Shape::StyledPanel</enum>
@@ -12825,27 +11302,6 @@ QRadioButton:disabled {
                       </item>
                       <item>
                        <widget class="QFrame" name="frame_35">
-                        <property name="styleSheet">
-                         <string notr="true">QFrame
-{
-	
-	background: #262629;
-}
-
-QLabel
-{
-	background-color: transparent;
-}
-
-QGroupBox
-{
-	background-color: transparent;
-	border-radius: 5px;
-	border: 1px solid #4A4A4F;
-	
-	color: rgb(219, 219, 220);
-}</string>
-                        </property>
                         <property name="frameShape">
                          <enum>QFrame::Shape::StyledPanel</enum>
                         </property>
@@ -12868,7 +11324,7 @@ QGroupBox
                             <item>
                              <layout class="QVBoxLayout" name="verticalLayout_6">
                               <item>
-                               <widget class="QPushButton" name="pbPump">
+                               <widget class="ConfirmedToggleButton" name="pbPump">
                                 <property name="minimumSize">
                                  <size>
                                   <width>100</width>
@@ -12979,14 +11435,6 @@ QGroupBox
                                 <bold>false</bold>
                                </font>
                               </property>
-                              <property name="styleSheet">
-                               <string notr="true">#gbGripper
-{	
-	background-color: #4A4A4F;
-	border-radius:5px;
-}
-</string>
-                              </property>
                               <layout class="QGridLayout" name="gridLayout_13">
                                <property name="leftMargin">
                                 <number>6</number>
@@ -13052,13 +11500,6 @@ QGroupBox
                                    </property>
                                    <property name="autoFillBackground">
                                     <bool>false</bool>
-                                   </property>
-                                   <property name="styleSheet">
-                                    <string notr="true">QPushButton
-{
-	
-	background-color: rgb(49, 149, 239);
-}</string>
                                    </property>
                                    <property name="text">
                                     <string>Grip</string>
@@ -13784,7 +12225,7 @@ QGroupBox
                                 </widget>
                                </item>
                                <item row="0" column="0">
-                                <widget class="QPushButton" name="pbPumpX3">
+                                <widget class="ConfirmedToggleButton" name="pbPumpX3">
                                  <property name="minimumSize">
                                   <size>
                                    <width>100</width>
@@ -13845,19 +12286,6 @@ QGroupBox
                        <height>100</height>
                       </size>
                      </property>
-                     <property name="styleSheet">
-                      <string notr="true">#frame_23, #robotTitile
-{
-	border-radius: 0px;
-}
-
-#frame_12
-{	
-	border: 1px solid rgb(20, 20, 20);
-}
-
-</string>
-                     </property>
                      <property name="frameShape">
                       <enum>QFrame::Shape::StyledPanel</enum>
                      </property>
@@ -13887,9 +12315,6 @@ QGroupBox
                           <width>16777215</width>
                           <height>40</height>
                          </size>
-                        </property>
-                        <property name="styleSheet">
-                         <string notr="true"/>
                         </property>
                         <property name="frameShape">
                          <enum>QFrame::Shape::StyledPanel</enum>
@@ -13938,27 +12363,6 @@ QGroupBox
                       </item>
                       <item>
                        <widget class="QFrame" name="frame_37">
-                        <property name="styleSheet">
-                         <string notr="true">QFrame
-{
-	
-	background: #262629;
-}
-
-QLabel
-{
-	background-color: transparent;
-}
-
-QGroupBox
-{
-	background-color: transparent;
-	border-radius: 5px;
-	border: 1px solid #4A4A4F;
-	
-	color: rgb(219, 219, 220);
-}</string>
-                        </property>
                         <property name="frameShape">
                          <enum>QFrame::Shape::StyledPanel</enum>
                         </property>
@@ -13979,9 +12383,6 @@ QGroupBox
                              <width>16777215</width>
                              <height>16777215</height>
                             </size>
-                           </property>
-                           <property name="styleSheet">
-                            <string notr="true"/>
                            </property>
                            <layout class="QGridLayout" name="gridLayout_20">
                             <property name="leftMargin">
@@ -15707,17 +14108,6 @@ QGroupBox
               </layout>
              </widget>
              <widget class="QWidget" name="ConveyorTab">
-              <property name="styleSheet">
-               <string notr="true">QWidget#ConveyorTab
-{
-	background-color: #1E1E20;
-}
-
-QLabel
-{	
-	color: #D0D0D1;
-}</string>
-              </property>
               <attribute name="title">
                <string>Conveyor</string>
               </attribute>
@@ -15832,14 +14222,6 @@ QLabel
                    <height>40</height>
                   </size>
                  </property>
-                 <property name="styleSheet">
-                  <string notr="true">QFrame
-{
-
-	background-color: rgb(51, 51, 55);
-	border: none;
-}</string>
-                 </property>
                  <property name="frameShape">
                   <enum>QFrame::Shape::StyledPanel</enum>
                  </property>
@@ -15914,19 +14296,6 @@ QLabel
                </item>
                <item>
                 <widget class="QFrame" name="fConveyorX">
-                 <property name="styleSheet">
-                  <string notr="true">QFrame
-{	
-	background: #262629;
-	border: none;
-}
-
-QPushButton
-{
-	padding-left: 10px;
-	padding-right: 10px;
-}</string>
-                 </property>
                  <layout class="QGridLayout" name="gridLayout_7" rowstretch="0,0,0,0,0">
                   <property name="leftMargin">
                    <number>10</number>
@@ -16308,13 +14677,6 @@ QPushButton
                </item>
                <item>
                 <widget class="QFrame" name="fConveyorXHub">
-                 <property name="styleSheet">
-                  <string notr="true">QFrame
-{	
-	background: #262629;
-	border: none;
-}</string>
-                 </property>
                  <layout class="QGridLayout" name="gridLayout_18" rowstretch="0,0,0,0,0">
                   <property name="leftMargin">
                    <number>10</number>
@@ -16419,9 +14781,6 @@ QPushButton
                       <bold>false</bold>
                       <kerning>true</kerning>
                      </font>
-                    </property>
-                    <property name="styleSheet">
-                     <string notr="true"/>
                     </property>
                     <item>
                      <property name="text">
@@ -16575,9 +14934,6 @@ QPushButton
                       <kerning>true</kerning>
                      </font>
                     </property>
-                    <property name="styleSheet">
-                     <string notr="true"/>
-                    </property>
                     <item>
                      <property name="text">
                       <string>Continuous</string>
@@ -16646,9 +15002,6 @@ QPushButton
                       <kerning>true</kerning>
                      </font>
                     </property>
-                    <property name="styleSheet">
-                     <string notr="true"/>
-                    </property>
                     <item>
                      <property name="text">
                       <string>Continuous</string>
@@ -16711,13 +15064,6 @@ QPushButton
                </item>
                <item>
                 <widget class="QFrame" name="fConveyorCustom">
-                 <property name="styleSheet">
-                  <string notr="true">QFrame
-{	
-	background: #262629;
-	border: none;
-}</string>
-                 </property>
                  <layout class="QGridLayout" name="gridLayout_39" rowstretch="0,0,0,0,0">
                   <property name="leftMargin">
                    <number>10</number>
@@ -17068,17 +15414,6 @@ QPushButton
               </layout>
              </widget>
              <widget class="QWidget" name="EncoderTab">
-              <property name="styleSheet">
-               <string notr="true">QWidget#EncoderTab
-{
-	background-color: #1E1E20;
-}
-
-QLabel
-{	
-	color: #D0D0D1;
-}</string>
-              </property>
               <attribute name="title">
                <string>Encoder</string>
               </attribute>
@@ -17176,12 +15511,6 @@ QLabel
                    <height>0</height>
                   </size>
                  </property>
-                 <property name="styleSheet">
-                  <string notr="true">QFrame
-{
-	border: 1px solid rgb(20, 20, 20);
-}</string>
-                 </property>
                  <property name="frameShape">
                   <enum>QFrame::Shape::StyledPanel</enum>
                  </property>
@@ -17211,14 +15540,6 @@ QLabel
                       <width>16777215</width>
                       <height>40</height>
                      </size>
-                    </property>
-                    <property name="styleSheet">
-                     <string notr="true">QFrame
-{
-	
-	background-color: rgb(51, 51, 55);
-	border: none;
-}</string>
                     </property>
                     <property name="frameShape">
                      <enum>QFrame::Shape::StyledPanel</enum>
@@ -17305,27 +15626,6 @@ QLabel
                   </item>
                   <item>
                    <widget class="QFrame" name="frame_44">
-                    <property name="styleSheet">
-                     <string notr="true">QFrame
-{	
-	background: #262629;
-	border: none;
-}
-
-QLabel
-{
-	background-color: transparent;
-}
-
-QGroupBox
-{
-	background-color: transparent;
-	border-radius: 5px;
-	border: 1px solid #4A4A4F;
-	
-	color: rgb(219, 219, 220);
-}</string>
-                    </property>
                     <property name="frameShape">
                      <enum>QFrame::Shape::StyledPanel</enum>
                     </property>
@@ -17599,14 +15899,6 @@ QGroupBox
                    <height>16777215</height>
                   </size>
                  </property>
-                 <property name="styleSheet">
-                  <string notr="true">QFrame
-{
-
-	background-color: rgb(51, 51, 55);
-	border: none;
-}</string>
-                 </property>
                  <property name="frameShape">
                   <enum>QFrame::Shape::StyledPanel</enum>
                  </property>
@@ -17643,9 +15935,6 @@ QGroupBox
                       <height>25</height>
                      </size>
                     </property>
-                    <property name="styleSheet">
-                     <string notr="true">padding: 6px;</string>
-                    </property>
                     <property name="text">
                      <string>Scheduler</string>
                     </property>
@@ -17653,27 +15942,6 @@ QGroupBox
                   </item>
                   <item>
                    <widget class="QFrame" name="frame_47">
-                    <property name="styleSheet">
-                     <string notr="true">QFrame
-{	
-	background: #262629;
-	border: none;
-}
-
-QLabel
-{
-	background-color: transparent;
-}
-
-QGroupBox
-{
-	background-color: transparent;
-	border-radius: 5px;
-	border: 1px solid #4A4A4F;
-	
-	color: rgb(219, 219, 220);
-}</string>
-                    </property>
                     <property name="frameShape">
                      <enum>QFrame::Shape::StyledPanel</enum>
                     </property>
@@ -17779,18 +16047,6 @@ QGroupBox
               </layout>
              </widget>
              <widget class="QWidget" name="SliderTab">
-              <property name="styleSheet">
-               <string notr="true">QWidget#SliderTab
-{
-	background-color: #1E1E20;
-}
-
-QLabel
-{
-	border: none;
-	color: #D0D0D1;
-}</string>
-              </property>
               <attribute name="title">
                <string>Slider</string>
               </attribute>
@@ -17894,17 +16150,6 @@ QLabel
                    <height>0</height>
                   </size>
                  </property>
-                 <property name="styleSheet">
-                  <string notr="true">QFrame#frame_48
-{
-	border: 1px solid rgb(20, 20, 20);
-}
-
-QPushButton
-{
-	padding: 5px;
-}</string>
-                 </property>
                  <property name="frameShape">
                   <enum>QFrame::Shape::StyledPanel</enum>
                  </property>
@@ -17934,14 +16179,6 @@ QPushButton
                       <width>16777215</width>
                       <height>40</height>
                      </size>
-                    </property>
-                    <property name="styleSheet">
-                     <string notr="true">QFrame
-{
-	
-	background-color: rgb(51, 51, 55);
-	border: none;
-}</string>
                     </property>
                     <property name="frameShape">
                      <enum>QFrame::Shape::StyledPanel</enum>
@@ -18199,17 +16436,6 @@ QPushButton
               </layout>
              </widget>
              <widget class="QWidget" name="MCUTab">
-              <property name="styleSheet">
-               <string notr="true">QWidget#MCUTab
-{
-	background-color: #1E1E20;
-}
-
-QLabel
-{	
-	color: #D0D0D1;
-}</string>
-              </property>
               <attribute name="title">
                <string>External Device</string>
               </attribute>
@@ -18328,13 +16554,6 @@ QLabel
                </item>
                <item>
                 <widget class="QTextEdit" name="teReceiveFromMCU">
-                 <property name="styleSheet">
-                  <string notr="true">background-color: #17171A;
-color: #E6E6E8;
-border: 1px solid #45454B;
-border-radius: 4px;
-padding: 6px;</string>
-                 </property>
                  <property name="readOnly">
                   <bool>true</bool>
                  </property>
@@ -18420,7 +16639,7 @@ padding: 6px;</string>
   </action>
   <action name="actionBaudrate">
    <property name="text">
-    <string>Baudrate</string>
+    <string>Baud rate</string>
    </property>
   </action>
   <action name="actionScale">
@@ -18431,6 +16650,11 @@ padding: 6px;</string>
  </widget>
  <layoutdefault spacing="6" margin="11"/>
  <customwidgets>
+  <customwidget>
+   <class>ConfirmedToggleButton</class>
+   <extends>QPushButton</extends>
+   <header>ConfirmedToggleButton.h</header>
+  </customwidget>
   <customwidget>
    <class>ElidedLabel</class>
    <extends>QLabel</extends>

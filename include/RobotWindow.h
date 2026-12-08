@@ -1,6 +1,8 @@
 #ifndef ROBOTWINDOW_H
 #define ROBOTWINDOW_H
 
+class YoloDetectorPanel;
+
 // ========== SYSTEM INCLUDES ==========
 class MouseJogPanel;
 
@@ -123,6 +125,7 @@ class PluginManager;
 class QGroupBox;
 class QToolButton;
 class QTabBar;
+struct ActivityEntry;
 class DevicePillBar;
 
 namespace Ui {
@@ -138,6 +141,7 @@ class RobotWindow : public QMainWindow
 	Q_OBJECT
 
 public:
+    QString editYoloDatasetAt(const QString& path, bool collect = false);
     // ========== CONSTRUCTORS/DESTRUCTORS ==========
     explicit RobotWindow(QWidget *parent = 0, QString projectName = "project0");
     ~RobotWindow();
@@ -233,6 +237,7 @@ public:
     bool isLoadingSettings = false;
     bool isCameraLoaded = false;  // Track camera state internally
     
+    QString openActivityTarget(const ActivityEntry& entry);
     QString ProjectName = "project0";
     QString serverEndpoint() const { return m_serverEndpoint; }
     // Phone access of this project, as last reported by its web server.
@@ -590,6 +595,7 @@ private:
     void setTrackingEncoder(int target, const QString& encoder);
     QString sceneVisionKey() const;
     void openDetectorTools();
+    void openYoloDataset(bool collect);
     void refreshDetectorToolProfile();
     void refreshSceneVision();
     enum class SceneMappingKind { LegacyAffine, Similarity, Homography };
@@ -599,6 +605,7 @@ private:
     void invalidateSceneVision();
     QString m_liveVisionCamera, m_liveIndustrialCamera;
     QWidget* m_cameraDevicePage = nullptr;
+    QLabel* m_usbDevicePreview = nullptr;
     QPointer<QWidget> m_industrialCameraPanel;
     QComboBox* m_detectorCamera = nullptr;
     QLabel *m_cameraDeviceState = nullptr, *m_calibrationCamera = nullptr;
@@ -627,7 +634,9 @@ private:
     QTabBar* m_detectorObjectModes = nullptr;
     QWidget* m_detectedObjectsPane = nullptr;
     QTableWidget* m_detectedObjectsTable = nullptr;
-    QToolButton* m_liveDetectionsButton = nullptr;
+    QBoxLayout* m_detectorFooter = nullptr;
+    QToolButton* m_frameAction = nullptr;
+    QLabel* m_frameState = nullptr;
     QLabel* m_detectedObjectsStatus = nullptr;
     DetectorViewFrame m_latestDetectorView;
     QList<QPolygonF> m_displayedDetectorOutlines;
@@ -653,6 +662,7 @@ private:
     QString m_detectorTrackingHealth;
     QString detectorInput() const;
     bool selectDetectorSource(const QString& id);
+    void selectFirstCameraIfUnset(const QString& id);
     int detectorTrackingTarget() const;
     bool detectorHasLiveInput() const;
     void refreshDetectorTrackingTargets();
@@ -675,9 +685,16 @@ private:
     void migrateDetectorCalibration(const QString& key, const QString& id);
     void connectCameraDevice();
     void openUsbCamera(const QString& id, int index, int backend, const QString& native, bool restoring);
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+    void connectSavedUsbCamera(const QString& id, const QString& native, bool restoring);
+#endif
     void reportCameraConnectionError(const QString& id, const QString& reason);
     void disconnectLocalCamera();
     void updateCameraProfile();
+    void logProjectActivity(const QString& message);
+    void recordDeviceError(const QString& device, const QString& message);
+    void recordScriptErrors(int worker, const QString& source, const QList<GScriptDiagnostic>& diagnostics, bool validation = false);
+    QHash<int, QStringList> m_activityValidationErrors;
     void selectInventoryDevice(const QString& id);
     QComboBox* deviceSelector(int type) const;
     void updateConnectionSummary(const QString& id, const QString& port);
@@ -694,12 +711,15 @@ private:
     bool saveGeometryVariable(const QString& category, const QString& name, const QVariant& value,
                               const QVariantMap& details = {});
     class HomographyEditorState;
-    HomographyEditorState* createHomographyEditor(QWidget* pane, QComboBox* method, QDialog* quickDialog);
+    QStackedWidget* m_visionWorkspace = nullptr;
+    HomographyEditorState* createHomographyEditor(QWidget* pane, QComboBox* method);
+    void closeDetectorXYCalibration();
     bool mappingInputAvailable(const HomographyEditorState* editor) const;
     bool mappingFrameIsCurrent(const HomographyEditorState* editor) const;
     void restoreCalibrationPreview(HomographyEditorState* editor);
     void captureGeometryImage(HomographyEditorState* editor);
     void solveGeometryDraft(HomographyEditorState* editor);
+    bool restoreGeometryInputs(HomographyEditorState* editor);
     void refreshGeometryCheck(HomographyEditorState* editor);
     void applyGeometryMapping(HomographyEditorState* editor);
     void refreshHomographyEditor();
@@ -780,7 +800,7 @@ private:
     void updateIndustrialCameraAvailability();
     QString resolveExternalVisionFile(const QString& relativePath) const;
     void setExternalVisionStatus(const QString& state, const QString& detail,
-                                 const QString& color);
+                                 const QString& statusRole);
     QString selectedDeviceName(int deviceType) const;
     bool submitManualDeviceCommand(const QString& commandLine,
                                    const QString& owner = QStringLiteral("manual/ui"));
@@ -813,7 +833,7 @@ private:
     ImagePipelineController* m_imagePipelineController = nullptr;
     DeviceCommandBroker* m_deviceCommandBroker = nullptr;
     RemoteControlApi* m_remoteControl = nullptr;
-    QSet<QString> m_localJogDevices;
+    QString m_localJogDevice;
     QSet<QString> m_connectedBrokerTransports;
     CellSupervisor* m_cellSupervisor = nullptr;
     QHash<QString, QMatrix> m_mappingMatrices;
@@ -834,6 +854,8 @@ private:
     QString industrialCameraBackendStatus;
     MouseJogPanel* m_mouseJog = nullptr;
     bool m_selectedRobotConnected = false;
+    QHash<QString, bool> m_confirmedVacuum;
+    void updateVacuumControls();
 
     // Responsive application shell
     QToolButton* m_deviceDockToggle = nullptr;
@@ -907,7 +929,9 @@ private:
     int gscriptWatchDocumentRevision = -1;
     QList<GScriptDiagnostic> gscriptDiagnostics;
 
-    // External Vision/DXV1 status panel
+    // External Vision/DXV2 status panel
+    bool externalVisionConnected = false;
+    YoloDetectorPanel* m_yoloPanel = nullptr;
     QLabel* externalVisionStatusLabel = nullptr;
     QLabel* externalVisionMetricsLabel = nullptr;
     QLineEdit* externalVisionPythonEdit = nullptr;

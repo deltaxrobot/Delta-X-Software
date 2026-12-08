@@ -1,9 +1,11 @@
 #include <QtTest>
+#include <opencv2/imgcodecs.hpp>
 #include <QTcpSocket>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSignalSpy>
+#include <QProcess>
 
 #include "SocketConnectionManager.h"
 
@@ -11,7 +13,7 @@ namespace {
 QByteArray framed(const QJsonObject& object)
 {
     const QByteArray payload = QJsonDocument(object).toJson(QJsonDocument::Compact);
-    return "DXV1 " + QByteArray::number(payload.size()) + "\n" + payload;
+    return "DXV2 " + QByteArray::number(payload.size()) + " 0\n" + payload;
 }
 
 QJsonObject detections(quint64 frameId, quint64 requestId, int trackingId)
@@ -29,6 +31,8 @@ QJsonObject detections(quint64 frameId, quint64 requestId, int trackingId)
 
     QJsonObject root;
     root.insert("type", "objects");
+    root.insert("protocol", "DXV2");
+    root.insert("schemaVersion", 2);
     root.insert("coordinateSpace", "image");
     root.insert("frameId", QString::number(frameId));
     root.insert("requestId", QString::number(requestId));
@@ -36,6 +40,25 @@ QJsonObject detections(quint64 frameId, quint64 requestId, int trackingId)
     root.insert("list", QJsonArray{item});
     return root;
 }
+
+void registerDetector(SocketConnectionManager& manager, QTcpSocket& socket,
+                      QByteArray hello = "ExternalVision DXV2\n")
+{
+    QSignalSpy registered(&manager, &SocketConnectionManager::externalVisionStatusChanged);
+    socket.write(hello);
+    QTRY_COMPARE_WITH_TIMEOUT(registered.size(), 1, 2000);
+}
+
+void sendFrame(SocketConnectionManager& manager, quint64 frameId, quint64 requestId, int target)
+{
+    VisionFrame frame;
+    frame.frameId = frameId;
+    frame.requestId = requestId;
+    frame.trackingId = target;
+    frame.image = cv::Mat::zeros(8, 12, CV_8UC3);
+    manager.sendVisionFrame(frame);
+}
+
 }
 
 class SocketVisionProtocolTest : public QObject
@@ -47,9 +70,13 @@ private slots:
     void coalescedFramesRemainSeparate();
     void framedMessageRequiresCorrelationMetadata();
     void previewReplyMustUseUncorrelatedRequestId();
-    void outgoingFrameUsesCorrelatedDxv1();
+    void outgoingFrameUsesCorrelatedDxv2();
+    void retiredFramesAndErrorsReleaseExactlyOneSlot();
+    void stalledWorkerDisconnectsAndNewSessionStartsClean();
     void frameSendFailsWithoutDetector();
     void secondDetectorIsRejected();
+    void unsupportedVersionAndUnexpectedResultBodyAreRejected();
+    void pythonYoloReconnectsAndKeepsFrameIdentity();
     void legacyRemoteExecutionIsDisabledByDefault();
     void webControlRejectsUnpairedAndCrossOriginRequests();
     void webControlPairsOnceAndRevokesSession();
@@ -154,6 +181,12 @@ void SocketVisionProtocolTest::feederServesTabletAssetsWithoutPairing()
     const auto style = get("/feeder/feeder.css");
     QVERIFY(style.startsWith("HTTP/1.1 200"));
     QVERIFY(style.contains("Content-Type: text/css"));
+    QVERIFY(chooser.contains("/web/control-theme.css"));
+    QVERIFY(style.contains("control-theme.css"));
+    const auto theme = get("/web/control-theme.css");
+    QVERIFY(theme.startsWith("HTTP/1.1 200"));
+    QVERIFY(theme.contains("Content-Type: text/css"));
+    QVERIFY(theme.contains("prefers-color-scheme: dark"));
     for (const QByteArray& path : {QByteArray("/feeder/feeder-physics.mjs"),
                                   QByteArray("/feeder/feeder-view.mjs"),
                                   QByteArray("/feeder/vendor/cannon-es-0.20.0.mjs")}) {
@@ -351,7 +384,23 @@ void SocketVisionProtocolTest::splitPrefixAndPayloadAreReassembled()
     QTRY_VERIFY(client.bytesAvailable() > 0);
     client.readAll();
 
-    const QByteArray wire = QByteArray("ExternalScript\n") + framed(detections(41, 9001, 2));
+    registerDetector(manager, client);
+    sendFrame(manager, 41, 9001, 2);
+    auto reply = detections(41, 9001, 2);
+    auto item = reply.value("list").toArray().first().toObject();
+    const QPolygonF quad{{6, 9}, {14, 4}, {18, 12}, {10, 17}};
+    QJsonArray corners;
+    for (const auto& point : quad)
+        corners.append(QJsonArray{point.x(), point.y()});
+    item.insert("corners", corners);
+    item.insert("heading", QJsonObject{{"tail", QJsonArray{11, 15}}, {"head", QJsonArray{11, 5}}});
+    reply.insert("list", QJsonArray{item});
+    auto excluded = item;
+    excluded.remove("corners");
+    excluded.insert("outline", QJsonArray{QJsonArray{4, 6}, QJsonArray{9, 7}, QJsonArray{5, 11}});
+    excluded.insert("reason", "Hole unclear");
+    reply.insert("measurementRejected", QJsonArray{excluded});
+    const QByteArray wire = framed(reply);
     client.write(wire.left(3));
     QVERIFY(client.waitForBytesWritten(1000));
     QTest::qWait(10);
@@ -368,6 +417,13 @@ void SocketVisionProtocolTest::splitPrefixAndPayloadAreReassembled()
     QCOMPARE(result.trackingId, 2);
     QCOMPARE(result.objects.size(), 1);
     QCOMPARE(result.objects.first().confidence, 0.93);
+    QCOMPARE(result.previewRejected.size(), 1);
+    QCOMPARE(result.previewRejected.first().rejectionReason, QStringLiteral("Hole unclear"));
+    QCOMPARE(result.previewRejected.first().imageCorners.size(), 3);
+    QCOMPARE(result.objects.first().imageCorners, quad);
+    QVERIFY(result.objects.first().angleDirected);
+    QCOMPARE(result.objects.first().imageHeading, QLineF(11, 15, 11, 5));
+    QCOMPARE(result.objects.first().angle, 270.0);
     QCOMPARE(result.objects.first().label, QStringLiteral("product-A"));
     QCOMPARE(result.objects.first().externalId, QStringLiteral("det-7"));
 }
@@ -382,11 +438,16 @@ void SocketVisionProtocolTest::coalescedFramesRemainSeparate()
     QTRY_VERIFY(client.bytesAvailable() > 0);
     client.readAll();
 
-    client.write(framed(detections(51, 101, 0)) + framed(detections(52, 102, 0)));
-    QVERIFY(client.waitForBytesWritten(1000));
-    QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 2, 2000);
-    QCOMPARE(qvariant_cast<VisionDetections>(spy.at(0).at(0)).frameId, quint64(51));
-    QCOMPARE(qvariant_cast<VisionDetections>(spy.at(1).at(0)).frameId, quint64(52));
+    registerDetector(manager, client);
+    sendFrame(manager, 52, 102, 0);
+    QSignalSpy ignored(&manager, &SocketConnectionManager::externalVisionReplyIgnored);
+    QSignalSpy activity(&manager, &SocketConnectionManager::externalVisionResultReceived);
+    const auto reply = framed(detections(52, 102, 0));
+    client.write(framed(detections(51, 101, 0)) + reply + reply);
+    QTRY_COMPARE(ignored.count(), 2);
+    QCOMPARE(spy.count(), 1);
+    QCOMPARE(activity.count(), 1);
+    QCOMPARE(qvariant_cast<VisionDetections>(spy.first().at(0)).frameId, quint64(52));
 }
 
 void SocketVisionProtocolTest::framedMessageRequiresCorrelationMetadata()
@@ -400,6 +461,7 @@ void SocketVisionProtocolTest::framedMessageRequiresCorrelationMetadata()
     QTRY_VERIFY(client.bytesAvailable() > 0);
     client.readAll();
 
+    registerDetector(manager, client);
     QJsonObject missingMetadata = detections(60, 200, 1);
     missingMetadata.remove("requestId");
     client.write(framed(missingMetadata));
@@ -420,17 +482,30 @@ void SocketVisionProtocolTest::previewReplyMustUseUncorrelatedRequestId()
     QTRY_VERIFY(client.bytesAvailable() > 0);
     client.readAll();
 
-    client.write(framed(detections(61, 0, -1)));
+    registerDetector(manager, client);
+    sendFrame(manager, 61, 0, -1);
+    auto reply = detections(61, 0, -1);
+    reply.insert("previewRejected", reply.value("list"));
+    reply.insert("list", QJsonArray{});
+    QSignalSpy activity(&manager, &SocketConnectionManager::externalVisionResultReceived);
+    client.write(framed(reply));
     QVERIFY(client.waitForBytesWritten(1000));
     QTRY_COMPARE(received.size(), 1);
     const auto preview = qvariant_cast<VisionDetections>(received.first().at(0));
     QCOMPARE(preview.trackingId, -1);
     QCOMPARE(preview.requestId, quint64(0));
+    QVERIFY(preview.objects.isEmpty());
+    QCOMPARE(preview.previewRejected.size(), 1);
+    QCOMPARE(preview.previewRejected.first().label, QStringLiteral("product-A"));
+    QCOMPARE(preview.previewRejected.first().confidence, 0.93);
+    QCOMPARE(activity.size(), 1);
+    QCOMPARE(activity.first().at(3).toInt(), 0);
     client.write(framed(detections(62, 100, -1)));
     QVERIFY(client.waitForBytesWritten(1000));
     QTest::qWait(100);
     QCOMPARE(received.size(), 1);
     QCOMPARE(legacy.size(), 0);
+    sendFrame(manager, 64, 101, VisionFrame::DetectionRequest);
     client.write(framed(detections(63, 0, VisionFrame::DetectionRequest)) +
                  framed(detections(64, 101, VisionFrame::DetectionRequest)));
     QVERIFY(client.waitForBytesWritten(1000));
@@ -441,7 +516,7 @@ void SocketVisionProtocolTest::previewReplyMustUseUncorrelatedRequestId()
     QCOMPARE(legacy.size(), 0);
 }
 
-void SocketVisionProtocolTest::outgoingFrameUsesCorrelatedDxv1()
+void SocketVisionProtocolTest::outgoingFrameUsesCorrelatedDxv2()
 {
     SocketConnectionManager manager("127.0.0.1", 0);
     QSignalSpy statusSpy(&manager, &SocketConnectionManager::externalVisionStatusChanged);
@@ -451,9 +526,13 @@ void SocketVisionProtocolTest::outgoingFrameUsesCorrelatedDxv1()
     QVERIFY(client.waitForConnected(2000));
     QTRY_VERIFY(client.bytesAvailable() > 0);
     client.readAll();
-    client.write("ExternalVision DXV1\n");
+    client.write("ExternalVision DXV2\n");
     QVERIFY(client.waitForBytesWritten(1000));
     QTRY_COMPARE_WITH_TIMEOUT(statusSpy.count(), 1, 2000);
+
+    QTRY_VERIFY(client.bytesAvailable() > 0);
+    const QByteArray ready = client.readAll();
+    QVERIFY(ready.contains("\"type\":\"ready\""));
 
     VisionFrame frame;
     frame.frameId = 81;
@@ -468,17 +547,86 @@ void SocketVisionProtocolTest::outgoingFrameUsesCorrelatedDxv1()
     const QByteArray wire = client.readAll();
     const int newline = wire.indexOf('\n');
     QVERIFY(newline > 5);
-    QVERIFY(wire.left(newline).startsWith("DXV1 "));
-    bool lengthOk = false;
-    const int payloadLength = wire.mid(5, newline - 5).toInt(&lengthOk);
-    QVERIFY(lengthOk);
-    QCOMPARE(wire.size() - newline - 1, payloadLength);
-    const QJsonObject image = QJsonDocument::fromJson(wire.mid(newline + 1)).object();
+    QVERIFY(wire.left(newline).startsWith("DXV2 "));
+    const auto sizes = wire.left(newline).split(' ');
+    QCOMPARE(sizes.size(), 3);
+    const int jsonSize = sizes[1].toInt();
+    const int jpegSize = sizes[2].toInt();
+    QCOMPARE(wire.size(), newline + 1 + jsonSize + jpegSize);
+    const auto jpeg = wire.right(jpegSize);
+    QVERIFY(jpeg.startsWith(QByteArray::fromHex("ffd8")));
+    const auto decoded = cv::imdecode(std::vector<uchar>(jpeg.begin(), jpeg.end()), cv::IMREAD_COLOR);
+    QCOMPARE(decoded.cols, 12);
+    QCOMPARE(decoded.rows, 8);
+    const QJsonObject image = QJsonDocument::fromJson(wire.mid(newline + 1, jsonSize)).object();
+    QVERIFY(!image.contains("payload"));
+    QCOMPARE(image.value("schemaVersion").toInt(), 2);
     QCOMPARE(image.value("type").toString(), QStringLiteral("image"));
-    QCOMPARE(image.value("protocol").toString(), QStringLiteral("DXV1"));
+    QCOMPARE(image.value("protocol").toString(), QStringLiteral("DXV2"));
     QCOMPARE(image.value("frameId").toString(), QStringLiteral("81"));
     QCOMPARE(image.value("requestId").toString(), QStringLiteral("7001"));
     QCOMPARE(image.value("trackingId").toInt(), 3);
+}
+
+void SocketVisionProtocolTest::retiredFramesAndErrorsReleaseExactlyOneSlot()
+{
+    SocketConnectionManager manager("127.0.0.1", 0);
+    QTcpSocket client;
+    client.connectToHost(QHostAddress::LocalHost, manager.Server->serverPort());
+    QVERIFY(client.waitForConnected(2000));
+    registerDetector(manager, client);
+    QSignalSpy ignored(&manager, &SocketConnectionManager::externalVisionReplyIgnored);
+    QSignalSpy failed(&manager, &SocketConnectionManager::externalVisionFrameFailed);
+    QSignalSpy results(&manager, &SocketConnectionManager::externalDetectionsReceived);
+    QSignalSpy sent(&manager, &SocketConnectionManager::externalVisionFrameSent);
+    sendFrame(manager, 1, 0, -1);
+    manager.retireVisionFrame(1, 0, -1);
+    sendFrame(manager, 2, 0, -1);
+    QCOMPARE(sent.size(), 1);
+    QCOMPARE(failed.size(), 1);
+    client.write(framed(detections(1, 0, -1)));
+    QTRY_COMPARE(ignored.size(), 1);
+    QCOMPARE(results.size(), 0);
+
+    sendFrame(manager, 3, 7, VisionFrame::DetectionRequest);
+    auto error = detections(3, 7, VisionFrame::DetectionRequest);
+    error.remove("list");
+    error["type"] = "error";
+    error["message"] = "Model inference failed";
+    client.write(framed(error) + framed(error));
+    QTRY_COMPARE(ignored.size(), 2);
+    QCOMPARE(failed.size(), 2);
+    QCOMPARE(failed.last()[3].toString(), QString("Model inference failed"));
+    QCOMPARE(results.size(), 0);
+
+    sendFrame(manager, 4, 0, -1);
+    auto empty = detections(4, 0, -1);
+    empty["list"] = QJsonArray{};
+    client.write(framed(empty));
+    QTRY_COMPARE(results.size(), 1);
+    QVERIFY(results.first()[0].value<VisionDetections>().objects.isEmpty());
+}
+
+void SocketVisionProtocolTest::stalledWorkerDisconnectsAndNewSessionStartsClean()
+{
+    SocketConnectionManager manager("127.0.0.1", 0);
+    QTcpSocket stalled;
+    stalled.connectToHost(QHostAddress::LocalHost, manager.Server->serverPort());
+    QVERIFY(stalled.waitForConnected(2000));
+    registerDetector(manager, stalled);
+    sendFrame(manager, 1, 100, 0);
+    QTRY_COMPARE_WITH_TIMEOUT(stalled.state(), QAbstractSocket::UnconnectedState, 12000);
+    QTcpSocket replacement;
+    replacement.connectToHost(QHostAddress::LocalHost, manager.Server->serverPort());
+    QVERIFY(replacement.waitForConnected(2000));
+    registerDetector(manager, replacement);
+    QSignalSpy results(&manager, &SocketConnectionManager::externalDetectionsReceived);
+    QSignalSpy ignored(&manager, &SocketConnectionManager::externalVisionReplyIgnored);
+    sendFrame(manager, 2, 110, 0);
+    replacement.write(framed(detections(1, 100, 0)) + framed(detections(2, 110, 0)));
+    QTRY_COMPARE(results.size(), 1);
+    QCOMPARE(ignored.size(), 1);
+    QCOMPARE(results.first()[0].value<VisionDetections>().frameId, quint64(2));
 }
 
 void SocketVisionProtocolTest::frameSendFailsWithoutDetector()
@@ -495,6 +643,71 @@ void SocketVisionProtocolTest::frameSendFailsWithoutDetector()
     QVERIFY(failedSpy.takeFirst().at(3).toString().contains("not connected"));
 }
 
+void SocketVisionProtocolTest::pythonYoloReconnectsAndKeepsFrameIdentity()
+{
+    const auto python = qEnvironmentVariable("DELTAX_TEST_YOLO_PYTHON");
+    if (python.isEmpty())
+        QSKIP("Set DELTAX_TEST_YOLO_PYTHON to an interpreter with Ultralytics");
+    const auto script = QFINDTESTDATA("../../script-example/yolov8_detect.py");
+    const auto weights = QFINDTESTDATA("../../script-example/yolov8n.pt");
+    QVERIFY(!script.isEmpty() && !weights.isEmpty());
+    SocketConnectionManager manager("127.0.0.1", 0);
+    QSignalSpy sessions(&manager, &SocketConnectionManager::externalVisionStatusChanged);
+    QSignalSpy results(&manager, &SocketConnectionManager::externalDetectionsReceived);
+    QProcess worker;
+    worker.start(python, {"-B", script, "--model-path", weights, "--device", "cpu",
+                          "--host", "127.0.0.1", "--port", QString::number(manager.Server->serverPort()),
+                          "--retry-seconds", "0.2"});
+    QVERIFY(worker.waitForStarted());
+    QTRY_COMPARE_WITH_TIMEOUT(sessions.size(), 1, 30000);
+    constexpr quint64 firstId = (quint64(1) << 54) + 1;
+    sendFrame(manager, firstId, 0, -1);
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 1, 10000);
+    QCOMPARE(results.first()[0].value<VisionDetections>().frameId, firstId);
+    QVERIFY(results.first()[0].value<VisionDetections>().objects.isEmpty());
+    QCOMPARE(manager.clients.size(), 1);
+    manager.clients.first()->abort();
+    QTRY_COMPARE_WITH_TIMEOUT(sessions.size(), 3, 10000);
+    QCOMPARE(worker.state(), QProcess::Running);
+    QVERIFY(!sessions[1][0].toBool() && sessions[2][0].toBool());
+    sendFrame(manager, firstId + 1, firstId + 2, VisionFrame::DetectionRequest);
+    QTRY_COMPARE_WITH_TIMEOUT(results.size(), 2, 10000);
+    const auto list = results.last()[0].value<VisionDetections>();
+    QCOMPARE(list.frameId, firstId + 1);
+    QCOMPARE(list.requestId, firstId + 2);
+    QCOMPARE(list.trackingId, VisionFrame::DetectionRequest);
+    worker.terminate();
+    QVERIFY(worker.waitForFinished(5000));
+}
+
+void SocketVisionProtocolTest::unsupportedVersionAndUnexpectedResultBodyAreRejected()
+{
+    SocketConnectionManager manager("127.0.0.1", 0);
+    QSignalSpy sessions(&manager, &SocketConnectionManager::externalVisionStatusChanged);
+    QSignalSpy results(&manager, &SocketConnectionManager::externalDetectionsReceived);
+    QTcpSocket old;
+    old.connectToHost(QHostAddress::LocalHost, manager.Server->serverPort());
+    QTRY_VERIFY(old.canReadLine());
+    old.readLine();
+    old.write("ExternalVision DXV1\n");
+    QTRY_COMPARE(old.state(), QAbstractSocket::UnconnectedState);
+    QVERIFY(old.readAll().contains("ExternalVision DXV2"));
+    QCOMPARE(sessions.size(), 0);
+
+    QTcpSocket current;
+    current.connectToHost(QHostAddress::LocalHost, manager.Server->serverPort());
+    QTRY_VERIFY(current.canReadLine());
+    current.readLine();
+    current.write("ExternalVis");
+    QTest::qWait(10);
+    QCOMPARE(sessions.size(), 0);
+    current.write("ion DXV2\n");
+    QTRY_COMPARE(sessions.size(), 1);
+    current.write("DXV2 123 1\n");
+    QTRY_COMPARE(current.state(), QAbstractSocket::UnconnectedState);
+    QCOMPARE(results.size(), 0);
+}
+
 void SocketVisionProtocolTest::secondDetectorIsRejected()
 {
     SocketConnectionManager manager("127.0.0.1", 0);
@@ -504,7 +717,7 @@ void SocketVisionProtocolTest::secondDetectorIsRejected()
     QVERIFY(first.waitForConnected(2000));
     QTRY_VERIFY(first.bytesAvailable() > 0);
     first.readAll();
-    first.write("ExternalVision DXV1\n");
+    first.write("ExternalVision DXV2\n");
     QVERIFY(first.waitForBytesWritten(1000));
 
     QTcpSocket second;
@@ -512,7 +725,7 @@ void SocketVisionProtocolTest::secondDetectorIsRejected()
     QVERIFY(second.waitForConnected(2000));
     QTRY_VERIFY(second.bytesAvailable() > 0);
     second.readAll();
-    second.write("ExternalVision DXV1\n");
+    second.write("ExternalVision DXV2\n");
     QVERIFY(second.waitForBytesWritten(1000));
 
     QTRY_COMPARE_WITH_TIMEOUT(protocolSpy.count(), 1, 2000);

@@ -1,3 +1,4 @@
+#include "ActivityPanel.h"
 #include "MainWindow.h"
 #include "SoftwareManager.h"
 #include "ui_MainWindow.h"
@@ -6,6 +7,7 @@
 #include "UiTheme.h"
 #include "UpdateNotice.h"
 #include "ProjectSocketStatus.h"
+#include <QFontDatabase>
 #include <QTabBar>
 #include <QToolButton>
 #include "GScriptCliBridge.h"
@@ -24,19 +26,25 @@ MainWindow::MainWindow(QWidget *parent) :
     ui(new Ui::MainWindow)
 {
     ui->setupUi(this);
-    // The application theme owns shared widget styling. MainWindow.ui kept its
-    // legacy theme on centralWidget (not on the window), so clear every
-    // Designer-level stylesheet before semantic roles are applied.
     ui->wgLeftPanel->setProperty("navigationRail", true);
     UiTheme::prepareForm(this);
     setWindowTitle(tr("Delta X Software - Version %1 (%2)")
                        .arg(QString::fromLatin1(DeltaXVersion::Application),
                             QString::fromLatin1(DeltaXVersion::Revision)));
-    ui->teLoggingBox->setReadOnly(true);
-    ui->teLoggingBox->setMinimumHeight(0);
-    ui->teLoggingBox->setMaximumHeight(34);
-    ui->tbExpandLoggingBox->setToolTip(tr("Show logs"));
-    ui->tbExpandLoggingBox->setAccessibleName(tr("Toggle application logs"));
+    ui->verticalLayout_11->removeWidget(ui->swPageStack);
+    m_activity = new ActivityPanel(ui->swPageStack, this);
+    ui->verticalLayout_11->addWidget(m_activity);
+    connect(m_activity, &ActivityPanel::navigate, this, [this](const ActivityEntry& entry) {
+        auto* project = SoftwareProjectManager->GetProject(entry.project);
+        if (!project) {
+            statusBar()->showMessage(tr("Open the original project to view this event."), 5000);
+            return;
+        }
+        SetDefaultPage(PAGE_PROJECT);
+        ui->twProjectManager->setCurrentWidget(project->parentWidget());
+        const auto reason = project->openActivityTarget(entry);
+        if (!reason.isEmpty()) statusBar()->showMessage(reason, 6000);
+    });
 
     InitVariables();
     new GScriptCliBridge(SoftwareProjectManager, this);
@@ -62,11 +70,24 @@ MainWindow::MainWindow(QWidget *parent) :
         close();
         m_installUpdateOnClose = false;
     });
-    // A verified update stays visible in the status bar until it is installed
-    // or hidden; the timed notice alone was easy to miss.
+    // Keep update progress visible even while other temporary status messages are shown.
     m_updateNotice = new UpdateNotice(this);
     statusBar()->addPermanentWidget(m_updateNotice);
-    connect(DeltaXVersionManager, &VersionManager::updateReady, m_updateNotice, &UpdateNotice::showReady);
+    connect(DeltaXVersionManager, &VersionManager::downloadProgress, m_updateNotice, &UpdateNotice::showDownload);
+    connect(DeltaXVersionManager, &VersionManager::downloadFailed, m_updateNotice, &QWidget::hide);
+    auto* availability = new QTimer(m_updateNotice);
+    availability->setInterval(500);
+    connect(availability, &QTimer::timeout, this, [this, availability] {
+        if (m_updateNotice->isHidden()) {
+            availability->stop();
+            return;
+        }
+        m_updateNotice->setInstallAvailable(canRestartForUpdate());
+    });
+    connect(DeltaXVersionManager, &VersionManager::updateReady, this, [this, availability](const QString& version) {
+        m_updateNotice->showReady(version, canRestartForUpdate());
+        availability->start();
+    });
     connect(m_updateNotice, &UpdateNotice::installRequested, DeltaXVersionManager,
             &VersionManager::restartRequested);
     syncUpdates();
@@ -78,7 +99,6 @@ MainWindow::MainWindow(QWidget *parent) :
     UiTheme::setControlRole(ui->pbResetSettings, QStringLiteral("danger"));
     UiTheme::setControlRole(ui->pbRestoreSettings, QStringLiteral("warning"));
     UiTheme::setControlRole(ui->pbDeleteSelectedVar, QStringLiteral("danger"));
-    UiTheme::setControlRole(ui->tbExpandLoggingBox, QStringLiteral("quiet"));
     UiTheme::polishWidgetTree(this);
 }
 
@@ -165,7 +185,7 @@ void MainWindow::InitVariables()
 
     //-------- UX --------
 
-    teSoftwareLog = ui->teLoggingBox;
+
 
 
 
@@ -247,22 +267,25 @@ void MainWindow::InitVariables()
 //    qDebug() << time.elapsed() - start;
 }
 
+bool MainWindow::canRestartForUpdate() const
+{
+    if (SoftwareProjectManager)
+        for (auto* project : SoftwareProjectManager->RobotWindows)
+            if (project && !project->canRestartForUpdate()) return false;
+    return true;
+}
+
 void MainWindow::closeEvent(QCloseEvent *event)
 {
     const auto projects = SoftwareProjectManager ? SoftwareProjectManager->RobotWindows
                                                  : QList<RobotWindow*>{};
-    const auto idle = [&projects] {
-        for (auto* project : projects)
-            if (project && !project->canRestartForUpdate()) return false;
-        return true;
-    };
     bool install = m_installUpdateOnClose;
     bool asked = false;
     // Closing while an update waits is the natural moment to install it: ask in
     // the close question itself, and offer it only when the cell is idle.
     const auto ready = DeltaXVersionManager ? DeltaXVersionManager->readyVersion() : QString();
     if (!install && !ready.isEmpty()) {
-        std::unique_ptr<QMessageBox> question(UpdateNotice::createCloseQuestion(this, ready, idle()));
+        std::unique_ptr<QMessageBox> question(UpdateNotice::createCloseQuestion(this, ready, canRestartForUpdate()));
         question->exec();
         const auto* clicked = question->clickedButton();
         if (!clicked || clicked == question->button(QMessageBox::Cancel)) {
@@ -272,8 +295,8 @@ void MainWindow::closeEvent(QCloseEvent *event)
         install = clicked == UpdateNotice::installButton(question.get());
         asked = true;
     }
-    const auto canUpdate = [this, &install, &idle] {
-        if (!install || idle()) return true;
+    const auto canUpdate = [this, &install] {
+        if (!install || canRestartForUpdate()) return true;
         QMessageBox::warning(this, tr("Software Update"),
             tr("Stop automation and disconnect all robot, conveyor and other control devices "
                "from Delta X before installing the update."));
@@ -283,9 +306,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     if (!canUpdate() ||
         !RobotWindow::confirmCloseWithPrograms(this, projects,
             install ? tr("Install software update") : tr("Close software"),
-            asked ? QString()
-                  : install ? tr("Close Delta X to install the verified update?")
-                            : tr("Do you want to close the software?")) ||
+            (asked || install) ? QString() : tr("Do you want to close the software?")) ||
         !canUpdate()) {
         event->ignore();
         return;
@@ -309,6 +330,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
             return;
         }
     }
+    m_closeAccepted = true;
     qApp->exit();
     event->accept();
 }
@@ -469,6 +491,7 @@ RobotWindow* MainWindow::selectedProject() const
 void MainWindow::refreshProjectControls()
 {
     const auto* project = selectedProject();
+    m_activity->setProject(project ? project->ProjectName : QString());
     m_socketStatus->setEndpoint(project ? project->serverEndpoint() : QString());
     QStringList otherPhoneProjects;
     for (int i = 0; i < ui->twProjectManager->count(); ++i) {
@@ -508,7 +531,7 @@ RobotWindow* MainWindow::openProject(const QString& id)
     SoftwareProjectManager->addProjectTab(stack, name, project);
     connect(project, &RobotWindow::phoneControlStateChanged, this, &MainWindow::refreshProjectControls);
     refreshProjectControls();
-    SoftwareLog(tr("Open project: %1").arg(name));
+    recordActivity({tr("Opened %1").arg(name), id});
     return project;
 }
 
@@ -541,9 +564,7 @@ void MainWindow::SelectedTab(QAbstractButton *tabButton)
 
 void MainWindow::Log(QString msg)
 {
-    ui->teLoggingBox->moveCursor (QTextCursor::End);
-    ui->teLoggingBox->insertPlainText(msg);
-    ui->teLoggingBox->moveCursor(QTextCursor::End);
+    SoftwareLog(msg);
 }
 
 void MainWindow::UpdateVarToTreeView(QString key, QVariant value)
@@ -562,9 +583,9 @@ void MainWindow::UpdateVarToTreeView(QString key, QVariant value)
         }
         if (!child) {
             child = new QStandardItem(part);
-            // Style parent/folder items
-            child->setForeground(QColor(150, 255, 150)); // Light green for folders
-            child->setFont(QFont("Consolas", 10, QFont::Bold));
+            auto folderFont = ui->tvVariables->font();
+            folderFont.setBold(true);
+            child->setFont(folderFont);
             parent->appendRow(child);
         }
         parent = child;
@@ -572,13 +593,9 @@ void MainWindow::UpdateVarToTreeView(QString key, QVariant value)
     bool found = false;
     for (int i = 0; i < parent->rowCount(); ++i) {
         if (parent->child(i)->text() == parts.last()) {
-            // Update existing value with proper styling
             QStandardItem* valueItem = parent->child(i, 1);
-            if (valueItem) {
+            if (valueItem)
                 valueItem->setText(value.toString());
-                valueItem->setForeground(QColor(255, 255, 180)); // Light yellow for values
-                valueItem->setFont(QFont("Consolas", 10, QFont::Normal));
-            }
             found = true;
             break;
         }
@@ -586,14 +603,6 @@ void MainWindow::UpdateVarToTreeView(QString key, QVariant value)
     if (!found) {
         QStandardItem* keyItem = new QStandardItem(parts.last());
         QStandardItem* valueItem = new QStandardItem(value.toString());
-        
-        // Style the key item
-        keyItem->setForeground(QColor(180, 180, 255)); // Light blue for keys
-        keyItem->setFont(QFont("Consolas", 10, QFont::Bold));
-        
-        // Style the value item  
-        valueItem->setForeground(QColor(255, 255, 180)); // Light yellow for values
-        valueItem->setFont(QFont("Consolas", 10, QFont::Normal));
         
         parent->appendRow(QList<QStandardItem*>() << keyItem << valueItem);
     }
@@ -705,8 +714,8 @@ void MainWindow::onTreeViewItemClicked(const QModelIndex &index)
 MainWindow::~MainWindow()
 {
     qDebug() << "MainWindow::~MainWindow";
-    // Auto-save settings before destroying
-    if (m_settingsPanel) {
+    // A direct shutdown can bypass closeEvent.
+    if (!m_closeAccepted && m_settingsPanel) {
         m_settingsPanel->autoSaveSettings();
     }
     
@@ -873,20 +882,6 @@ void MainWindow::on_pbDeleteOperatorGcodeProgram_clicked()
 }
 
 
-void MainWindow::on_tbExpandLoggingBox_clicked()
-{
-    const bool expanded = ui->teLoggingBox->maximumHeight() > 100;
-    if (expanded) {
-        ui->teLoggingBox->setMinimumHeight(0);
-        ui->teLoggingBox->setMaximumHeight(34);
-        ui->tbExpandLoggingBox->setToolTip(tr("Show logs"));
-    } else {
-        ui->teLoggingBox->setMinimumHeight(300);
-        ui->teLoggingBox->setMaximumHeight(300);
-        ui->tbExpandLoggingBox->setToolTip(tr("Hide logs"));
-    }
-}
-
 void MainWindow::on_pbUpdateVarDisplay_clicked()
 {
     VariableManager::instance().updateVar(ui->leUpdateKey->text(), ui->leUpdateValue->text());
@@ -1002,9 +997,7 @@ void MainWindow::InitVariableTreeView()
     
     // Colors and interaction states come from UiTheme. Keep the data-oriented
     // monospace font local to this tree only.
-    QFont variableFont(QStringLiteral("Consolas"), 10);
-    variableFont.setStyleHint(QFont::Monospace);
-    ui->tvVariables->setFont(variableFont);
+    ui->tvVariables->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     
     // Set default column widths
     ui->tvVariables->setColumnWidth(0, 300);  // Key column

@@ -1,5 +1,6 @@
 # Programming Delta X
 
+**Tiếng Việt:** [Bắt đầu lập trình](programming-start-vi.md)
 
 ## Your first run: no devices
 

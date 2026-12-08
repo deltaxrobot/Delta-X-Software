@@ -41,11 +41,11 @@ public:
             ::close(fd);
     }
 
-    void listen(const QByteArray& response)
+    void listen(const QByteArray& response, QByteArray query = "IsXConveyor")
     {
         notifier = std::make_unique<QSocketNotifier>(fd, QSocketNotifier::Read);
         QObject::connect(notifier.get(), &QSocketNotifier::activated, notifier.get(),
-                          [this, response] {
+                          [this, response, query] {
             char chunk[256];
             const auto count = ::read(fd, chunk, sizeof(chunk));
             if (count <= 0) {
@@ -59,7 +59,7 @@ public:
                 const QByteArray command = buffer.first(end).trimmed();
                 buffer.remove(0, end + 1);
                 commands.append(command);
-                if (command == "IsXConveyor" && !response.isEmpty())
+                if (command == query && !response.isEmpty())
                     send(response);
             }
         });
@@ -83,11 +83,15 @@ class DeviceStateTest : public QObject
     Q_OBJECT
 
 private slots:
+    void heldJogCrossesZero_data();
+    void heldJogCrossesZero();
     void disconnectedQueryHasNoIoSideEffect();
     void inventoryRegistrationDoesNotConnectOrSelect();
     void removedDeviceDoesNotAcceptConnectOrCommands();
     void encoderSnapshotIsThreadSafe();
     void conveyorPublishesParsedPosition();
+    void robotScanTriesSavedPortAlone();
+    void robotScanFallsBackAndRejectsAmbiguity();
     void conveyorScanRequiresExactReplyAndAdoptsThePort();
     void conveyorScanHandlesAmbiguityPreferenceAndCancel();
     void disconnectedEncoderDoesNotPublishCachedSample();
@@ -121,6 +125,58 @@ QVector3D sentPosition(const QString& command)
 const char* const kDeltaX2Preamble[] = {"G28", "M204 A7000", "M205 S40", "G01 X0 Y0 Z-350 F600"};
 
 } // namespace
+
+void DeviceStateTest::heldJogCrossesZero_data()
+{
+    QTest::addColumn<int>("axis");
+    QTest::addColumn<int>("direction");
+    for (int axis = 0; axis < 3; ++axis)
+        for (int direction : {-1, 1})
+            QTest::newRow(qPrintable(QString("XYZ").mid(axis, 1) +
+                (direction > 0 ? "-increasing" : "-decreasing"))) << axis << direction;
+}
+
+void DeviceStateTest::heldJogCrossesZero()
+{
+    QFETCH(int, axis);
+    QFETCH(int, direction);
+    QTcpServer simulator;
+    QVERIFY(simulator.listen(QHostAddress::LocalHost));
+    Robot robot(QString("127.0.0.1:%1").arg(simulator.serverPort()), 115200, false);
+    robot.Connect();
+    QTRY_VERIFY(simulator.hasPendingConnections());
+    auto* peer = simulator.nextPendingConnection();
+    QSignalSpy replies(&robot, &Robot::receivedMsg);
+    QVector3D position(11, -13, -240), step;
+    position[axis] = -direction;
+    step[axis] = direction;
+    robot.SendGcode("Position");
+    QTRY_VERIFY(peer->canReadLine());
+    QCOMPARE(peer->readLine().trimmed(), QByteArray("Position"));
+    peer->write(QString("%1,%2,%3\n").arg(position.x()).arg(position.y()).arg(position.z()).toLatin1());
+    QTRY_COMPARE(replies.size(), 1);
+
+    robot.SendGcode(QString("jogging (%1,%2,%3)").arg(step.x()).arg(step.y()).arg(step.z()));
+    for (int i = 0; i < 2; ++i) {
+        position += step;
+        QTRY_VERIFY(peer->canReadLine());
+        const auto words = peer->readLine().trimmed().split(' ');
+        QCOMPARE(words.first(), QByteArray("G01"));
+        for (int k = 0; k < 3; ++k) {
+            const auto expected = QByteArray(1, "XYZ"[k]) + QByteArray::number(position[k]);
+            QVERIFY2(words.contains(expected), words.join(' ').constData());
+        }
+        if (i == 0)
+            peer->write("Ok\n");
+    }
+    robot.SendGcode("jogging (0,0,0)");
+    replies.clear();
+    peer->write("Ok\n");
+    QTRY_COMPARE(replies.size(), 1);
+    QCoreApplication::processEvents();
+    QCOMPARE(peer->bytesAvailable(), 0);
+    QCOMPARE(QVector3D(robot.X, robot.Y, robot.Z), position);
+}
 
 void DeviceStateTest::deltaX2SyncKeepsRotationAndFeedrate()
 {
@@ -348,6 +404,72 @@ void DeviceStateTest::conveyorPublishesParsedPosition()
     QCOMPARE(positionSpy.size(), 2);
     QCOMPARE(positionSpy.last().at(1).toInt(), -1);
     QCOMPARE(positionSpy.last().at(2).toFloat(), 42.0f);
+}
+
+void DeviceStateTest::robotScanTriesSavedPortAlone()
+{
+#ifdef Q_OS_UNIX
+    Robot robot("auto", 115200, false);
+    SerialPeer saved, other;
+    QVERIFY(!saved.path.isEmpty() && !other.path.isEmpty());
+    QSignalSpy info(&robot, &Device::infoReady);
+    robot.ScanSerialPaths({other.path, saved.path}, saved.path, 57600);
+    saved.listen("Init\r\nNotYesDelta\r\nYes", "IsDelta");
+    QTRY_VERIFY(!saved.commands.isEmpty());
+    QVERIFY(!robot.IsOpen());
+    // The parallel fallback must not even open the other port while the saved one is viable.
+    QSerialPort untouched(other.path);
+    QVERIFY(untouched.open(QIODevice::ReadWrite));
+    saved.send("Delta\r\n");
+    QTRY_VERIFY(robot.IsOpen());
+    QCOMPARE(info.size(), 1);
+    QCOMPARE(robot.GetSerialPortBaudrate(), 57600);
+    QCOMPARE(SerialPorts::pathKey(robot.GetPort()->portName()), SerialPorts::pathKey(saved.path));
+#else
+    QSKIP("Pseudo terminals are required for this test.");
+#endif
+}
+
+void DeviceStateTest::robotScanFallsBackAndRejectsAmbiguity()
+{
+#ifdef Q_OS_UNIX
+    Robot robot("auto", 115200, false);
+    QSignalSpy info(&robot, &Device::infoReady);
+    SerialPeer stale, first, second;
+    QVERIFY(!stale.path.isEmpty() && !first.path.isEmpty() && !second.path.isEmpty());
+    robot.ScanSerialPaths({first.path, second.path, stale.path}, stale.path, 115200);
+    stale.listen("NotYesDelta\n", "IsDelta");
+    // Attach responders when the fallback opens. macOS returns EIO on PTY masters
+    // with closed slaves, so start their read notifiers only after the first query.
+    QTRY_VERIFY_WITH_TIMEOUT(stale.commands.size() >= 2, 600);
+    QVERIFY(info.isEmpty());
+    QTest::qWait(820);
+    first.listen("YesDelta\n", "IsDelta");
+    second.listen("YesDelta\n", "IsDelta");
+    QTRY_COMPARE_WITH_TIMEOUT(info.size(), 1, 1500);
+    QVERIFY(!robot.IsOpen());
+    QVERIFY(info.last().first().toString().contains("Multiple"));
+    QVERIFY(!first.commands.isEmpty() && !second.commands.isEmpty());
+
+    SerialPeer replacement;
+    QVERIFY(!replacement.path.isEmpty());
+    robot.ScanSerialPaths({stale.path, replacement.path}, stale.path, 115200);
+    QTest::qWait(850);
+    replacement.listen("YesDelta\n", "IsDelta");
+    QTRY_VERIFY_WITH_TIMEOUT(robot.IsOpen(), 1000);
+    QCOMPARE(SerialPorts::pathKey(robot.GetPort()->portName()), SerialPorts::pathKey(replacement.path));
+    robot.Disconnect();
+
+    robot.ScanSerialPaths({stale.path}, stale.path, 115200);
+    robot.Disconnect();
+    const auto afterCancel = info.size();
+    stale.send("YesDelta\n");
+    QTest::qWait(100);
+    QCOMPARE(info.size(), afterCancel);
+    QVERIFY(!robot.IsOpen());
+#else
+    QSKIP("Pseudo terminals are required for this test.");
+#endif
 }
 
 void DeviceStateTest::conveyorScanRequiresExactReplyAndAdoptsThePort()

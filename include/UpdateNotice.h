@@ -15,7 +15,9 @@ class UpdateNotice final : public QFrame
 public:
     explicit UpdateNotice(QWidget* parent = nullptr);
 
-    void showReady(const QString& version);
+    void showDownload(const QString& version, int percent);
+    void showReady(const QString& version, bool canInstall);
+    void setInstallAvailable(bool available);
     QString version() const { return m_version; }
 
     // The question shown when the app is closed while an update is ready.

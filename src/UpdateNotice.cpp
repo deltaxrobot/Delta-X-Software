@@ -8,7 +8,7 @@
 #include <QToolButton>
 
 UpdateNotice::UpdateNotice(QWidget* parent)
-    : QFrame(parent), m_text(new QLabel(this)), m_install(new QPushButton(tr("Restart to install"), this)),
+    : QFrame(parent), m_text(new QLabel(this)), m_install(new QPushButton(tr("Install and restart"), this)),
       m_dismiss(new QToolButton(this))
 {
     setObjectName(QStringLiteral("updateNotice"));
@@ -24,7 +24,7 @@ UpdateNotice::UpdateNotice(QWidget* parent)
     m_dismiss->setObjectName(QStringLiteral("updateNoticeDismiss"));
     m_dismiss->setText(QStringLiteral("×"));
     m_dismiss->setAutoRaise(true);
-    m_dismiss->setToolTip(tr("Hide this notice. Help > Restart to install still installs the update."));
+    m_dismiss->setToolTip(tr("Hide this notice. The update remains available in Help."));
     m_dismiss->setAccessibleName(tr("Hide update notice"));
     layout->addWidget(m_text);
     layout->addWidget(m_install);
@@ -34,10 +34,29 @@ UpdateNotice::UpdateNotice(QWidget* parent)
     hide();
 }
 
-void UpdateNotice::showReady(const QString& version)
+void UpdateNotice::showDownload(const QString& version, int percent)
+{
+    m_install->hide();
+    m_dismiss->hide();
+    m_text->setText(tr("Downloading Delta X %1 · %2%").arg(version).arg(percent));
+    if (percent == 0) UiTheme::setStatusRole(m_text, QStringLiteral("muted"));
+    show();
+}
+
+void UpdateNotice::setInstallAvailable(bool available)
+{
+    m_install->setEnabled(available);
+    m_text->setText(available ? tr("Delta X %1 ready").arg(m_version)
+                              : tr("Stop automation and disconnect devices to install."));
+}
+
+void UpdateNotice::showReady(const QString& version, bool canInstall)
 {
     m_version = version;
-    m_text->setText(tr("Delta X %1 is ready to install.").arg(version));
+    UiTheme::setStatusRole(m_text, QStringLiteral("success"));
+    setInstallAvailable(canInstall);
+    m_install->show();
+    m_dismiss->show();
     show();
 }
 
@@ -55,7 +74,7 @@ QMessageBox* UpdateNotice::createCloseQuestion(QWidget* parent, const QString& v
         box->setDefaultButton(install);
     } else {
         box->setInformativeText(tr("Delta X %1 is downloaded and verified. To install it, stop automation, "
-                                   "disconnect the control devices and choose Restart to install.").arg(version));
+                                   "disconnect the control devices and choose Install and restart.").arg(version));
     }
     auto* close = box->addButton(tr("Close"), QMessageBox::DestructiveRole);
     close->setObjectName(QStringLiteral("updateCloseOnly"));

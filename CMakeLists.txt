@@ -80,6 +80,34 @@ qt_add_executable(DeltaRobotSoftware
     resource.qrc
 )
 
+set(DELTA_X_DETECTOR_SCRIPTS
+    script-example/deltax_vision.py
+    script-example/receive_image_json.py
+    script-example/opencv_detect.py
+    script-example/yolov8_detect.py)
+set(DELTA_X_YOLO_RUNTIME
+    script-example/yolo-runtime/pyproject.toml
+    script-example/yolo-runtime/uv.lock
+    script-example/yolo-runtime/UV-LICENSE)
+find_program(DELTA_X_UV_EXECUTABLE NAMES uv HINTS "$ENV{HOME}/.local/bin")
+if(NOT DELTA_X_UV_EXECUTABLE AND APPLE)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(_yolo_tools "${CMAKE_BINARY_DIR}/yolo-tools")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/stage-yolo-installer.py"
+                    "${_yolo_tools}" COMMAND_ERROR_IS_FATAL ANY)
+    set(DELTA_X_UV_EXECUTABLE "${_yolo_tools}/uv" CACHE FILEPATH "YOLO runtime installer" FORCE)
+endif()
+if(DELTA_X_UV_EXECUTABLE)
+    list(APPEND DELTA_X_YOLO_RUNTIME "${DELTA_X_UV_EXECUTABLE}")
+endif()
+if(APPLE)
+    set_source_files_properties(${DELTA_X_DETECTOR_SCRIPTS} PROPERTIES
+        MACOSX_PACKAGE_LOCATION "Resources/script-example")
+    set_source_files_properties(${DELTA_X_YOLO_RUNTIME} PROPERTIES
+        MACOSX_PACKAGE_LOCATION "Resources/script-example/yolo-runtime")
+    target_sources(DeltaRobotSoftware PRIVATE ${DELTA_X_DETECTOR_SCRIPTS} ${DELTA_X_YOLO_RUNTIME})
+endif()
+
 target_include_directories(DeltaRobotSoftware PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
@@ -135,17 +163,28 @@ set_target_properties(DeltaRobotSoftware PROPERTIES
     MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
 )
 
-# macOS keeps privacy grants (camera) tied to the app's signature. The default
-# linker ad-hoc signature changes with every build, so a grant stops matching
-# and macOS stops asking. Signing with a certificate keeps the grant across
-# rebuilds, e.g. -DDELTAX_MACOS_CODESIGN_IDENTITY="Apple Development: Name (TEAMID)".
-set(DELTAX_MACOS_CODESIGN_IDENTITY "" CACHE STRING
+# On a new Mac build, prefer the single available development identity. Cache
+# the choice so subsequent builds never switch teams as keychains change.
+if(APPLE AND NOT DEFINED DELTAX_MACOS_CODESIGN_IDENTITY)
+    execute_process(COMMAND /usr/bin/security find-identity -v -p codesigning
+        OUTPUT_VARIABLE _deltax_identities ERROR_QUIET)
+    string(REGEX MATCHALL "[0-9A-Fa-f]+ \"Apple Development: [^\"\n]+\""
+        _deltax_developers "${_deltax_identities}")
+    list(LENGTH _deltax_developers _deltax_developer_count)
+    if(_deltax_developer_count EQUAL 1)
+        string(REGEX MATCH "^[0-9A-Fa-f]+" _deltax_default_identity "${_deltax_developers}")
+    elseif(_deltax_developer_count GREATER 1)
+        message(STATUS "Multiple Apple Development identities; set DELTAX_MACOS_CODESIGN_IDENTITY to select one.")
+    endif()
+endif()
+set(DELTAX_MACOS_CODESIGN_IDENTITY "${_deltax_default_identity}" CACHE STRING
     "macOS code signing identity for the app bundle (empty: ad-hoc)")
 if(APPLE AND DELTAX_MACOS_CODESIGN_IDENTITY)
     add_custom_command(TARGET DeltaRobotSoftware POST_BUILD
         COMMAND codesign --force --sign "${DELTAX_MACOS_CODESIGN_IDENTITY}"
                 --identifier deltaxrobotics.DeltaRobotSoftware --timestamp=none
                 "$<TARGET_BUNDLE_DIR:DeltaRobotSoftware>"
+        COMMAND codesign --verify --strict "$<TARGET_BUNDLE_DIR:DeltaRobotSoftware>"
         COMMENT "Signing DeltaRobotSoftware.app"
         VERBATIM)
 endif()
@@ -164,6 +203,10 @@ install(TARGETS DeltaRobotSoftware
     BUNDLE DESTINATION .
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
 )
+if(NOT APPLE)
+    install(PROGRAMS ${DELTA_X_YOLO_RUNTIME} DESTINATION "${CMAKE_INSTALL_BINDIR}/script-example/yolo-runtime")
+    install(FILES ${DELTA_X_DETECTOR_SCRIPTS} DESTINATION "${CMAKE_INSTALL_BINDIR}/script-example")
+endif()
 install(FILES version.json DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware")
 install(FILES
     README.md
@@ -181,6 +224,9 @@ install(DIRECTORY docs/
     PATTERN "*.png"
     PATTERN "*.docx"
 )
+install(FILES script-example/yolo-training/README.md script-example/yolo-training/train_pose.py
+    script-example/yolo-training/requirements.txt
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware/script-example/yolo-training")
 install(DIRECTORY script-example/multi-robot-sorting/
     DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware/examples/multi-robot-sorting"
 )

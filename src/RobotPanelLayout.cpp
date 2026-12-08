@@ -38,7 +38,7 @@ QLabel* note(const char* value, QWidget* parent)
     label->setWordWrap(true);
     label->setTextFormat(Qt::PlainText);
     label->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    label->setProperty("robotHint", true);
+    label->setProperty("textRole", "hint");
     return label;
 }
 
@@ -147,7 +147,7 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     ui.positionTitile->hide();
     ui.frame_29->hide();
     auto* positionTitle = new QLabel(text("Position / axis move"));
-    positionTitle->setProperty("robotSectionTitle", true);
+    positionTitle->setProperty("textRole", "section");
     position->addWidget(positionTitle);
     auto* coordinates = new QGridLayout;
     coordinates->setHorizontalSpacing(6);
@@ -174,8 +174,8 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     }
     auto* linearUnit = new QLabel(text("mm"));
     auto* rotaryUnit = new QLabel(QStringLiteral("°"));
-    linearUnit->setProperty("robotHint", true);
-    rotaryUnit->setProperty("robotHint", true);
+    linearUnit->setProperty("textRole", "hint");
+    rotaryUnit->setProperty("textRole", "hint");
     coordinates->addWidget(linearUnit, 0, 6, Qt::AlignVCenter);
     coordinates->addWidget(rotaryUnit, 1, 6, Qt::AlignVCenter);
     position->addLayout(coordinates);
@@ -183,7 +183,7 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     ui.pbHome->setText(text("Home"));
     ui.pbHome->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     ui.pbHome->setToolTip(text("Run the robot homing motion (G28). Clear the workspace first."));
-    ui.tbDisableRobot->setText(text("Motor hold"));
+    ui.tbDisableRobot->setAccessibleName(text("Motor hold"));
     ui.tbDisableRobot->setToolTip(text("Toggle motor holding state (M85 / M84). This is not an emergency stop."));
     ui.tbCopyRobotPosition->setToolTip(text("Copy X, Y, Z, W, U and V coordinates"));
     ui.tbRequestPosition->setToolTip(text("Read the current position from the robot controller"));
@@ -211,19 +211,11 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
         caption.first->setAccessibleName(text("Jog ") + caption.second);
         caption.first->setToolTip(text("Move one step: ") + caption.second);
     }
-    // Keep the slim hold controls unlabeled visually. Give each control
-    // a short accessible name and an explicit instruction on release.
-    const QList<QPair<QToolButton*, QString>> holdControls = {
-        {ui.tbHoldXMinus, "X−"}, {ui.tbHoldXPlus, "X+"},
-        {ui.tbHoldYMinus, "Y−"}, {ui.tbHoldYPlus, "Y+"},
-        {ui.tbHoldZMinus, "Z−"}, {ui.tbHoldZPlus, "Z+"},
-    };
-    const QString releaseHint = text("Release the button to stop.");
-    for (const auto& control : holdControls) {
-        const QString name = text("Hold to move %1").arg(control.second);
-        control.first->setAccessibleName(name);
-        control.first->setAccessibleDescription(releaseHint);
-        control.first->setToolTip(name + QStringLiteral(". ") + releaseHint);
+    for (auto* button : {ui.tbStepXMinus, ui.tbStepXPlus, ui.tbStepYMinus,
+                         ui.tbStepYPlus, ui.tbStepZMinus, ui.tbStepZPlus}) {
+        const QString hint = text("Tap to move one step. Hold for 0.3 s to jog continuously in 1 mm steps. Release to stop.");
+        button->setToolTip(hint);
+        button->setAccessibleDescription(hint);
     }
     auto* cluster = resetPanel(ui.frame_31);
     cluster->setContentsMargins(0, 0, 0, 0);
@@ -234,18 +226,12 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     xyzGrid->setContentsMargins(0, 0, 0, 0);
     xyzGrid->setHorizontalSpacing(2);
     xyzGrid->setVerticalSpacing(6);
-    xyzGrid->addWidget(ui.tbHoldYPlus, 0, 2);
-    xyzGrid->addWidget(ui.tbStepYPlus, 1, 2);
-    xyzGrid->addWidget(ui.tbHoldXMinus, 2, 0);
-    xyzGrid->addWidget(ui.tbStepXMinus, 2, 1);
-    xyzGrid->addWidget(ui.tbStepXPlus, 2, 3);
-    xyzGrid->addWidget(ui.tbHoldXPlus, 2, 4);
-    xyzGrid->addWidget(ui.tbStepYMinus, 3, 2);
-    xyzGrid->addWidget(ui.tbHoldYMinus, 4, 2);
-    xyzGrid->addWidget(ui.tbHoldZPlus, 0, 5);
-    xyzGrid->addWidget(ui.tbStepZPlus, 1, 5);
-    xyzGrid->addWidget(ui.tbStepZMinus, 3, 5);
-    xyzGrid->addWidget(ui.tbHoldZMinus, 4, 5);
+    xyzGrid->addWidget(ui.tbStepYPlus, 0, 1);
+    xyzGrid->addWidget(ui.tbStepXMinus, 1, 0);
+    xyzGrid->addWidget(ui.tbStepXPlus, 1, 2);
+    xyzGrid->addWidget(ui.tbStepYMinus, 2, 1);
+    xyzGrid->addWidget(ui.tbStepZPlus, 0, 3);
+    xyzGrid->addWidget(ui.tbStepZMinus, 2, 3);
     clusterRow->addWidget(xyz, 0, Qt::AlignLeft | Qt::AlignVCenter);
     auto* rotary = new QWidget(ui.frame_31);
     rotary->setObjectName("robotRotaryJog");
@@ -396,7 +382,7 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     ui.frame->hide();
     ui.frame_24->hide();
     auto* motionTitle = new QLabel(text("Motion profile"));
-    motionTitle->setProperty("robotSectionTitle", true);
+    motionTitle->setProperty("textRole", "section");
     motion->addWidget(motionTitle);
     auto* profile = new QFormLayout;
     profile->setRowWrapPolicy(QFormLayout::WrapLongRows);

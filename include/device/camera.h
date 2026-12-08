@@ -53,6 +53,7 @@ signals:
     void RequestCapture();
     void StopCameraRequest();
     void connectedResult(bool isOpen, int requestId);
+    void usbPreviewReady(int connectionId, QImage image);
     void CaptureFailed(int trackingId, quint64 requestId, QString reason);
     void VideoFinished(quint64 epoch);
 
@@ -61,6 +62,7 @@ public slots:
     void OpenCameraWithResolution(int id, int width, int height, int requestId = 0);
     void OpenVerifiedUsbCamera(int id, int backend, QString nativeId, int width, int height,
                                int requestId);
+    void readUsbPreview(int connectionId, QSize bounds, bool shareDetectorCapture);
     void GetImageFromExternal(cv::Mat mat);
     void OnExternalCaptureFailed(QString reason);
     void GeneralCapture();

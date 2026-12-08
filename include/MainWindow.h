@@ -24,6 +24,7 @@
 #include <QColor>
 #include <QFont>
 
+class ActivityPanel;
 class SettingsPanel;
 class UpdateNotice;
 class ProjectSocketStatus;
@@ -109,18 +110,19 @@ private slots:
 
     void on_pbDeleteOperatorGcodeProgram_clicked();
 
-    void on_tbExpandLoggingBox_clicked();
-
     void on_pbUpdateVarDisplay_clicked();
 
     void on_pbDeleteSelectedVar_clicked();
 
 private:
+    ActivityPanel* m_activity = nullptr;
     ProjectSocketStatus* m_socketStatus = nullptr;
     QToolButton* m_projectSettings = nullptr;
     RobotWindow* selectedProject() const;
     void refreshProjectControls();
+    bool canRestartForUpdate() const;
     bool m_installUpdateOnClose = false;
+    bool m_closeAccepted = false;
     UpdateNotice* m_updateNotice = nullptr;
 
     RobotWindow* openProject(const QString& id);

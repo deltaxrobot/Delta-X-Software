@@ -45,7 +45,7 @@ ProjectSettingsDialog::ProjectSettingsDialog(const Context& ctx, const Values& v
     const auto note = [](QFormLayout* form, const QString& message) {
         auto* label = new QLabel(message);
         label->setWordWrap(true);
-        label->setProperty("robotHint", true);
+        label->setProperty("textRole", "hint");
         form->addRow(label);
     };
     auto* devices = page(tr("Devices"));

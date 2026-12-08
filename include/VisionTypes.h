@@ -8,6 +8,11 @@
 
 #include "VisionDetections.h"
 
+inline bool usesExternalVision(const QString& algorithm)
+{
+    return algorithm == QStringLiteral("External Script") || algorithm == QStringLiteral("YOLO");
+}
+
 // Immutable-at-the-boundary frame envelope used from acquisition through
 // detection. Producers must call detached() before crossing a thread boundary
 // so a VideoCapture/SDK buffer can never be overwritten under a consumer.

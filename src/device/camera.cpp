@@ -3,6 +3,7 @@
 #include "MonotonicSampleClock.h"
 #include <VariableManager.h>
 #include "UsbCameraDiscovery.h"
+#include "ImageUnity.h"
 #include <algorithm>
 #include <limits>
 #include <utility>
@@ -436,6 +437,39 @@ void Camera::OpenVerifiedUsbCamera(int id, int backend, QString nativeId, int wi
 #endif
 }
 
+void Camera::readUsbPreview(int connectionId, QSize bounds, bool shareDetectorCapture)
+{
+    QImage preview;
+#if defined(Q_OS_MACOS) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    Q_UNUSED(shareDetectorCapture)
+    if (m_macUsb && !m_macUsb->opening &&
+        m_macUsb->camera.cameraDevice().id() == m_macUsb->identity) {
+        const auto frame = m_macUsb->sink.videoFrame();
+        if (frame.isValid())
+            preview = frame.toImage().scaled(bounds, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    }
+#else
+    if (WebcamInstance && WebcamInstance->isOpened()) {
+        try {
+            cv::Mat frame;
+            if (shareDetectorCapture && Source == QStringLiteral("Webcam"))
+                frame = CaptureImage;
+            else
+                WebcamInstance->read(frame);
+            if (!frame.empty()) {
+                const QSize size = QSize(frame.cols, frame.rows).scaled(bounds, Qt::KeepAspectRatio);
+                cv::Mat small;
+                cv::resize(frame, small, cv::Size(size.width(), size.height()), 0, 0, cv::INTER_AREA);
+                preview = ImageTool::cvMatToQImage(small).copy();
+            }
+        } catch (const cv::Exception& error) {
+            qDebug() << "USB preview unavailable:" << error.what();
+        }
+    }
+#endif
+    emit usbPreviewReady(connectionId, preview);
+}
+
 void Camera::GetImageFromExternal(cv::Mat mat)
 {
     if (industrialDraining) {
@@ -570,7 +604,7 @@ void Camera::capture(quint64 requestId, int trackingId)
             if (!capture->read(frame) || frame.empty()) {
                 if (Source == "Video") {
                     emit VideoFinished(inputEpoch);
-                    if (trackingId == VisionFrame::DetectionRequest)
+                    if (requestId)
                         failCapture(requestId, trackingId, tr("End of test video"));
                 } else
                     failCapture(requestId, trackingId, tr("Failed to read a webcam frame"));

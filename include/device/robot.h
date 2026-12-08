@@ -2,6 +2,7 @@
 #define ROBOT_H
 
 #include <QObject>
+#include "SerialIdentityScan.h"
 #include "device/device.h"
 #include <string>
 #include <math.h>
@@ -26,6 +27,7 @@ public:
     void MovePoint(QVector3D point);
     void SetRobotModel(QString robot);
     void ProcessNextMove();
+    void ScanSerialPaths(QStringList paths, const QString& preferred, int baudrate);
 
     float X,Y,Z,W,U,V,F,S,E,A,J;
 
@@ -33,6 +35,8 @@ signals:
     void Log(QString device, QString msg, int direction);
 
 public slots:
+    void Connect() override;
+    void Disconnect() override;
     QString SendGcode(QString gcode = "G28", bool is_wait = false, int time_out = 10000);
     void ProcessResponse(QString id, QString response = "");
     void Sleep(int time_ms, bool sync);
@@ -42,6 +46,7 @@ public slots:
     QString GetInfo();
 
 private:
+    SerialIdentityScan* m_serialScan;
     QVector3D StepVector;
     QString done_msg;
     QString last_gcode;

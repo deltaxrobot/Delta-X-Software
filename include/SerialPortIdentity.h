@@ -40,6 +40,13 @@ inline QString identity(const QSerialPortInfo& port)
         .arg(port.productIdentifier(), 4, 16, QLatin1Char('0')).arg(serial);
 }
 
+inline bool isScanCandidate(const QSerialPortInfo& port)
+{
+    return !port.description().contains(QStringLiteral("Bluetooth"), Qt::CaseInsensitive)
+        && !port.portName().contains(QStringLiteral("Bluetooth"), Qt::CaseInsensitive)
+        && !port.portName().contains(QStringLiteral("debug-console"), Qt::CaseInsensitive);
+}
+
 inline QList<QSerialPortInfo> available()
 {
     QList<QSerialPortInfo> ports;

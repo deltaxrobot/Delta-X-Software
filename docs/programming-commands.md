@@ -25,7 +25,7 @@ One statement goes on each line; a semicolon starts a comment outside quotes.
 
 | Calls | Inputs, outputs and effects |
 | --- | --- |
-| `assert`, `logMessage`, `delay`, `waitUntil` | Assert a condition (false faults the worker), log a message, wait a duration, or poll a condition with a timeout. Times are milliseconds. Example: `waitUntil(#PartReady == 1, 1000, 20, "Part timeout")`. |
+| `assert`, `logMessage`, `delay`, `waitUntil` | Assert a condition (false stops the worker and reports the line), log a message, wait a duration, or poll a condition with a timeout. Times are milliseconds. Example: `waitUntil(#PartReady == 1, 1000, 20, "Part timeout")`. |
 | `send`, `sendGcode` | Send a command to a named device. Optional output variable receives the reply. For a connected robot that supports the position query: `send(robot0, "Position", #Reply, 1000)`. A query is not a move. |
 | `pauseCamera`, `captureCamera`, `resumeCamera` | Pause acquisition, request a frame or resume acquisition; require a configured camera. |
 | `detect`, `readDetection` | Run a detector profile into a named list; read a zero-based result into a named item. See [detection list variables](detector-tools.md). |

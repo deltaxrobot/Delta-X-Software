@@ -16,6 +16,7 @@ SOURCES += \
     $$PWD/../../src/device/DeviceManager.cpp \
     $$PWD/../../src/device/robot.cpp \
     $$PWD/../../src/device/slider.cpp \
+    $$PWD/../../src/device/SerialIdentityScan.cpp \
     $$PWD/../../src/device/device.cpp \
     $$PWD/../../src/device/encoder.cpp \
     $$PWD/../../src/device/conveyor.cpp

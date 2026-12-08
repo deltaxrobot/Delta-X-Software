@@ -32,7 +32,7 @@
 | Control | Behavior |
 | --- | --- |
 | **Home robot** | Starts homing the selected robot with one tap, without a confirmation dialog. The result appears next to the button. Clear the work area first; Home moves the robot. |
-| **Step** | Makes one signed move using the previously chosen step. |
+| **Step** | Tap an axis for one move at the selected step size. While it finishes, the latest tap can request one more step. The status shows its direction (for example, **Next X+**). It expires after 250 ms or when you leave the pad. |
 | **Hold · 1 mm** | Makes successive 1 mm moves on X, Y or Z while held. The selected Step size is preserved. |
 | **Release** | Stops dispatching additional increments. A controller command already issued may finish before Step is available. |
 
@@ -90,7 +90,7 @@ the desktop robot selection.
 | --- | --- | --- |
 | `status` | — | Cell state; devices with connection state, configured robot step and rotary axes; jog reservation and timing limits. |
 | `step.set` | `device`, `mm` | Updated robot preset: 0.1, 0.5, 1, 5, 10, 50 or 100. |
-| `jog.step` | `id`, `device`, `direction` e.g. `X-` | `commandId` and step used. X/Y/Z plus configured rotary axes. |
+| `jog.step` | `id`, `device`, `direction` e.g. `X-`. Optional `expectedStep` and `waitForCompletion`. | `commandId` and step used. X/Y/Z plus configured rotary axes. A changed preset returns `step_changed` when `expectedStep` is supplied. With `waitForCompletion: true`, the HTTP reply includes the job state and detail. After about 600 ms a long move returns `pending`. Follow it with `command.status` using the same ID. |
 | `jog.prepare` | `device`, `direction` | A short-lived `lease`. No movement is issued here. XYZ only. |
 | `jog.pulse` | `lease` | Starts or renews 1 mm Hold. Send about every 100 ms, only while the operator is holding. Do not resume an expired lease. |
 | `jog.stop` | `lease` | `stopped` or `draining`; safe to repeat for the same lease. |

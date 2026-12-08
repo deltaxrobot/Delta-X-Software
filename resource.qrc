@@ -1,5 +1,8 @@
 <RCC>
     <qresource prefix="/">
+        <file alias="yolo-training/train_pose.py">script-example/yolo-training/train_pose.py</file>
+        <file alias="yolo-training/requirements.txt">script-example/yolo-training/requirements.txt</file>
+        <file alias="yolo-training/README.md">script-example/yolo-training/README.md</file>
         <file alias="updates/apply-desktop-update.ps1">tools/apply-desktop-update.ps1</file>
         <file>icon/theme/up-light.svg</file>
         <file>icon/theme/web-control-light.svg</file>
@@ -10,6 +13,8 @@
         <file>icon/theme/down-dark.svg</file>
         <file>icon/theme/right-light.svg</file>
         <file>icon/theme/right-dark.svg</file>
+        <file>icon/theme/motor-release.svg</file>
+        <file>icon/theme/motor-hold.svg</file>
         <file>icon/theme/check.svg</file>
         <file>icon/theme/mixed.svg</file>
         <file>icon/theme/dot.svg</file>
@@ -173,6 +178,7 @@
         <file>docs/gscript-acceptance-checklist.md</file>
         <file>docs/gscript-command-tour.md</file>
         <file>docs/programming-start.md</file>
+        <file>docs/programming-start-vi.md</file>
         <file>docs/programming-gcode.md</file>
         <file>docs/programming-commands.md</file>
         <file>docs/variable-manager.md</file>
@@ -206,6 +212,7 @@
         <file>docs/phone-camera.md</file>
         <file alias="phone-camera/index.html">resources/phone-camera/index.html</file>
         <file alias="feeder/index.html">resources/feeder/index.html</file>
+        <file alias="web/control-theme.css">resources/web/control-theme.css</file>
         <file alias="feeder/feeder.css">resources/feeder/feeder.css</file>
         <file alias="feeder/feeder.js">resources/feeder/feeder.js</file>
         <file alias="feeder/feeder-physics.mjs">resources/feeder/feeder-physics.mjs</file>

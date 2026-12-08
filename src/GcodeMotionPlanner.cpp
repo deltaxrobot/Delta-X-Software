@@ -78,11 +78,14 @@ double duration(double distance, int entry, int exit, const Limits& l)
     return transitionTime(entry, low, l) + transitionTime(low, exit, l) +
         std::max(0.0, distance - rampDistance(low)) / low;
 }
-QString Segment::gcode() const
+QString Segment::gcode(bool includeEdgeSpeeds) const
 {
-    return QStringLiteral("G01 X%1 Y%2 Z%3 F%4 A%5 J%6 S%7 E%8")
+    const auto move = QStringLiteral("G01 X%1 Y%2 Z%3 F%4")
         .arg(end.x(), 0, 'f', 3).arg(end.y(), 0, 'f', 3).arg(end.z(), 0, 'f', 3)
-        .arg(feed).arg(acceleration).arg(jerk).arg(entry).arg(exit);
+        .arg(feed);
+    if (!includeEdgeSpeeds)
+        return move;
+    return move + QStringLiteral(" A%1 J%2 S%3 E%4").arg(acceleration).arg(jerk).arg(entry).arg(exit);
 }
 State Segment::endState() const { return {end, (end - start).normalized(), exit}; }
 

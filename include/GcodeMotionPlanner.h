@@ -22,7 +22,7 @@ struct Segment {
     QVector3D start, end;
     int feed = 0, acceleration = 0, jerk = 0, entry = 0, exit = 0;
     double seconds = 0;
-    QString gcode() const;
+    QString gcode(bool includeEdgeSpeeds = true) const;
     State endState() const;
 };
 // Units: mm, seconds. E is exit speed, never extrusion. No device I/O here.

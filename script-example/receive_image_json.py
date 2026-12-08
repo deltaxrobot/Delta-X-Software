@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Safe DXV1 example: receive frames and return an empty detection list by default."""
+"""Safe DXV2 example: receive frames and return an empty detection list by default."""
 
 from __future__ import annotations
 
 import argparse
-import socket
 import sys
 from pathlib import Path
 
@@ -12,20 +11,11 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from dxv1_client import (  # noqa: E402
+from deltax_vision import (  # noqa: E402
     DeltaXVisionClient,
-    Dxv1ProtocolError,
+    VisionProtocolError,
     decode_image,
-    receive_message,
 )
-
-
-def recv_one_message(sock):
-    """Backward-compatible test helper returning ``(b'DXV1', message)``."""
-    try:
-        return b"DXV1", receive_message(sock)
-    except ConnectionError:
-        return None, None
 
 
 def demo_detections(frame):
@@ -64,7 +54,7 @@ def demo_detections(frame):
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Delta X DXV1 receiver; safely returns zero objects unless --demo-boxes is used"
+        description="Delta X DXV2 receiver; safely returns zero objects unless --demo-boxes is used"
     )
     parser.add_argument("--host", "-ip", default="127.0.0.1", help="Delta X server host")
     parser.add_argument("--port", "-port", type=int, default=8844, help="Delta X server port")
@@ -86,10 +76,12 @@ def main():
 
     frame_count = 0
     with DeltaXVisionClient(args.host, args.port) as client:
-        print(f"DXV1 connected to {args.host}:{args.port}", flush=True)
+        print(f"DXV2 connected to {args.host}:{args.port}", flush=True)
         while True:
             frame = client.receive_image()
             detections = demo_detections(frame) if args.demo_boxes else []
+
+            client.send_detections(frame, detections, coordinate_space="image")
 
             if output_dir or args.show_preview:
                 image = decode_image(frame)
@@ -106,7 +98,6 @@ def main():
                     if cv2.waitKey(1) & 0xFF == ord("q"):
                         break
 
-            client.send_detections(frame, detections, coordinate_space="image")
             print(
                 f"frame={frame['frameId']} request={frame['requestId']} "
                 f"tracking={frame['trackingId']} objects={len(detections)}",
@@ -120,6 +111,6 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         pass
-    except (ConnectionError, OSError, Dxv1ProtocolError, RuntimeError) as exc:
+    except (ConnectionError, OSError, VisionProtocolError, RuntimeError) as exc:
         print(f"External Vision stopped: {exc}", file=sys.stderr, flush=True)
         raise SystemExit(2)

@@ -690,6 +690,8 @@ QVariant VariableManager::getObjectInfoValue(const QString& absoluteKey) const
     if (property.compare(QStringLiteral("W"), Qt::CaseInsensitive) == 0) return object.width;
     if (property.compare(QStringLiteral("L"), Qt::CaseInsensitive) == 0) return object.height;
     if (property.compare(QStringLiteral("A"), Qt::CaseInsensitive) == 0) return object.angle;
+    if (property.compare(QStringLiteral("AngleKnown"), Qt::CaseInsensitive) == 0) return object.angleKnown;
+    if (property.compare(QStringLiteral("AngleDirected"), Qt::CaseInsensitive) == 0) return object.angleDirected;
     if (property.compare(QStringLiteral("UID"), Qt::CaseInsensitive) == 0) return object.uid;
     if (property.compare(QStringLiteral("Type"), Qt::CaseInsensitive) == 0) return object.type;
     if (property.compare(QStringLiteral("IsPicked"), Qt::CaseInsensitive) == 0) return object.isPicked;

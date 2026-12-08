@@ -21,6 +21,8 @@
 #include <QScrollArea>
 #include <QStyle>
 #include <QStyleFactory>
+#include <QStyleHints>
+#include <QTableWidgetItem>
 #include <QToolButton>
 #include <QWidget>
 
@@ -223,10 +225,31 @@ QPalette buildPalette(const ThemeTokens& token)
     return palette;
 }
 
-QString successText(const ThemeTokens& token)
+QString statusInk(const ThemeTokens& token, const QString& role)
 {
-    return QColor(token.window).lightness() < 128 ? QStringLiteral("#78D9A2") : token.success;
+    const bool dark = QColor(token.window).lightness() < 128;
+    if (role == "success") return dark ? QStringLiteral("#78D9A2") : token.success;
+    if (role == "warning") return dark ? QStringLiteral("#F2C46D") : token.warning;
+    if (role == "danger" || role == "error") return dark ? QStringLiteral("#FF9292") : token.danger;
+    if (role == "info") return dark ? QStringLiteral("#80C4FF") : token.accent;
+    if (role == "muted") return token.muted;
+    return token.text;
 }
+
+class StatusItem final : public QTableWidgetItem
+{
+public:
+    StatusItem(const QString& text, const QString& role) : QTableWidgetItem(text), m_role(role) {}
+    QTableWidgetItem* clone() const override { return new StatusItem(*this); }
+    QVariant data(int role) const override
+    {
+        if (role == Qt::ForegroundRole && !m_role.isEmpty())
+            return QBrush(UiTheme::statusColor(m_role));
+        return QTableWidgetItem::data(role);
+    }
+private:
+    QString m_role;
+};
 
 QString buildStyleSheet(const ThemeTokens& token)
 {
@@ -237,8 +260,8 @@ QMainWindow, QDialog { background-color: @window; color: @text; }
 QWidget { color: @text; }
 QLabel { color: @text; background: transparent; }
 QLabel:disabled { color: @disabled; }
-QLabel[robotHint="true"] { color: @muted; }
-QLabel[robotSectionTitle="true"] { font-weight: 600; font-size: 13px; }
+QLabel[textRole="hint"], QLabel[settingsLabel="true"], QLabel[robotHint="true"] { color: @muted; }
+QLabel[textRole="section"], QLabel[robotSectionTitle="true"] { font-weight: 600; }
 QWidget#detectorToolbar { background-color: @surface; border: 1px solid @border; border-radius: 6px; }
 QPushButton#visionStep { background-color: @surface; border: 1px solid @border; border-radius: 6px; padding: 0; min-height: 44px; }
 QPushButton#visionStep[compact="true"] { min-height: 28px; }
@@ -248,13 +271,15 @@ QPushButton#visionStep:focus { border-color: @accentHover; }
 QLabel#visionStepTitle { font-weight: 600; }
 QLabel#visionStepMark { font-weight: 700; }
 QWidget#visionNotice { background-color: @raised; border: 1px solid @border; border-radius: 6px; }
+QWidget#wConveyorCanvas { background-color: #2A2A2C; border: 1px solid @borderStrong; }
+QLabel#lbImageForDrawing { border: 1px solid @borderStrong; border-radius: 5px; }
+QLabel#lbDrawingArea { border: 1px solid @borderStrong; border-radius: 150px; }
 QGroupBox#gbImageViewer { margin-top: 0; }
 QLabel#detectorEmptyPreview { color: #b1bac8; }
 QLabel#detectorReadXYReadout { background-color: @input; border: 1px solid @borderStrong; border-radius: 4px; padding: 4px 8px; }
-QLabel[settingsLabel="true"] { color: @muted; }
 QLabel[previewField="true"] { color: @muted; background-color: @input; border: 1px solid @border; border-radius: 4px; padding: 5px; }
 QLabel#loadingPopup { background-color: @surface; border: 1px solid @borderStrong; border-radius: 6px; }
-QWidget[validationState="error"] { border: 1px solid @danger; }
+
 
 QPushButton, QToolButton {
     background-color: @raised;
@@ -406,6 +431,8 @@ QHeaderView::section {
     border-right: 1px solid @border; border-bottom: 1px solid @border;
     min-height: 25px; padding: 3px 6px; font-weight: 600;
 }
+QTreeView:focus, QTableView:focus, QListView:focus { border-color: @accentHover; }
+QTreeWidget#blockPalette::item { min-height: 28px; padding: 2px 5px; }
 QTableCornerButton::section { background-color: @raised; border: 1px solid @border; }
 QTableView#tvObjectTable QHeaderView::section { border-right: none; }
 
@@ -489,6 +516,7 @@ QLabel[pointToolRole="step"] { color: @text; background-color: @raised; border: 
 QLabel[pointToolRole="category"] { color: @muted; font-size: 11px; font-weight: 600; padding: 7px 2px 1px 2px; }
 QPushButton#pointToolOpenButton { background-color: @accent; border-color: @accentHover; color: @selectionText; font-weight: 600; min-height: 26px; }
 
+QLineEdit[validationState="error"], QLineEdit[validationState="error"]:focus { border: 1px solid @statusDanger; }
 *[statusRole="success"] { color: @statusSuccess; }
 *[statusRole="warning"] { color: @statusWarning; }
 *[statusRole="danger"], *[statusRole="error"] { color: @statusDanger; }
@@ -517,11 +545,10 @@ QPushButton#pointToolOpenButton { background-color: @accent; border-color: @acce
     const bool dark = QColor(token.window).lightness() < 128;
     style.replace(QStringLiteral("@glyph"),
                   dark ? QStringLiteral("light") : QStringLiteral("dark"));
-    style.replace(QStringLiteral("@statusSuccess"), successText(token));
-    style.replace(QStringLiteral("@statusWarning"),
-                  dark ? QStringLiteral("#F2C46D") : token.warning);
-    style.replace(QStringLiteral("@statusDanger"), dark ? QStringLiteral("#FF9292") : token.danger);
-    style.replace(QStringLiteral("@statusInfo"), dark ? QStringLiteral("#80C4FF") : token.accent);
+    style.replace(QStringLiteral("@statusSuccess"), statusInk(token, QStringLiteral("success")));
+    style.replace(QStringLiteral("@statusWarning"), statusInk(token, QStringLiteral("warning")));
+    style.replace(QStringLiteral("@statusDanger"), statusInk(token, QStringLiteral("danger")));
+    style.replace(QStringLiteral("@statusInfo"), statusInk(token, QStringLiteral("info")));
     for (const auto& replacement : replacements)
         style.replace(replacement.first, replacement.second);
     return style;
@@ -537,6 +564,11 @@ QString UiTheme::effectiveTheme(const QString& requestedTheme)
         QApplication* application = qobject_cast<QApplication*>(QApplication::instance());
         if (!application)
             return QStringLiteral("Dark");
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+        const auto scheme = application->styleHints()->colorScheme();
+        if (scheme != Qt::ColorScheme::Unknown)
+            return scheme == Qt::ColorScheme::Dark ? QStringLiteral("Dark") : QStringLiteral("Light");
+#endif
         QVariant nativeLightness = application->property("deltaSystemWindowLightness");
         if (!nativeLightness.isValid())
         {
@@ -550,7 +582,12 @@ QString UiTheme::effectiveTheme(const QString& requestedTheme)
 
 void UiTheme::apply(QApplication& application, const QString& requestedTheme)
 {
+    if (!application.property("deltaSystemWindowLightness").isValid())
+        application.setProperty("deltaSystemWindowLightness", application.palette().color(QPalette::Window).lightness());
     const QString theme = effectiveTheme(requestedTheme);
+    if (application.property("deltaTheme").toString() == theme)
+        return;
+
     const ThemeTokens token = theme == QStringLiteral("Light") ? lightTokens() : darkTokens();
 
     if (QStyle* fusion = QStyleFactory::create(QStringLiteral("Fusion")))
@@ -560,15 +597,27 @@ void UiTheme::apply(QApplication& application, const QString& requestedTheme)
     if (font.pointSizeF() < 9.0)
         font.setPointSizeF(9.0);
     application.setFont(font);
+    application.setProperty("deltaTheme", theme);
     application.setPalette(buildPalette(token));
     application.setStyleSheet(buildStyleSheet(token));
-    application.setProperty("deltaTheme", theme);
-    application.setProperty("statusSuccessColor", QColor(successText(token)));
+    application.setProperty("statusSuccessColor", statusColor(QStringLiteral("success")));
+}
+
+QColor UiTheme::statusColor(const QString& role)
+{
+    static const auto light = lightTokens();
+    static const auto dark = darkTokens();
+    return QColor(statusInk(qApp->property("deltaTheme").toString() == "Light" ? light : dark, role));
+}
+
+QTableWidgetItem* UiTheme::statusItem(const QString& text, const QString& role)
+{
+    return new StatusItem(text, role);
 }
 
 void UiTheme::setStatusRole(QWidget* widget, const QString& role)
 {
-    if (!widget)
+    if (!widget || widget->property("statusRole").toString() == role)
         return;
     widget->setProperty("statusRole", role);
     widget->style()->unpolish(widget);
@@ -578,7 +627,7 @@ void UiTheme::setStatusRole(QWidget* widget, const QString& role)
 
 void UiTheme::setControlRole(QWidget* widget, const QString& role)
 {
-    if (!widget)
+    if (!widget || widget->property("controlRole").toString() == role)
         return;
     widget->setProperty("controlRole", role);
     widget->style()->unpolish(widget);

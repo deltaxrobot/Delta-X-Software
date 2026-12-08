@@ -4,6 +4,8 @@
 #include <QString>
 #include <QList>
 
+class QColor;
+class QTableWidgetItem;
 class QApplication;
 class QWidget;
 
@@ -14,6 +16,9 @@ namespace UiTheme
 void apply(QApplication& application, const QString& requestedTheme);
 
 QString effectiveTheme(const QString& requestedTheme);
+// Resolve the same semantic foreground for custom paint, tables and labels.
+QColor statusColor(const QString& role);
+QTableWidgetItem* statusItem(const QString& text, const QString& role);
 void setStatusRole(QWidget* widget, const QString& role);
 void setControlRole(QWidget* widget, const QString& role);
 void polishWidgetTree(QWidget* root);

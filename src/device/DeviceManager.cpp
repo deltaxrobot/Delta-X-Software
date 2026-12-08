@@ -1,6 +1,6 @@
 #include "DeviceManager.h"
 
-DeviceManager::DeviceManager()
+DeviceManager::DeviceManager(QString project) : ProjectName(std::move(project))
 {
     for (int var = 0; var < 3; ++var) {
         AddRobot("auto");

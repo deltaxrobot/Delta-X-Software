@@ -24,9 +24,13 @@ public:
     };
     explicit RemoteControlApi(DeviceCommandBroker* broker, Ports ports, QObject* parent = nullptr);
     QJsonObject handle(const QJsonObject& request, const QString& session = {});
+    void handleWebRequest(quint64 ticket, const QJsonObject& request, qint64 deadlineNs, const QString& session);
     bool ownsJog(const QString& device) const;
     void cancelJog();
     void endSession(const QString& session);
+
+signals:
+    void webReply(quint64 ticket, const QJsonObject& response);
 
 private:
     enum class Stage { None, Absolute, Position, Move };
@@ -34,6 +38,7 @@ private:
     void submit(Stage stage, const QString& command);
     void reply(const QString& response);
     void finishJog(const QString& error = {});
+    void sendStepReply();
     bool isOnline(const QString& id) const;
     void setJob(const QString& id, const QString& state, const QString& detail = {});
     QJsonObject process(const QJsonObject& request, const QString& session);
@@ -41,6 +46,9 @@ private:
     Ports m_ports;
     QElapsedTimer m_clock;
     QTimer m_timer;
+    QTimer m_stepReplyTimer;
+    quint64 m_stepTicket = 0;
+    QJsonObject m_stepReply;
     QString m_device, m_lease, m_job;
     QString m_jogSession;
     int m_axis = 0;

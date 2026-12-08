@@ -29,7 +29,7 @@ a button that takes you to the step to fix.
 
 1. In **Devices**, connect the USB or industrial camera. In **Vision**,
    select it as the source and note the **Job** (e.g. `detect0`).
-2. Start **Preview**. Secure the camera and focus it. Use even lighting; lock
+2. The image goes live when the selected camera is ready. Secure the camera and focus it. Use even lighting; lock
    exposure and white balance where possible. A matte, contrasting background
    helps especially with white parts. Do not let parts touch or overlap.
 3. If using lens calibration, **Perspective** or **Crop**, set these first.
@@ -53,7 +53,9 @@ a button that takes you to the step to fix.
 4. Click **Test tools**. Each color should have one outline and the correct
    label. An overlapping match from two tools is marked **Ambiguous** and is
    excluded from published lists. Fix the sample, light, or size before using
-   motion. Click **Save** and check several new arrangements under **Preview**.
+   motion. Click **Save** and check several new arrangements in the live view.
+   **Freeze frame** holds the image, outlines and detected rows; **Resume live**
+   shows the latest frame. Neither changes **Start tracking** / **Stop tracking**.
 
 ## 3. Calibrate real XY
 
@@ -64,16 +66,47 @@ Select the same camera and job before calibrating.
    plane of the feature you detect**. For a raised part viewed at a slant,
    calibrating to the bare table instead of the part's top can shift the result.
 2. With the robot stationary, click **Capture image**. Click each numbered mark
-   on the image and enter its measured **robot work X/Y in mm**. Use consistent
-   work offsets throughout setup and operation.
-3. Use **Verify point** on a reference not used to solve the mapping. Enter its
-   measured XY, then click **Apply mapping** when verification passes. Use
+   on the image, jog Robot 1 to the same mark using **Manual control**, then
+   click **Record XY** for the selected point. The inline calibration page stays
+   open while jogging. The button reads the robot's work coordinates; it does
+   not move the robot. You can also enter measured X/Y in mm manually.
+3. When all reference pairs are valid, click **Apply mapping**. To verify first,
+   select **Check point** and click a different physical mark on the image, jog to that mark, stop, then
+   click **Record XY → Check** (or enter its measured X and Y). With the check enabled, the error must be within **Max. error**. Only **Apply mapping**
+   changes the active mapping; **Cancel** discards this draft. Use
    **Vision → Calibration → Read XY** to check several
    more positions. A two-point similarity can be used for an already rectified
    plane, but cannot correct arbitrary perspective by itself.
 4. Recheck calibration if the camera moves, the working plane height changes,
    or the processed image geometry changes. Calibrated XY is not a source of
    pick Z; teach that height on the robot.
+
+To edit an applied XY calibration, reopen **Calibrate XY…** for the same job
+and camera. The reference pairs, independent check measurements and error
+limit are restored. Confirm that the marks still line up on the new image;
+to repeat a saved check, pick the verification mark again. Turn off **Check point** to apply using only the references. **Cancel** keeps the
+previous mapping. Older projects that stored only the matrix show that matrix
+but cannot recover the original measured points.
+
+## Pick area with visible drop bins
+
+After XY calibration, open **Vision → Parts → Multi-Tool → Tools…**. Enable
+**Pick ROI (mm)** and enter the minimum and maximum work X and Y surrounding
+the source area. Leave room for the whole part at every edge. Place all four
+bins outside the outline. **Test tools** shows the outline and accepted parts
+on the full image. **Save** applies the same bounds to preview, detection lists
+and Multi-Tool tracking. Turning off the checkbox restores full-frame detection.
+
+For the stationary four-color batch program, run with `Table.Mode = 0` to
+inspect the initial list. On a customer's cell, verify its mapping, type IDs,
+pick height, clearance, park pose, vacuum output and bin positions before
+setting `Table.Taught = 1` and `Table.Mode = 1`. Each Run attempts the
+initial stationary parts once. Space same-color parts more than twice
+`Table.MatchMm` apart. A fresh image after each pick checks whether the
+part left the source. **Pick missed** identifies a part still at its source.
+**Pick unconfirmed** means the same-color count did not decrease. The final
+log reports attempts, parts that left the source, misses and skips. Confirming
+arrival inside a bin requires separate feedback.
 
 ## 4. Run the workshop program
 
@@ -113,8 +146,9 @@ ENDIF
 
 - `detect(profile, list[, allowTestMedia])` waits for one correlated frame. V1
   requires the named job to be selected in the workspace; it does not
-  switch inputs. By default it requires a live camera. Pause preview when
-  necessary for cameras that process only one capture at a time.
+  switch inputs. By default it requires a live camera. For cameras that process
+  only one capture at a time, use `pauseCamera()` in the program;
+  freezing the displayed frame does not pause acquisition.
 - `VisionLists.<list>` contains `Status`, `Count`, `FrameId`, `Frame`,
   `CaptureNs`, `Revision`, `TestMedia`, and `Ambiguous`. Each zero-based
   row includes `Type`, `Label`, `X/Y/W/L` in mm, `U/V` in processed

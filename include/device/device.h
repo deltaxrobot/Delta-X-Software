@@ -63,8 +63,8 @@ signals:
 public slots:
     void Run();
     void OpenAtAddress(QString address, int serialBaudrate = 0);
-    void Connect();
-    void Disconnect();
+    virtual void Connect();
+    virtual void Disconnect();
 
     void Delay(int msec);
 
@@ -78,6 +78,7 @@ protected:
     QTcpSocket* tcpSocket = nullptr;
     QJsonObject jsonObject;
     QString idName;
+    void publishConnection(const QString& operation, const QString& error = {});
     void adoptSerialPort(QSerialPort* verifiedPort);
     virtual void deliverLine(const QString& line);
 
@@ -98,7 +99,6 @@ private:
     QIODevice* activeIODevice() const;
     void watchSerialErrors();
     void closeTransport(const QString& reason, bool publishIfClosed = false);
-    void publishConnection(const QString& operation, const QString& error = {});
 };
 
 #endif // DEVICE_H

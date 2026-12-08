@@ -10,6 +10,7 @@
 #include <QFutureWatcher>
 #include <QPainter>
 #include <QSpinBox>
+#include <QDoubleSpinBox>
 #include <QTextBrowser>
 #include <QtConcurrentRun>
 #include <algorithm>
@@ -22,7 +23,8 @@ void RobotWindow::refreshDetectorToolProfile()
     m_visionPartCount = int(std::count_if(tools.cbegin(), tools.cend(),
                                           [](const DetectorTools::Tool& tool) { return tool.enabled; }));
     if (m_imagePipelineController)
-        m_imagePipelineController->configureTools(tools);
+        m_imagePipelineController->configureTools(tools, VariableManager::instance().getVarScoped(
+            ProjectName, ui->cbSelectedDetecting->currentText() + ".PickRoi").toRectF());
     updateVisionState();
 }
 
@@ -61,6 +63,34 @@ void RobotWindow::openDetectorTools()
     for (auto* button : {capture, sample, test}) toolbar->addWidget(button);
     toolbar->addStretch();
     root->addLayout(toolbar);
+
+    const QRectF savedRoi = vars.getVarScoped(ProjectName, profile + ".PickRoi").toRectF();
+    auto* roiRow = new QHBoxLayout;
+    auto* roiEnabled = new QCheckBox(tr("Pick ROI (mm)"), &dialog);
+    roiEnabled->setToolTip(tr("Detect whole parts inside these calibrated work XY bounds. The full camera image stays visible."));
+    roiRow->addWidget(roiEnabled);
+    auto coordinate = [&](const QString& label, double initial) {
+        auto* field = new QDoubleSpinBox(&dialog);
+        field->setRange(-100000, 100000);
+        field->setDecimals(2);
+        field->setPrefix(label + " ");
+        field->setAccessibleName(label);
+        field->setValue(initial);
+        field->setEnabled(savedRoi.isValid());
+        connect(roiEnabled, &QCheckBox::toggled, field, &QWidget::setEnabled);
+        roiRow->addWidget(field);
+        return field;
+    };
+    auto* minX = coordinate(tr("Min X"), savedRoi.left());
+    auto* maxX = coordinate(tr("Max X"), savedRoi.right());
+    auto* minY = coordinate(tr("Min Y"), savedRoi.top());
+    auto* maxY = coordinate(tr("Max Y"), savedRoi.bottom());
+    roiEnabled->setChecked(savedRoi.isValid());
+    root->addLayout(roiRow);
+    const auto roi = [&] {
+        return roiEnabled->isChecked() ? QRectF(QPointF(minX->value(), minY->value()),
+                                                QPointF(maxX->value(), maxY->value())) : QRectF();
+    };
 
     auto* content = new QHBoxLayout;
     auto* view = new ColorSampleView(true, &dialog);
@@ -141,6 +171,7 @@ void RobotWindow::openDetectorTools()
     QFutureWatcher<DetectorTools::Result> tester;
     const auto busy = [&] { return request || sampler.isRunning() || tester.isRunning(); };
     const auto ready = [&] {
+        if (roiEnabled->isChecked() && m_imagePipelineController->pickRoiPixels(roi()).isEmpty()) return false;
         bool any = false;
         for (const auto& tool : draft) {
             if (!tool.enabled) continue;
@@ -179,6 +210,9 @@ void RobotWindow::openDetectorTools()
         if (!sample->isEnabled()) sample->setChecked(false);
         view->setSamplingEnabled(sample->isEnabled() && sample->isChecked());
     };
+    for (auto* coordinate : {minX, maxX, minY, maxY})
+        connect(coordinate, qOverload<double>(&QDoubleSpinBox::valueChanged), &dialog, refresh);
+    connect(roiEnabled, &QCheckBox::toggled, &dialog, refresh);
     const auto itemText = [&](const DetectorTools::Tool& tool) {
         return QStringLiteral("%1 · %2%3").arg(tool.id).arg(tool.label,
             tool.enabled ? QString() : tr(" (off)"));
@@ -288,7 +322,8 @@ void RobotWindow::openDetectorTools()
         refresh();
     });
     connect(test, &QPushButton::clicked, &dialog, [&] {
-        tester.setFuture(QtConcurrent::run([image, draft] { return DetectorTools::run(image, draft); }));
+        const auto region = m_imagePipelineController->pickRoiPixels(roi());
+        tester.setFuture(QtConcurrent::run([image, draft, region] { return DetectorTools::run(image, draft, region); }));
         status->setText(tr("Testing…"));
         refresh();
     });
@@ -296,6 +331,8 @@ void RobotWindow::openDetectorTools()
         const auto result = tester.result();
         QPixmap display = pictured;
         QPainter painter(&display);
+        painter.setPen(QPen(QColor("#23c9c0"), 2, Qt::DashLine));
+        painter.drawPolygon(m_imagePipelineController->pickRoiPixels(roi()));
         int accepted = 0, ambiguous = 0;
         for (qsizetype i = 0; i < result.objects.size(); ++i) {
             const auto& object = result.objects[i];
@@ -352,7 +389,7 @@ void RobotWindow::openDetectorTools()
     rebuild(draft.isEmpty() ? -1 : 0);
     takeImage();
     if (dialog.exec() == QDialog::Accepted && available() && !busy() && ready()) {
-        vars.updateBatchScoped(ProjectName, {{key, DetectorTools::save(draft)}, {key + "NextId", nextId}});
+        vars.updateBatchScoped(ProjectName, {{key, DetectorTools::save(draft)}, {key + "NextId", nextId}, {profile + ".PickRoi", roi()}});
         vars.scheduleSave();
         refreshDetectorToolProfile();
     }

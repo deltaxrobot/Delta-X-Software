@@ -109,6 +109,7 @@ private:
     QString formatEncoderResponse(int channel, double position) const;
 
     RobotSimState m_robotState;
+    int m_robotMovesInProgress = 0;
     LinearSimState m_conveyorState;
     int m_conveyorMode = 0;
     int m_conveyorEncoderMode = 0;

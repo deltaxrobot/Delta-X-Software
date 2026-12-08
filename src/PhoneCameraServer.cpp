@@ -228,15 +228,16 @@ void PhoneCameraServer::handle(QSslSocket* socket, const QByteArray& header, con
         return;
     }
     const auto method = start[0], path = start[1];
-    if (method == "GET" && path == "/")
+    if (method == "GET" && (path == "/" || path == "/web/control-theme.css"))
     {
-        QFile page(":/phone-camera/index.html");
+        const bool theme = path == "/web/control-theme.css";
+        QFile page(theme ? ":/web/control-theme.css" : ":/phone-camera/index.html");
         if (!page.open(QIODevice::ReadOnly))
         {
             respond(socket, 500, "{}");
             return;
         }
-        respond(socket, 200, page.readAll(), "text/html; charset=utf-8");
+        respond(socket, 200, page.readAll(), theme ? "text/css; charset=utf-8" : "text/html; charset=utf-8");
         return;
     }
     QByteArray authorization, client, sequence, contentType;

@@ -502,12 +502,12 @@ QGroupBox* CloudPointToolController::createTestPointGroup()
     // Confidence and error display
     layout->addWidget(new QLabel("Confidence:"), 2, 0);
     m_testConfidenceLabel = new QLabel("---");
-    m_testConfidenceLabel->setStyleSheet("font-weight: bold;");
+    m_testConfidenceLabel->setProperty("textRole", "section");
     layout->addWidget(m_testConfidenceLabel, 2, 1);
     
     layout->addWidget(new QLabel("Error:"), 2, 2);
     m_testErrorLabel = new QLabel("---");
-    m_testErrorLabel->setStyleSheet("font-weight: bold;");
+    m_testErrorLabel->setProperty("textRole", "section");
     layout->addWidget(m_testErrorLabel, 2, 3);
     
     return group;

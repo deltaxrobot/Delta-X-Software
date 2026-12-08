@@ -2,7 +2,7 @@
 #define CONVEYOR_H
 
 #include "device.h"
-#include <QHash>
+#include "SerialIdentityScan.h"
 #include <QObject>
 #include <atomic>
 
@@ -31,20 +31,7 @@ signals:
     void SerialScanFinished(QString device, QString error);
 
 private:
-    struct Probe {
-        QElapsedTimer elapsed;
-        QByteArray partialLine;
-        int attempts = 0;
-        bool confirmed = false;
-    };
-    void scanTick();
-    void readProbe(QSerialPort* port);
-    void finishScan(QSerialPort* match, const QString& error);
-    QStringList m_scanPaths;
-    QString m_preferredPath;
-    QHash<QSerialPort*, Probe> m_probes;
-    QElapsedTimer m_scanElapsed;
-    QTimer* m_scanTimer;
+    SerialIdentityScan* m_serialScan;
     QString type;
     std::atomic<float> position{0.0f};
 };

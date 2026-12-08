@@ -23,9 +23,9 @@ On Windows, run the x64 setup EXE from [GitHub Releases](https://github.com/delt
 when offered. Setup installs for your Windows account without administrator
 access. The portable ZIP is also available; extract it to a writable folder.
 Starting with 2.1.1, use **Help > Check for Updates** or enable automatic
-downloads in **Help > Update Settings**. When a verified update is ready, a
-**Restart to install** button appears in the status bar, and closing the app
-offers to install it. Updates install only after a confirmed restart.
+downloads in **Help > Update Settings**. The status bar shows download progress,
+then **Install and restart** once verification succeeds. You can also choose to
+install the ready update when closing the app.
 
 The repository provides one entry point for Windows, Ubuntu, and macOS:
 
@@ -65,8 +65,10 @@ phone or control an open project from another application on a trusted LAN.
 Learn and test the built-in language with the [G-Script command tour](docs/gscript-command-tour.md):
 software-only examples, isolated device-contract tests, and a read-only robot probe.
 
-Use [Mouse control](docs/mouse-robot-control.md) in the Robot tab to hold-drag X/Y
-and adjust Z with the wheel, with configurable sensitivity. The shared
+Use [Mouse control](docs/mouse-robot-control.md) in the Robot tab: hold the left
+button on a map of the robot's reach and the tool follows the pointer; release
+and it stops, or place a target (snapped to taught points) and press Go. The
+wheel adjusts Z above a floor you set. The shared
 [G-code motion engine](docs/gcode-motion-engine.md) provides look-ahead speed
 planning, a two-command transmission window, and an ordered-path API.
 

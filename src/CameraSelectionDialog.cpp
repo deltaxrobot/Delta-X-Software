@@ -133,13 +133,18 @@ int CameraSelectionDialog::getCameraID(QWidget* parent, bool* ok, QString* devic
     }
 #endif
 
-    CameraSelectionDialog dialog(parent);
+    CameraSelectionDialog dialog(parent, savedIdentity.isEmpty());
     dialog.m_savedIdentity = savedIdentity;
     dialog.m_registering = registering;
     if (registering)
         dialog.m_okButton->setText(tr("Add"));
     
-    int result = dialog.exec();
+    // Older slots and backends without direct identity-based opening still
+    // need a scan. The filtered result already represents the chosen camera.
+    if (!savedIdentity.isEmpty())
+        dialog.loadAvailableCameras();
+    const int result = savedIdentity.startsWith(QStringLiteral("webcam:")) && dialog.getSelectedCameraID() >= 0
+        ? QDialog::Accepted : dialog.exec();
     if (ok) *ok = (result == QDialog::Accepted);
     if (result == QDialog::Accepted && dialog.m_cameraList->currentItem()) {
         const auto* item = dialog.m_cameraList->currentItem();

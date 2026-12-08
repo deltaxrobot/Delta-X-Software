@@ -11,6 +11,7 @@
 #include <QDoubleSpinBox>
 #include <QFutureWatcher>
 #include <QSpinBox>
+#include <QScopeGuard>
 #include <QTabWidget>
 #include <QtConcurrent/QtConcurrentRun>
 #include <functional>
@@ -140,7 +141,7 @@ public:
             accept();
         });
         connect(m_apply, &QPushButton::clicked, this, [this] {
-            if (transform.isValid())
+            if (prepareRectifiedImage())
                 accept();
         });
         connect(fit, &QPushButton::clicked, this, [this] {
@@ -163,18 +164,10 @@ public:
         connect(m_ratio, qOverload<double>(&QDoubleSpinBox::valueChanged), this,
                 [this] { changed(); });
         connect(m_previewButton, &QPushButton::clicked, this, [this] {
-            const auto candidate = m_draft;
-            cv::Mat warped;
-            if (!ImageRectification::warp(m_frame.image, candidate, warped)) {
-                m_status->setText(tr("Could not preview this perspective correction."));
-                return;
+            if (prepareRectifiedImage()) {
+                m_tabs->setCurrentIndex(1);
+                m_status->setText(tr("Full frame preserved. Apply to use this view in Vision."));
             }
-            m_preview->setFrame(ImageTool::cvMatToQPixmap(warped));
-            m_tabs->setTabEnabled(1, true);
-            m_tabs->setCurrentIndex(1);
-            transform = candidate;
-            m_status->setText(tr("Full frame preserved. Apply to use this view in Vision."));
-            updateControls();
         });
         connect(find, &QPushButton::clicked, this, [this, cols, rows, specifySize] {
             if (m_frame.image.empty() || m_searching)
@@ -194,10 +187,10 @@ public:
                     m_source->selectReference(0);
                     m_ratio->setValue(result.aspect);
                     changed();
-                    if (m_draft.isValid())
+                    if (transform.isValid())
                         m_status->setText(result.kind == ImageRectification::BoardKind::DeltaXCharuco
-                            ? tr("ChArUco · %1 markers. Check the outline, then preview.").arg(result.observations)
-                            : tr("Chessboard · %1 × %2 inner corners. Check the outline, then preview.")
+                            ? tr("ChArUco · %1 markers. Check the outline, then apply.").arg(result.observations)
+                            : tr("Chessboard · %1 × %2 inner corners. Check the outline, then apply.")
                                 .arg(result.innerCorners.width()).arg(result.innerCorners.height()));
                 } else {
                     m_status->setText(tr("No reliable board found. Show the full board, reduce glare, or place the corners manually."));
@@ -269,15 +262,28 @@ private:
                                           m_frame.rawSize, m_frame.lensRevision});
     }
 
+    bool prepareRectifiedImage()
+    {
+        if (m_tabs->isTabEnabled(1))
+            return true;
+        cv::Mat warped;
+        if (!ImageRectification::warp(m_frame.image, transform, warped)) {
+            m_status->setText(tr("Could not rectify this image. Check the corners or refresh the image."));
+            return false;
+        }
+        m_preview->setFrame(ImageTool::cvMatToQPixmap(warped));
+        m_tabs->setTabEnabled(1, true);
+        return true;
+    }
+
     void changed()
     {
-        transform = {};
-        m_draft = solveDraft();
+        transform = solveDraft();
         m_tabs->setTabEnabled(1, false);
         m_tabs->setCurrentIndex(0);
-        if (m_draft.isValid())
-            m_status->setText(tr("Four corners ready. Check the width/height ratio and preview."));
-        else if (m_draft.error == ImageRectification::SolveError::UnboundedFrame)
+        if (transform.isValid())
+            m_status->setText(tr("Four corners ready. Check the ratio, then apply."));
+        else if (transform.error == ImageRectification::SolveError::UnboundedFrame)
             m_status->setText(tr("This angle cannot preserve the whole frame. Try a less tilted camera view or adjust the corners."));
         else
             m_status->setText(tr("Detect a board, or click its four corners clockwise from top-left."));
@@ -291,13 +297,12 @@ private:
         m_find->setEnabled(ready);
         m_source->setPickingEnabled(ready);
         m_ratio->setEnabled(ready);
-        m_previewButton->setEnabled(ready && m_draft.isValid());
+        m_previewButton->setEnabled(ready && transform.isValid());
         m_apply->setEnabled(ready && transform.isValid());
     }
 
     PerspectiveFrame m_frame;
     ImageRectification::Settings m_saved;
-    ImageRectification::Transform m_draft;
     HomographyImageView *m_source = nullptr, *m_preview = nullptr;
     QTabWidget* m_tabs = nullptr;
     QDoubleSpinBox* m_ratio = nullptr;
@@ -341,8 +346,16 @@ void RobotWindow::openPerspectiveTool()
         statusBar()->showMessage(tr("Select an available source and stop tracking before editing Perspective."), 6000);
         return;
     }
-    if (CameraTimer.isActive())
+    const auto epoch = m_cameraInputEpoch;
+    const bool wasLive = CameraTimer.isActive();
+    if (wasLive)
         StartContinuousCapture(false);
+    const auto restorePreview = qScopeGuard([this, wasLive, key, epoch] {
+        if (wasLive && epoch == m_cameraInputEpoch && key == sceneVisionKey() &&
+            !CameraTimer.isActive() && !m_detectorTracking && cameraEditsAllowed() &&
+            !m_detectorBackend.isEmpty() && m_detectorBackend != QStringLiteral("Offline"))
+            StartContinuousCapture(true);
+    });
     PerspectiveDialog dialog(readSettings(ProjectName, key + ".Perspective"), enabled, this);
     connect(m_imagePipelineController, &ImagePipelineController::perspectiveFrameReady, &dialog,
             [this, &dialog] { dialog.setFrame(m_imagePipelineController->perspectiveFrame()); });
@@ -354,7 +367,7 @@ void RobotWindow::openPerspectiveTool()
         dialog.setFrame(frame);
     else
         dialog.requestFreshFrame();
-    if (dialog.exec() != QDialog::Accepted || key != sceneVisionKey() ||
+    if (dialog.exec() != QDialog::Accepted || key != sceneVisionKey() || epoch != m_cameraInputEpoch ||
         !cameraEditsAllowed() || m_detectorTracking)
         return;
 

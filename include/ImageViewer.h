@@ -11,6 +11,7 @@
 #include <VariableManager.h>
 #include <PointTool.h>
 #include <optional>
+#include "DetectionBoxOverlay.h"
 
 class CustomScene : public QGraphicsScene
 {
@@ -716,6 +717,7 @@ public:
     void DrawTexts(QMap<QString, QPointF> texts);
     void TurnOnTool(bool value);
     void TurnOnObjects(bool value);
+    void setDetectionBoxes(const QList<DetectionBoxOverlay>& boxes);
     void SetPointTitles(QString p1Text, QString p2Text);
     void setMappingMarker(std::optional<QPointF> pixel);
     QPointF GetPoint1();
@@ -836,6 +838,10 @@ protected:
     QList<QGraphicsPolygonItem*> polygonItems;
     QGraphicsPolygonItem* m_highlightedObject = nullptr;
     QList<QGraphicsTextItem*> textItems;
+
+    QList<DetectionBoxOverlay> m_detectionBoxes;
+    bool m_showDetectionBoxes = true;
+    void paintDetectionBoxes(QPainter& painter) const;
 
     int visiblePolygon = 0;
     int visibleText = 0;

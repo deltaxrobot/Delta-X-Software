@@ -15,14 +15,18 @@ auto onTrackingThread(Tracking* tracking, Operation operation)
     return result;
 }
 
+double normalizedAngle(double angle, bool directed)
+{
+    const double period = directed ? 360.0 : 180.0;
+    double value = std::fmod(angle, period);
+    return value < 0 ? value + period : value;
+}
+
 ObjectInfo withPickOffset(ObjectInfo object)
 {
     object.center += object.pickOffset;
-    if (object.pickAngleOffset != 0.0) {
-        object.angle = std::fmod(object.angle + object.pickAngleOffset, 180.0);
-        if (object.angle < 0)
-            object.angle += 180.0;
-    }
+    if (object.pickAngleOffset != 0.0 && (!object.angleDirected || object.angleKnown))
+        object.angle = normalizedAngle(object.angle + object.pickAngleOffset, object.angleDirected);
     return object;
 }
 }
@@ -873,6 +877,8 @@ void Tracking::publishTrackedObjectsSnapshot(bool force)
         values.insert(name + "W", object.width);
         values.insert(name + "L", object.height);
         values.insert(name + "A", object.angle);
+        values.insert(name + "AngleKnown", object.angleKnown);
+        values.insert(name + "AngleDirected", object.angleDirected);
         values.insert(name + "UID", object.uid);
         values.insert(name + "Type", object.type);
         values.insert(name + "Confidence", object.confidence);
@@ -1279,11 +1285,9 @@ void Tracking::associateDetectionsLocked(QVector<ObjectInfo> detectedObjects,
         if (track.hitCount >= std::max(1, minConfirmationHits))
             track.confirmed = true;
 
-        // Object orientation is periodic over 180 degrees for a parallel-jaw
-        // or vacuum pick. Preserve continuity around 0/180 instead of allowing
-        // a detector representation change to rotate the robot unnecessarily.
-        double angleDelta = std::fmod(detection.angle - track.angle + 270.0, 180.0) - 90.0;
-        track.angle = std::fmod(track.angle + angleDelta + 180.0, 180.0);
+        track.angleKnown = detection.angleKnown;
+        track.angleDirected = detection.angleDirected;
+        track.angle = normalizedAngle(detection.angle, detection.angleDirected);
 
         if (detection.type == track.type) {
             track.label = detection.label;
@@ -1686,6 +1690,8 @@ QVariantMap Tracking::objectToResult(const ObjectInfo& observed) const
     result.insert("W", object.width);
     result.insert("L", object.height);
     result.insert("A", object.angle);
+    result.insert("AngleKnown", object.angleKnown);
+    result.insert("AngleDirected", object.angleDirected);
     result.insert("ClaimOwner", object.claimOwner);
     result.insert("ClaimExpiresAt", object.claimExpiresAtMs);
     result.insert("Status", "READY");
@@ -1711,6 +1717,8 @@ QVariantMap Tracking::ClaimObject(const QString& owner, float minX, float maxX,
     notFound.insert("W", 0.0);
     notFound.insert("L", 0.0);
     notFound.insert("A", 0.0);
+    notFound.insert("AngleKnown", false);
+    notFound.insert("AngleDirected", false);
     notFound.insert("ClaimOwner", QString());
     notFound.insert("ClaimExpiresAt", qint64(0));
     notFound.insert("Status", "READY");
@@ -1866,7 +1874,7 @@ bool Tracking::SetObjectOffset(int uid, const QString& owner, QVector3D offset, 
     for (ObjectInfo& object : TrackedObjects) {
         if (object.uid == uid && object.claimOwner == owner.trimmed() && !object.isPicked) {
             object.pickOffset = offset;
-            object.pickAngleOffset = std::fmod(angle, 180.0);
+            object.pickAngleOffset = angle;
             locker.unlock();
             publishTrackedObjectsSnapshot();
             return true;

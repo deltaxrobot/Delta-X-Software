@@ -86,7 +86,7 @@ bool VersionManager::canInstall() const
 void VersionManager::restoreAction()
 {
     m_action->setEnabled(!m_busy);
-    m_action->setText(m_ready ? tr("Restart to install Delta X %1...").arg(m_package.version)
+    m_action->setText(m_ready ? tr("Install and restart (Delta X %1)").arg(m_package.version)
                               : tr("Check for Updates..."));
 }
 
@@ -192,16 +192,18 @@ void VersionManager::download()
         reply->deleteLater();
         if (!ok) {
             m_workspace.reset();
+            emit downloadFailed();
             showResult(m_error.isEmpty() ? tr("The download failed or could not be verified; nothing was installed.")
                                          : m_error, m_manual);
             return;
         }
         m_ready = true;
-        showResult(tr("Delta X %1 is downloaded and verified. Choose Restart to install when the cell is idle.")
-                       .arg(m_package.version), m_manual);
+        m_busy = false;
+        restoreAction();
         emit updateReady(m_package.version);
     });
     m_action->setText(tr("Downloading Delta X %1...").arg(m_package.version));
+    emit downloadProgress(m_package.version, 0);
 }
 
 void VersionManager::appendDownload(QNetworkReply* reply)
@@ -214,10 +216,14 @@ void VersionManager::appendDownload(QNetworkReply* reply)
         if (!reply->isFinished()) reply->abort();
         return;
     }
+    const int previousPercent = int(100 * m_received / m_package.bytes);
     m_received += bytes.size();
     m_hash.addData(bytes);
-    m_action->setText(tr("Downloading Delta X %1 (%2%)...")
-                          .arg(m_package.version).arg(100 * m_received / m_package.bytes));
+    const int percent = int(100 * m_received / m_package.bytes);
+    if (percent != previousPercent) {
+        m_action->setText(tr("Downloading Delta X %1 (%2%)...").arg(m_package.version).arg(percent));
+        emit downloadProgress(m_package.version, percent);
+    }
 }
 
 bool VersionManager::launchInstaller(QString* error)

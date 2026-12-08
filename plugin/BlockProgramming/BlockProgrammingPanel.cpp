@@ -253,8 +253,6 @@ void BlockProgrammingPanel::buildUi()
     paletteLayout->addWidget(paletteSearch);
     m_palette = new BlockPaletteTree(paletteGroup);
     m_palette->setObjectName(QStringLiteral("blockPalette"));
-    m_palette->setStyleSheet(QStringLiteral(
-        "QTreeWidget::item { min-height: 28px; padding: 2px 5px; }"));
     m_palette->setHeaderHidden(true);
     m_palette->setRootIsDecorated(true);
     m_palette->setDragEnabled(true);
@@ -359,9 +357,6 @@ void BlockProgrammingPanel::buildUi()
     m_canvas = new BlockCanvas(workspaceGroup);
     m_canvas->setObjectName(QStringLiteral("blockCanvas"));
     m_canvas->setMinimumHeight(190);
-    m_canvas->setStyleSheet(QStringLiteral(
-        "QGraphicsView#blockCanvas { border: 1px solid #393942; "
-        "border-radius: 7px; background: #17171a; }"));
     workspaceLayout->addWidget(m_canvas, 1);
 
     m_workspace = new QTreeWidget(this);

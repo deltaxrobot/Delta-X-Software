@@ -69,6 +69,7 @@ public:
     static bool isPrivateWebAddress(const QHostAddress& address);
 
 private:
+    QByteArray visionSession;
     QString resolveIndexFile(const QString &fileName) const;
     bool extractAssignment(const QString &data, QString &varName, QString &value) const;
     void handleAssignment(const QString &varName, QString value);
@@ -85,7 +86,9 @@ public slots:
     void sendImageToImageClients(const QImage& image);
     void sendImageToImageClients(cv::Mat);
     void sendImageToExternalScript(cv::Mat input);
-    void sendVisionFrame(VisionFrame frame);
+    void setVisionSession(const QByteArray& token);
+    void sendVisionFrame(VisionFrame frame, int yoloConfidencePercent = -1, QJsonObject pickRules = {});
+    void retireVisionFrame(quint64 frameId, quint64 requestId, int trackingId);
     void updateLatestGscript(const QString& script);
     void completeControlRequest(quint64 ticket, const QJsonObject& response);
 
@@ -99,6 +102,7 @@ signals:
                                  qint64 payloadBytes);
     void externalVisionResultReceived(quint64 frameId, quint64 requestId, int trackingId,
                                       int objectCount, qint64 latencyMs);
+    void externalVisionReplyIgnored(quint64 frameId, quint64 requestId, int trackingId, QString reason);
     void externalVisionProtocolError(QString peer, QString message);
     void externalVisionFrameFailed(int trackingId, quint64 frameId, quint64 requestId,
                                    QString reason);
@@ -117,8 +121,8 @@ private:
     bool processDetectionJson(QTcpSocket* socket, const QByteArray& json,
                               bool requireFrameMetadata = false);
     void processClientPayload(QTcpSocket* socket, QByteArray data);
-    bool writeFramedJson(QTcpSocket* socket, const QJsonObject& object);
-    bool registerExternalVisionClient(QTcpSocket* socket, const QString& protocol);
+    bool writeVisionMessage(QTcpSocket* socket, QJsonObject metadata, const QByteArray& binary = {});
+    bool registerExternalVisionClient(QTcpSocket* socket);
     void unregisterExternalVisionClient(QTcpSocket* socket);
     QString socketPeerName(const QTcpSocket* socket) const;
     static QString visionFrameKey(quint64 frameId, quint64 requestId, int trackingId);
@@ -126,8 +130,10 @@ private:
     QHash<QTcpSocket*, QByteArray> clientBuffers;
     QSet<QTcpSocket*> externalVisionClients;
     QPointer<QTcpSocket> primaryExternalVisionClient;
-    QElapsedTimer externalVisionClock;
-    QHash<QString, qint64> pendingVisionFrames;
+    QTimer* visionReplyDeadline = nullptr;
+    QString pendingVisionKey;
+    QElapsedTimer visionRoundTrip;
+    bool pendingVisionRetired = false;
     struct WebSession {
         qint64 expiry = 0;
         quint64 id = 0;
