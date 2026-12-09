@@ -156,11 +156,13 @@ Install Xcode Command Line Tools and Homebrew dependencies:
 
 ```bash
 xcode-select --install
-brew install cmake ninja qt opencv python
+brew install cmake ninja qt opencv@4 python
 ```
 
-The bootstrap tool asks Homebrew for the Qt and OpenCV prefixes, so keg-only Qt
-installations do not need to be added globally to `PATH`. An installation from
+Install `opencv@4`, not `opencv`: Homebrew's `opencv` is OpenCV 5, which the
+application does not build against yet. The bootstrap tool asks Homebrew for the
+Qt and OpenCV prefixes, so keg-only Qt and OpenCV installations do not need to
+be added globally to `PATH`. An installation from
 the Qt online installer can be selected explicitly:
 
 ```bash

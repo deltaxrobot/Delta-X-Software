@@ -92,7 +92,7 @@ planning, a two-command transmission window, and an ordered-path API.
 - Xcode Command Line Tools (`xcode-select --install`)
 - Qt 6.2+ (clang_64) with Qt Serial Port, Qt Multimedia, Qt SVG, and Qt SVG
   Widgets components.
-- OpenCV 4.x (`brew install opencv`).
+- OpenCV 4.x (`brew install opencv@4`; Homebrew's `opencv` is OpenCV 5).
 
 ### Common
 - Python 3.10+ (for external scripts and YOLO integration)

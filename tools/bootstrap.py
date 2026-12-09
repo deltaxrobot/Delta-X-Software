@@ -264,9 +264,11 @@ def find_opencv(explicit: Path | None, repo_root: Path) -> OpenCvInstallation | 
     if os.name == "nt":
         roots.extend(sorted(repo_root.glob("build/dependencies/opencv-*/opencv/build"), reverse=True))
     elif sys.platform == "darwin" and executable("brew"):
-        result = capture(["brew", "--prefix", "opencv"])
-        if result.returncode == 0 and result.stdout.strip():
-            roots.append(Path(result.stdout.strip()))
+        # Homebrew's opencv formula is OpenCV 5; the code builds against 4.
+        for formula in ("opencv@4", "opencv"):
+            result = capture(["brew", "--prefix", formula])
+            if result.returncode == 0 and result.stdout.strip():
+                roots.append(Path(result.stdout.strip()))
 
     seen: set[Path] = set()
     for root in roots:
@@ -317,7 +319,7 @@ def dependency_hint() -> str:
     if sys.platform == "darwin":
         return (
             "Run 'xcode-select --install', install Homebrew, then install Qt and OpenCV with "
-            "'brew install cmake ninja qt opencv python'."
+            "'brew install cmake ninja qt opencv@4 python'."
         )
     return (
         "Install Qt 6.2+ and the build dependencies on Ubuntu 22.04+: "
