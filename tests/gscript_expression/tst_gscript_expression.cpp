@@ -31,11 +31,11 @@ QString eval(const QString& expression, Resolver* resolver = nullptr)
                                        [used](const QString& name) { return (*used)(name); });
 }
 
-QString error(const QString& expression)
+QString error(const QString& expression, Resolver* resolver = nullptr)
 {
     try
     {
-        eval(expression);
+        eval(expression, resolver);
     }
     catch (const GScriptExpression::Error& failure)
     {
@@ -138,7 +138,7 @@ private slots:
         QCOMPARE(eval("1 OR #Missing", &resolver), QString("1"));
         QCOMPARE(eval("0 AND #Missing", &resolver), QString("0"));
         QVERIFY(!resolver.asked.contains("#Missing"));
-        QVERIFY_THROWS_EXCEPTION(GScriptExpression::Error, eval("0 OR #Missing", &resolver));
+        QVERIFY(!error("0 OR #Missing", &resolver).isEmpty());
     }
 
     void badExpressionsThrow_data()

@@ -1,4 +1,5 @@
 #include "CameraSelectionDialog.h"
+#include "../common/MouseDrag.h"
 #include "CropOverlay.h"
 #include "ColorSampleView.h"
 #include "FilterWindow.h"
@@ -1601,7 +1602,7 @@ class UiThemeTest : public QObject
         QSignalSpy changes(&dialog, &FilterWindow::filterChanged);
         // Test reverse drag and a letterboxed image displayed at view scale.
         QTest::mousePress(view, Qt::LeftButton, Qt::NoModifier, point(view, {141,151}));
-        QTest::mouseMove(view, point(view, {39,49}));
+        dragMouseTo(view, point(view, {39,49}));
         QTest::mouseRelease(view, Qt::LeftButton, Qt::NoModifier, point(view, {39,49}));
         QCOMPARE(boxes.size(), 1);
         const auto box = boxes.first().at(0).toRect();

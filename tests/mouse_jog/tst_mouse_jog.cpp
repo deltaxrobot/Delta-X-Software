@@ -1,4 +1,5 @@
 #include <QtTest>
+#include "../common/MouseDrag.h"
 #include <QLabel>
 #include <QCheckBox>
 #include <QDoubleSpinBox>
@@ -702,7 +703,7 @@ private slots:
             .arg(reply(first), reply(rig.robot.position),
                  rig.panel->findChild<QLabel*>("mouseJogStatus")->text())));
         const auto second = rig.aimed({-30, 50});
-        QTest::mouseMove(rig.map, rig.at({-30, 50}));
+        dragMouseTo(rig.map, rig.at({-30, 50}));
         QTRY_VERIFY_WITH_TIMEOUT((rig.robot.position - second).length() < 0.01f, 4000);
         QVERIFY(rig.robot.maxDepth <= 2);
 
@@ -862,7 +863,7 @@ private slots:
         QSignalSpy pressed(&map, &MouseWorkspaceMap::pressed);
         const int x = int(map.zBar().center().x());
         QTest::mousePress(&map, Qt::LeftButton, {}, QPoint(x, int(map.pixelForZ(-400))));
-        QTest::mouseMove(&map, QPoint(x, int(map.pixelForZ(-300))));
+        dragMouseTo(&map, QPoint(x, int(map.pixelForZ(-300))));
         QTest::mouseRelease(&map, Qt::LeftButton, {}, QPoint(x, int(map.pixelForZ(-300))));
         QCOMPARE(pressed.size(), 0);
         QCOMPARE(zPressed.size(), 1);
@@ -952,7 +953,7 @@ private slots:
         QVERIFY(qAbs(lowZ + 350) < 1.5f);
         QCOMPARE(rig.robot.position.toVector2D(), QVector2D(10, 20));
         const QPoint high(x, int(rig.map->pixelForZ(-280)));
-        QTest::mouseMove(rig.map, high);
+        dragMouseTo(rig.map, high);
         const float highZ = float(rig.map->zAt(high.y()));
         QTRY_VERIFY_WITH_TIMEOUT(qAbs(rig.robot.position.z() - highZ) < 0.01f, 5000);
         QCOMPARE(rig.robot.position.toVector2D(), QVector2D(10, 20));

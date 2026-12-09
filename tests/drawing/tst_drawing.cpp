@@ -1,4 +1,5 @@
 #include <QtTest>
+#include "../common/MouseDrag.h"
 #include <QTemporaryDir>
 #include <QFile>
 #include <QToolButton>
@@ -184,8 +185,8 @@ void DrawingTest::lineDragRegressionAndUndo() {
         DrawingWidget canvas; canvas.resize(500,400); canvas.show(); QTest::qWait(10);
         canvas.SelectLineTool();
         QTest::mousePress(&canvas,Qt::LeftButton,Qt::NoModifier,{100,100});
-        QTest::mouseMove(&canvas,{150,180});
-        QTest::mouseMove(&canvas,{180,190});
+        dragMouseTo(&canvas,{150,180});
+        dragMouseTo(&canvas,{180,190});
         QTest::mouseRelease(&canvas,Qt::LeftButton,Qt::NoModifier,{300,280});
         QCOMPARE(canvas.paths().size(),1);
         QCOMPARE(canvas.paths()[0].last(),canvas.mapToLogical({300,280}));
@@ -202,7 +203,7 @@ void DrawingTest::shapes() {
         QFETCH(int,tool); DrawingWidget canvas; canvas.resize(500,400); canvas.show();
         if(tool==0) canvas.SelectRectangleTool(); else if(tool==1) canvas.SelectCircleTool(); else canvas.SelectArcTool();
         QTest::mousePress(&canvas,Qt::LeftButton,Qt::NoModifier,{300,280});
-        QTest::mouseMove(&canvas,{200,220});
+        dragMouseTo(&canvas,{200,220});
         QTest::mouseRelease(&canvas,Qt::LeftButton,Qt::NoModifier,{100,100});
         QCOMPARE(canvas.paths().size(),1); const auto path=canvas.paths().first();
         if(tool<2) QCOMPARE(path.first(),path.last());
@@ -393,7 +394,7 @@ void DrawingTest::pageKeepsNamesDefaultsAndWiring()
     const auto drag = [canvas]
     {
         QTest::mousePress(canvas, Qt::LeftButton, Qt::NoModifier, {60, 60});
-        QTest::mouseMove(canvas, {120, 110});
+        dragMouseTo(canvas, {120, 110});
         QTest::mouseRelease(canvas, Qt::LeftButton, Qt::NoModifier, {160, 140});
     };
     drag();

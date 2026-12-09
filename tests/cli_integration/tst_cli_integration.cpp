@@ -1,4 +1,5 @@
 #include "UiTheme.h"
+#include "../common/MouseDrag.h"
 #include <QtTest>
 #include <QFileSystemModel>
 #include <QTemporaryDir>
@@ -1046,7 +1047,18 @@ private slots:
     void pointToolFollowsCloudMappingUpdates()
     {
         // Every connection must exist: Qt only warns when a connect names a slot as a signal.
-        QTest::failOnWarning(QRegularExpression(QStringLiteral("signal not found")));
+        // QTest::failOnWarning needs Qt 6.3, so the warnings are recorded here.
+        static QStringList warnings;
+        static QtMessageHandler previous = nullptr;
+        warnings.clear();
+        previous = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext& context,
+                                             const QString& message) {
+            if (type == QtWarningMsg)
+                warnings << message;
+            if (previous)
+                previous(type, context, message);
+        });
+        const auto restoreHandler = qScopeGuard([] { qInstallMessageHandler(previous); });
         PointToolController tool;
         auto* mapper = tool.getCloudPointController()->getMapper();
         QVERIFY(mapper);
@@ -1061,6 +1073,8 @@ private slots:
         QVERIFY(tool.cloudMappingEnabled());
         mapper->clearMapping();
         QVERIFY(!tool.cloudMappingEnabled());
+        for (const QString& warning : warnings)
+            QVERIFY2(!warning.contains(QStringLiteral("signal not found")), qPrintable(warning));
     }
 
     void geometryToolsReadAndWriteTheirPage()
@@ -2208,7 +2222,7 @@ private slots:
             auto drawPart = [&](QPoint p) {
                 const auto corner = QPoint(40, 30);
                 QTest::mousePress(canvas, Qt::LeftButton, {}, p - corner);
-                QTest::mouseMove(canvas, p + corner);
+                dragMouseTo(canvas, p + corner);
                 QTest::mouseRelease(canvas, Qt::LeftButton, {}, p + corner);
                 QVERIFY(!exportKit->isEnabled());
                 QTest::mouseClick(canvas, Qt::LeftButton, {}, p + QPoint(20, 0)); // Head
