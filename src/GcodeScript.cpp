@@ -3,6 +3,7 @@
 */
 
 #include "GcodeScript.h"
+#include "GScriptExpression.h"
 #include "GScriptSyntax.h"
 #include "DeviceReplies.h"
 #include <atomic>
@@ -18,33 +19,9 @@
 #include <limits>
 
 namespace {
-class GScriptEvaluationError final : public std::runtime_error
-{
-public:
-    explicit GScriptEvaluationError(const QString& message)
-        : std::runtime_error(message.toStdString()) {}
-};
-
-double finiteNumber(const QString& value, const QString& context)
-{
-    bool ok = false;
-    const double number = value.trimmed().toDouble(&ok);
-    if (!ok || !std::isfinite(number))
-        throw GScriptEvaluationError(QString("%1 requires a finite number; received '%2'.")
-                                         .arg(context, value));
-    return number;
-}
-
-QString conditionNumber(const QString& value)
-{
-    // Tracking and device status fields are stored as typed Qt booleans.
-    // Keep their text for display but accept both boolean and numeric tests.
-    if (value.compare("true", Qt::CaseInsensitive) == 0)
-        return QStringLiteral("1");
-    if (value.compare("false", Qt::CaseInsensitive) == 0)
-        return QStringLiteral("0");
-    return value;
-}
+using GScriptEvaluationError = GScriptExpression::Error;
+using GScriptExpression::conditionNumber;
+using GScriptExpression::finiteNumber;
 
 QString liveSpeedText(double speed)
 {
@@ -3156,140 +3133,8 @@ void GcodeScript::handleSENT_TO_DEVICE(QList<QString> valuePairs, int i)
 
 QString GcodeScript::calculateExpressions(QString expression)
 {
-    expression = expression.trimmed();
-    if (expression.isEmpty())
-        throw GScriptEvaluationError("Expression is empty or has a missing operand.");
-    QStack<QChar> delimiters;
-    QChar expressionQuote;
-    for (const QChar ch : expression) {
-        if (!expressionQuote.isNull()) {
-            if (ch == expressionQuote) expressionQuote = QChar();
-            continue;
-        }
-        if (ch == '\'' || ch == '"') { expressionQuote = ch; continue; }
-        if (ch == '(' || ch == '[') delimiters.push(ch);
-        else if (ch == ')' || ch == ']') {
-            if (delimiters.isEmpty() || delimiters.pop() != (ch == ')' ? '(' : '['))
-                throw GScriptEvaluationError("Expression has mismatched delimiters.");
-        }
-    }
-    if (!delimiters.isEmpty() || !expressionQuote.isNull())
-        throw GScriptEvaluationError("Expression has an unclosed delimiter or string.");
-    // Split on the lowest-precedence top-level operator. Choosing the rightmost
-    // operator at each precedence makes subtraction/division left-associative.
-    // Parentheses, function arguments, quoted strings and brackets stay intact.
-    const QList<QStringList> precedence = {
-        {"OR", "||"}, {"XOR", "^^"}, {"AND", "&&"},
-        {"==", "!=", "<=", ">=", "EQ", "NE", "LE", "GE", "LT", "GT", "<", ">"},
-        {"+", "-"}, {"*", "/", "%"}, {"^"}
-    };
-    for (const auto& operators : precedence) {
-        int depth = 0, split = -1;
-        QChar quote;
-        QString operation;
-        for (int at = 0; at < expression.size(); ++at) {
-            const QChar ch = expression.at(at);
-            if (!quote.isNull()) { if (ch == quote) quote = QChar(); continue; }
-            if (ch == '\'' || ch == '"') { quote = ch; continue; }
-            if (ch == '(' || ch == '[') { ++depth; continue; }
-            if (ch == ')' || ch == ']') { --depth; continue; }
-            if (depth != 0) continue;
-            for (const QString& op : operators) {
-                if (expression.mid(at, op.size()).compare(op, Qt::CaseInsensitive) != 0) continue;
-                if (op.at(0).isLetter() &&
-                    (at == 0 || !expression.at(at - 1).isSpace() ||
-                     at + op.size() == expression.size() || !expression.at(at + op.size()).isSpace())) continue;
-                if ((op == "<" || op == ">") && expression.mid(at + 1, 1) == "=") continue;
-                const QString left = expression.left(at).trimmed();
-                if (left.isEmpty()) continue;
-                if ((op == "-" || op == "+") &&
-                    (QString("+-*/%^<>=,").contains(left.back()) ||
-                     ((left.back() == 'e' || left.back() == 'E') && left.size() > 1 && left.at(left.size() - 2).isDigit()))) continue;
-                split = at;
-                operation = op;
-                at += op.size() - 1;
-                break;
-            }
-            if (operation == "^") break; // Exponentiation is right-associative.
-        }
-        if (split < 0) continue;
-        QString left = calculateExpressions(expression.left(split));
-        // Boolean guards do not evaluate an unreachable right-hand expression.
-        if ((operation == "OR" || operation == "||") && finiteNumber(conditionNumber(left), "OR") != 0)
-            return QStringLiteral("1");
-        if ((operation == "AND" || operation == "&&") && finiteNumber(conditionNumber(left), "AND") == 0)
-            return QStringLiteral("0");
-        QString right = calculateExpressions(expression.mid(split + operation.size()));
-        bool leftNumeric = false, rightNumeric = false;
-        const bool equality = operation == "==" || operation == "EQ" || operation == "!=" || operation == "NE";
-        const bool logical = operation == "OR" || operation == "||" || operation == "AND" ||
-                             operation == "&&" || operation == "XOR" || operation == "^^";
-        const double a = (equality || logical ? conditionNumber(left) : left).toDouble(&leftNumeric);
-        const double b = (equality || logical ? conditionNumber(right) : right).toDouble(&rightNumeric);
-        if (!equality && (!leftNumeric || !rightNumeric || !std::isfinite(a) || !std::isfinite(b)))
-            throw GScriptEvaluationError(QString("Operator %1 requires finite numeric operands.").arg(operation));
-        const bool equal = leftNumeric && rightNumeric ? a == b : left == right;
-        double result = 0;
-        if (operation == "OR" || operation == "||") result = a != 0 || b != 0;
-        else if (operation == "XOR" || operation == "^^") result = (a != 0) != (b != 0);
-        else if (operation == "AND" || operation == "&&") result = a != 0 && b != 0;
-        else if (operation == "==" || operation == "EQ") result = equal;
-        else if (operation == "!=" || operation == "NE") result = !equal;
-        else if (operation == "<" || operation == "LT") result = a < b;
-        else if (operation == ">" || operation == "GT") result = a > b;
-        else if (operation == "<=" || operation == "LE") result = a <= b;
-        else if (operation == ">=" || operation == "GE") result = a >= b;
-        else if (operation == "+") result = a + b;
-        else if (operation == "-") result = a - b;
-        else if (operation == "*") result = a * b;
-        else if (operation == "/" || operation == "%") {
-            if (b == 0)
-                throw GScriptEvaluationError("Division or modulo by zero.");
-            result = operation == "/" ? a / b : std::fmod(a, b);
-        }
-        else if (operation == "^") result = std::pow(a, b);
-        if (!std::isfinite(result))
-            throw GScriptEvaluationError("Expression produced a non-finite result.");
-        return QString::number(result, 'g', 12);
-    }
-    // Atoms and fully enclosed groups are evaluated after binary operators.
-    if (expression.size() >= 2 &&
-        ((expression.front() == '"' && expression.back() == '"') ||
-         (expression.front() == '\'' && expression.back() == '\'')))
-    {
-        if (expression.indexOf(expression.front(), 1) != expression.size() - 1)
-            throw GScriptEvaluationError("Unexpected text after a string literal.");
-        return expression.mid(1, expression.size() - 2);
-    }
-    if (expression.size() >= 2 &&
-        ((expression.front() == '[' && expression.back() == ']') ||
-         (expression.front() == '(' && expression.back() == ')')))
-        return calculateExpressions(expression.mid(1, expression.size() - 2));
-    if (expression.startsWith('-') || expression.startsWith('+')) {
-        bool numeric = false;
-        expression.toDouble(&numeric);
-        if (!numeric) {
-            const double value = finiteNumber(calculateExpressions(expression.mid(1)), "Unary operator");
-            return QString::number(expression.startsWith('-') ? -value : value, 'g', 12);
-        }
-    }
-    bool numeric = false;
-    const double literal = expression.toDouble(&numeric);
-    if (numeric) {
-        if (!std::isfinite(literal))
-            throw GScriptEvaluationError("Numeric literal is not finite.");
-        return expression;
-    }
-    static const QRegularExpression atom("^(?:#[A-Za-z0-9_][A-Za-z0-9_.]*|[A-Za-z_][A-Za-z0-9_.]*)$");
-    static const QRegularExpression function("^#?[A-Za-z_][A-Za-z0-9_]*\\s*\\(.*\\)$");
-    if (!atom.match(expression).hasMatch() && !function.match(expression).hasMatch())
-        throw GScriptEvaluationError(QString("Malformed expression '%1'.").arg(expression));
-    const QString value = getValueAsString(expression);
-    bool valueNumeric = false;
-    const double resolved = value.toDouble(&valueNumeric);
-    if (valueNumeric && !std::isfinite(resolved))
-        throw GScriptEvaluationError("Variable or function resolved to a non-finite value.");
-    return value;
+    return GScriptExpression::evaluate(expression,
+                                       [this](const QString& value) { return getValueAsString(value); });
 }
 
 // Performance optimization: Build cache of line numbers for O(1) GOTO lookups

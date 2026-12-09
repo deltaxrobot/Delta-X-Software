@@ -85,6 +85,12 @@ Previous searches backward, both wrap around the program, a missing text says
 "No match" until the query changes, and Escape or Close gives the focus back to
 the editor.
 
+The `gscript_expression` suite covers the G-Script expression evaluator on its
+own: operator precedence and associativity, word operators that need spaces,
+string literals that keep operators inside, `OR`/`AND` that skip an unreachable
+right-hand side, names and calls handed to the resolver, and the exact error for
+each malformed or non-finite expression.
+
 The `external_vision_process` suite starts a small Python script in place of an
 external vision detector. It checks the arguments and environment the detector
 receives (project, image source, model path, object size, `PYTHONPATH`), that
