@@ -106,11 +106,17 @@ void PhoneControlDialogTest::pairingShowsAQrAndTheLink()
              QStringLiteral("10.0.0.7"));
     QCOMPARE(dialog.pairingUrl(), link);
     QCOMPARE(pair->text(), QStringLiteral("New QR"));
-    QCOMPARE(stateText(dialog), QStringLiteral("Valid for 2 minutes · One device"));
     auto* qr = child<QLabel>(dialog, "webControlQr");
-    QVERIFY(!qr->isHidden());
-    QVERIFY(!qr->pixmap().isNull());
-    QVERIFY(qr->pixmap().width() >= 200);
+    if (PhoneControlDialog::canShowQrCode()) {
+        QCOMPARE(stateText(dialog), QStringLiteral("Valid for 2 minutes · One device"));
+        QVERIFY(!qr->isHidden());
+        QVERIFY(!qr->pixmap().isNull());
+        QVERIFY(qr->pixmap().width() >= 200);
+    } else {
+        // Ubuntu 22.04 ships OpenCV 4.5.4: the link is the only way to pair.
+        QCOMPARE(stateText(dialog), QStringLiteral("QR is unavailable. Use Copy link instead."));
+        QVERIFY(qr->isHidden());
+    }
 
     auto* copy = child<QPushButton>(dialog, "webControlCopy");
     QVERIFY(!copy->isHidden());

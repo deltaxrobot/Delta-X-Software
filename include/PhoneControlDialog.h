@@ -46,6 +46,10 @@ public:
     // then Ethernet, others and virtual adapters last.
     static QList<Network> pairingNetworks();
 
+    // False when OpenCV is older than 4.5.5, which has no QR encoder. The
+    // dialog then offers only the link.
+    static bool canShowQrCode();
+
     QUrl pairingUrl() const { return m_pairUrl; }
 
 public slots:

@@ -34,6 +34,15 @@ namespace
 const QString addressKey = QStringLiteral("Network/WebControlAddress");
 }
 
+bool PhoneControlDialog::canShowQrCode()
+{
+#ifdef DELTA_X_HAS_QR_ENCODER
+    return true;
+#else
+    return false;
+#endif
+}
+
 QList<PhoneControlDialog::Network> PhoneControlDialog::pairingNetworks()
 {
     struct Candidate { QString name; QHostAddress address; int priority; };
