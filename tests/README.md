@@ -208,3 +208,14 @@ PNG/SVG conversion, raster row separation, sloped-plane clearance, G-code
 feed rates, laser-off ordering, settings round-trips, panel geometry, and the
 `DrawingPage` control names, defaults and button wiring.
 These tests never connect to or move a robot.
+
+## Device pages suite
+
+`python tools/run-tests.py --test device_pages` builds the **Slider** and
+**External device** pages from their own forms. It checks the control names
+the device inventory looks up, the form margins, that Return in the slider
+speed and position fields reports the text, that the external device field
+sends its text and is then cleared, and that the receive view starts again
+after 50 lines. The commands these fields send (`M320` to `M323` and the raw
+external device text) are checked in `cli_integration` with a signal spy. No
+device is connected.

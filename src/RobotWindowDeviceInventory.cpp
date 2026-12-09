@@ -1,5 +1,9 @@
 #include "RobotWindow.h"
 #include "ui_RobotWindow.h"
+#include "ExternalDevicePage.h"
+#include "SliderPage.h"
+#include "ui_ExternalDevicePage.h"
+#include "ui_SliderPage.h"
 #include "DevicePillBar.h"
 #include "CellScene.h"
 #include "SerialPortIdentity.h"
@@ -150,8 +154,8 @@ QComboBox* RobotWindow::deviceSelector(int type) const
     case DeviceManager::ROBOT: return ui->cbSelectedRobot;
     case DeviceManager::CONVEYOR: return ui->cbSelectedConveyor;
     case DeviceManager::ENCODER: return ui->cbSelectedEncoder;
-    case DeviceManager::SLIDER: return ui->cbSelectedSlider;
-    default: return ui->cbSelectedDevice;
+    case DeviceManager::SLIDER: return m_sliderPage->ui->cbSelectedSlider;
+    default: return m_externalDevicePage->ui->cbSelectedDevice;
     }
 }
 
@@ -456,9 +460,9 @@ void RobotWindow::selectInventoryDevice(const QString& id)
     case DeviceManager::ENCODER:
         ui->pbConnectEncoder->setText(action); break;
     case DeviceManager::SLIDER:
-        ui->pbSlidingConnect->setText(action); break;
+        m_sliderPage->ui->pbSlidingConnect->setText(action); break;
     case DeviceManager::DEVICE:
-        ui->pbExternalControllerConnect->setText(action); break;
+        m_externalDevicePage->ui->pbExternalControllerConnect->setText(action); break;
     }
     m_deviceNavigation->setCurrentIndex(1);
     refreshDeviceInventory();
@@ -469,7 +473,7 @@ void RobotWindow::updateConnectionSummary(const QString& id, const QString& port
     const int type = typeFor(id);
     if (type < 0 || deviceSelector(type)->currentText() != id) return;
     QLabel* const labels[] = {ui->lbComName, ui->lbConveyorCOMName, ui->lbEncoderCOMname,
-                              ui->lbSliderCOMName, ui->lbExternalCOMName};
+                              m_sliderPage->ui->lbSliderCOMName, m_externalDevicePage->ui->lbExternalCOMName};
     auto* label = labels[type];
     const bool tcp = Device::IsTcpAddress(port);
     const QString address = port.isEmpty() || port == "NONE" ? tr("No port") : port;

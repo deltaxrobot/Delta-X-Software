@@ -14,6 +14,8 @@ SOURCES += $$PWD/../../src/DrawingProgram.cpp \
     $$PWD/../../src/DrawingWidget.cpp \
     $$PWD/../../src/DrawingExporter.cpp \
     $$PWD/../../src/DrawingPage.cpp \
+    $$PWD/../../src/SliderPage.cpp \
+    $$PWD/../../src/ExternalDevicePage.cpp \
     $$PWD/../../src/HomographyImageView.cpp \
     $$PWD/../../src/ColorSampleView.cpp \
     $$PWD/../../src/ColorMask.cpp \
@@ -31,6 +33,8 @@ HEADERS += $$PWD/../../include/DrawingWidget.h \
     $$PWD/../../include/DrawingVectorImporter.h \
     $$PWD/../../include/DrawingExporter.h \
     $$PWD/../../include/DrawingPage.h \
+    $$PWD/../../include/SliderPage.h \
+    $$PWD/../../include/ExternalDevicePage.h \
     $$PWD/../../include/HomographyImageView.h \
     $$PWD/../../include/ColorSampleView.h \
     $$PWD/../../include/FilterWindow.h \
@@ -68,5 +72,6 @@ HEADERS += $$PWD/../../include/UiTheme.h \
     $$PWD/../../include/SettingsManager.h \
     $$PWD/../../include/ModernDialog.h
 FORMS += $$PWD/../../ui/RobotWindow.ui $$PWD/../../ui/MainWindow.ui \
-    $$PWD/../../ui/FilterWindow.ui
+    $$PWD/../../ui/FilterWindow.ui $$PWD/../../ui/SliderPage.ui \
+    $$PWD/../../ui/ExternalDevicePage.ui
 RESOURCES += $$PWD/../../resource.qrc

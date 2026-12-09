@@ -835,7 +835,9 @@ private slots:
                 const auto typeIndex = devices.indexOf(id);
                 if (typeIndex >= 0) {
                     QCoreApplication::processEvents();
-                    const QList<QWidget*> headers{ui.frame_12, ui.frame_38, ui.frame_40, ui.frame_45, ui.frame_49};
+                    const QList<QWidget*> headers{ui.frame_12, ui.frame_38, ui.frame_40,
+                                                   window.findChild<QWidget*>("frame_45"),
+                                                   window.findChild<QWidget*>("frame_49")};
                     const auto* header = headers.at(typeIndex);
                     if (header->isVisible()) {
                         QVERIFY2(header->height() <= 44, qPrintable(label + " connection header is too tall"));
@@ -846,8 +848,9 @@ private slots:
                     QVERIFY(ui.lbEncoderCOMname->toolTip().contains("/dev/cu.fixture-encoder"));
                 }
                 if (id == "slider0") {
-                    QVERIFY(ui.lbSliderCOMName->text().contains("127.0.0.1:9900"));
-                    QVERIFY(!ui.lbSliderCOMName->text().contains("baud"));
+                    const auto* sliderPort = window.findChild<QLabel*>("lbSliderCOMName");
+                    QVERIFY(sliderPort->text().contains("127.0.0.1:9900"));
+                    QVERIFY(!sliderPort->text().contains("baud"));
                 }
                 if (id == "robot0") {
                     for (int n = 0; n < robotTabs->count(); ++n) {
@@ -957,6 +960,41 @@ private slots:
         QVERIFY(tool.cloudMappingEnabled());
         mapper->clearMapping();
         QVERIFY(!tool.cloudMappingEnabled());
+    }
+
+    void sliderAndExternalDeviceFieldsSendCommands()
+    {
+        // No device is connected: the commands only reach the signal spy.
+        RobotWindow window(nullptr, "device_pages_" + QUuid::createUuid().toString(QUuid::WithoutBraces));
+        closeTestNetworkListeners(window);
+        QSignalSpy sent(&window, &RobotWindow::Send);
+        const auto field = [&window](const char* name) { return window.findChild<QLineEdit*>(name); };
+        const auto button = [&window](const char* name) { return window.findChild<QPushButton*>(name); };
+        QVERIFY(field("leSlidingSpeed") && field("leSlidingPosition") && field("leTransmitToMCU"));
+        QVERIFY(button("pbSlidingHome") && button("pbSlidingDisable"));
+        QCOMPARE(field("leSlidingSpeed")->parentWidget()->window(), &window);
+
+        field("leSlidingSpeed")->setText("40");
+        QTest::keyClick(field("leSlidingSpeed"), Qt::Key_Return);
+        field("leSlidingPosition")->setText("125.5");
+        QTest::keyClick(field("leSlidingPosition"), Qt::Key_Return);
+        button("pbSlidingHome")->click();
+        button("pbSlidingDisable")->click();
+        field("leTransmitToMCU")->setText("LED ON");
+        QTest::keyClick(field("leTransmitToMCU"), Qt::Key_Return);
+
+        const QList<QPair<int, QString>> expected{{DeviceManager::SLIDER, "M321 40"},
+                                                  {DeviceManager::SLIDER, "M322 125.5"},
+                                                  {DeviceManager::SLIDER, "M320"},
+                                                  {DeviceManager::SLIDER, "M323"},
+                                                  {DeviceManager::DEVICE, "LED ON"}};
+        QCOMPARE(sent.size(), expected.size());
+        for (int i = 0; i < expected.size(); ++i)
+        {
+            QCOMPARE(sent.at(i).at(0).toInt(), expected[i].first);
+            QCOMPARE(sent.at(i).at(1).toString(), expected[i].second);
+        }
+        QVERIFY(field("leTransmitToMCU")->text().isEmpty());
     }
 
     void xyCalibrationReopens_data()

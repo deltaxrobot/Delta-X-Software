@@ -56,6 +56,7 @@ TEST_PROJECTS = (
     TestProject("detector_tools_dialog", "tst_detector_tools_dialog", "tests/detector_tools_dialog/detector_tools_dialog.pro"),
     TestProject("xy_calibration_editor", "tst_xy_calibration_editor", "tests/xy_calibration_editor/xy_calibration_editor.pro"),
     TestProject("program_find_bar", "tst_program_find_bar", "tests/program_find_bar/program_find_bar.pro"),
+    TestProject("device_pages", "tst_device_pages", "tests/device_pages/device_pages.pro"),
     TestProject("external_vision_process", "tst_external_vision_process", "tests/external_vision_process/external_vision_process.pro"),
     TestProject(
         "socket_vision_protocol",

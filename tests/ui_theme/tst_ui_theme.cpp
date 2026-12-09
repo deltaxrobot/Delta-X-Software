@@ -25,6 +25,8 @@
 #include "TwoPointCalibrationDialog.h"
 #include "UiTheme.h"
 #include "DrawingPage.h"
+#include "ExternalDevicePage.h"
+#include "SliderPage.h"
 #include <QSslSocket>
 #include <QXmlStreamReader>
 #include <QtTest>
@@ -1085,6 +1087,8 @@ class UiThemeTest : public QObject
         QMainWindow window;
         Ui::RobotWindow ui;
         ui.setupUi(&window);
+        new SliderPage(ui.SliderTab);
+        new ExternalDevicePage(ui.MCUTab);
         UiTheme::prepareForm(&window, {ui.wConveyorCanvas});
         DrawingExporter drawing(&window);
         auto* drawingLayout = new QVBoxLayout(ui.tDrawing);

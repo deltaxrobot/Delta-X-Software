@@ -130,6 +130,8 @@ class QToolButton;
 class QTabBar;
 struct ActivityEntry;
 class DevicePillBar;
+class ExternalDevicePage;
+class SliderPage;
 
 namespace Ui {
     class RobotWindow;
@@ -272,6 +274,8 @@ public:
     ObjectInfoModel *ObjectModel;
     
     Ui::RobotWindow *ui;
+    SliderPage* m_sliderPage = nullptr;
+    ExternalDevicePage* m_externalDevicePage = nullptr;
 
 public slots:
     // ========== EXTERNAL CONTROL SLOTS ==========
@@ -388,13 +392,9 @@ public slots:
 	void ConnectSliding();
 	void GoHomeSliding();
 	void DisableSliding();
-	void SetSlidingSpeed();
-	void SetSlidingPosition();
 
     // ========== EXTERNAL DEVICE SLOTS ==========
 	void ConnectExternalMCU();
-	void TransmitTextToExternalMCU();
-    void DisplayTextFromExternalMCU(QString text);
 
     // ========== TERMINAL SLOTS ==========
     void TerminalTransmit();

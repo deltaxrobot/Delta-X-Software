@@ -2,6 +2,10 @@
 #include "YoloDetectorPanel.h"
 #include "DevicePillBar.h"
 #include "DrawingPage.h"
+#include "ExternalDevicePage.h"
+#include "SliderPage.h"
+#include "ui_ExternalDevicePage.h"
+#include "ui_SliderPage.h"
 #include "RobotWindow.h"
 #include "ui_RobotWindow.h"
 #include "SoftwareManager.h"
@@ -325,6 +329,8 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     m_batchUpdateTimer(new QTimer(this))
 {
     ui->setupUi(this);
+    m_sliderPage = new SliderPage(ui->SliderTab);
+    m_externalDevicePage = new ExternalDevicePage(ui->MCUTab);
     // Shared controls are styled globally by UiTheme. Clear the legacy
     // Designer presentation rules as well as the window-level stylesheet.
     // Preserve only domain canvases; jogging uses its own shared-theme rules.
@@ -423,7 +429,7 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     const QList<QWidget*> primaryActions = {
         ui->pbExecuteGcodes, ui->pbSaveGcode, ui->pbRunExternalScript,
         ui->pbSaveTrackingManager, ui->pbConnectRobot,
-        ui->pbConveyorConnect, ui->pbConnectEncoder, ui->pbSlidingConnect
+        ui->pbConveyorConnect, ui->pbConnectEncoder, m_sliderPage->ui->pbSlidingConnect
     };
     for (QWidget* action : primaryActions)
         UiTheme::setControlRole(action, QStringLiteral("primary"));
@@ -850,27 +856,33 @@ void RobotWindow::InitOtherThreadObjects()
 
     //-------- Slider --------
 
-    connect(ui->pbSlidingConnect, SIGNAL(clicked(bool)), this, SLOT(ConnectSliding()));
-    connect(ui->cbSelectedSlider, QOverload<int>::of(&QComboBox::currentIndexChanged),
+    connect(m_sliderPage->ui->pbSlidingConnect, SIGNAL(clicked(bool)), this, SLOT(ConnectSliding()));
+    connect(m_sliderPage->ui->cbSelectedSlider, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this](int id) {
         QMetaObject::invokeMethod(DeviceManagerInstance, "SetSelectedDevice",
                                   Qt::QueuedConnection,
                                   Q_ARG(int, DeviceManager::SLIDER), Q_ARG(int, id));
     });
-    connect(ui->pbSlidingHome, SIGNAL(clicked(bool)), this, SLOT(GoHomeSliding()));
-    connect(ui->pbSlidingDisable, SIGNAL(clicked(bool)), this, SLOT(DisableSliding()));
-    connect(ui->leSlidingSpeed, SIGNAL(returnPressed()), this, SLOT(SetSlidingSpeed()));
-    connect(ui->leSlidingPosition, SIGNAL(returnPressed()), this, SLOT(SetSlidingPosition()));
+    connect(m_sliderPage->ui->pbSlidingHome, SIGNAL(clicked(bool)), this, SLOT(GoHomeSliding()));
+    connect(m_sliderPage->ui->pbSlidingDisable, SIGNAL(clicked(bool)), this, SLOT(DisableSliding()));
+    connect(m_sliderPage, &SliderPage::speedEntered, this, [this](const QString& text) {
+        emit Send(DeviceManager::SLIDER, QString("M321 ") + text);
+    });
+    connect(m_sliderPage, &SliderPage::positionEntered, this, [this](const QString& text) {
+        emit Send(DeviceManager::SLIDER, QString("M322 ") + text);
+    });
 
         //-------- MCU --------
-    connect(ui->pbExternalControllerConnect, SIGNAL(clicked(bool)), this, SLOT(ConnectExternalMCU()));
-    connect(ui->cbSelectedDevice, QOverload<int>::of(&QComboBox::currentIndexChanged),
+    connect(m_externalDevicePage->ui->pbExternalControllerConnect, SIGNAL(clicked(bool)), this, SLOT(ConnectExternalMCU()));
+    connect(m_externalDevicePage->ui->cbSelectedDevice, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this](int id) {
         QMetaObject::invokeMethod(DeviceManagerInstance, "SetSelectedDevice",
                                   Qt::QueuedConnection,
                                   Q_ARG(int, DeviceManager::DEVICE), Q_ARG(int, id));
     });
-    connect(ui->leTransmitToMCU, SIGNAL(returnPressed()), this, SLOT(TransmitTextToExternalMCU()));
+    connect(m_externalDevicePage, &ExternalDevicePage::textEntered, this, [this](const QString& text) {
+        emit Send(DeviceManager::DEVICE, text);
+    });
 
     //----- Tracking -----
     InitTrackingThread();
@@ -1118,11 +1130,11 @@ QString RobotWindow::selectedDeviceName(int deviceType) const
         break;
     case DeviceManager::SLIDER:
         prefix = QStringLiteral("slider");
-        combo = ui->cbSelectedSlider;
+        combo = m_sliderPage->ui->cbSelectedSlider;
         break;
     case DeviceManager::DEVICE:
         prefix = QStringLiteral("device");
-        combo = ui->cbSelectedDevice;
+        combo = m_externalDevicePage->ui->cbSelectedDevice;
         break;
     default:
         return QString();
@@ -3923,8 +3935,8 @@ bool RobotWindow::startGScript(int workerIndex, const QString& source,
         worker->DefaultRobot = targetRobot;
         worker->DefaultConveyor = ui->cbSelectedConveyor->currentText();
         worker->DefaultEncoder = ui->cbSelectedEncoder->currentText();
-        worker->DefaultSlider = ui->cbSelectedSlider->currentText();
-        worker->DefaultDevice = ui->cbSelectedDevice->currentText();
+        worker->DefaultSlider = m_sliderPage->ui->cbSelectedSlider->currentText();
+        worker->DefaultDevice = m_externalDevicePage->ui->cbSelectedDevice->currentText();
         if (index == selected && ui->pteGcodeArea) {
             if (!preserveEditor && ui->pteGcodeArea->toPlainText() != source) {
                 ui->pteGcodeArea->setPlainText(source);
@@ -6064,15 +6076,15 @@ void RobotWindow::GetDeviceInfo(QString json)
 
     }
 
-    else if (device == "device" && id == getIDfromName(ui->cbSelectedDevice->currentText()))
+    else if (device == "device" && id == getIDfromName(m_externalDevicePage->ui->cbSelectedDevice->currentText()))
     {
         if (state == "open")
         {
-            ui->pbExternalControllerConnect->setText("Disconnect");
+            m_externalDevicePage->ui->pbExternalControllerConnect->setText("Disconnect");
         }
         else
         {
-            ui->pbExternalControllerConnect->setText("Connect");
+            m_externalDevicePage->ui->pbExternalControllerConnect->setText("Connect");
         }
 
 
@@ -6098,15 +6110,15 @@ void RobotWindow::GetDeviceInfo(QString json)
 
     }
 
-    else if (device == "slider" && id == getIDfromName(ui->cbSelectedSlider->currentText()))
+    else if (device == "slider" && id == getIDfromName(m_sliderPage->ui->cbSelectedSlider->currentText()))
     {
         if (state == "open")
         {
-            ui->pbSlidingConnect->setText("Disconnect");
+            m_sliderPage->ui->pbSlidingConnect->setText("Disconnect");
         }
         else
         {
-            ui->pbSlidingConnect->setText("Connect");
+            m_sliderPage->ui->pbSlidingConnect->setText("Connect");
         }
 
     }
@@ -6144,7 +6156,7 @@ void RobotWindow::GetDeviceResponse(QString idName, QString response)
 
     if (idName.contains("device"))
     {
-        DisplayTextFromExternalMCU(response);
+        m_externalDevicePage->appendReceived(response);
     }
 
 }
@@ -9177,9 +9189,9 @@ void RobotWindow::StartScheduledEncoder()
 
 void RobotWindow::ConnectSliding()
 {
-    if (ui->pbSlidingConnect->text() != "Connect")
+    if (m_sliderPage->ui->pbSlidingConnect->text() != "Connect")
     {
-        emit ChangeDeviceState(ui->cbSelectedSlider->currentText(), false, "");
+        emit ChangeDeviceState(m_sliderPage->ui->cbSelectedSlider->currentText(), false, "");
         return;
     }
 
@@ -9191,13 +9203,13 @@ void RobotWindow::ConnectSliding()
         if (connectionType == "Socket") {
             bool ok2=false; QString address = QInputDialog::getText(nullptr, tr("Socket Address"), tr("IP:PORT"), QLineEdit::Normal, "127.0.0.1:8858", &ok2);
             if (ok2 && !address.isEmpty()) {
-                emit ChangeDeviceState(ui->cbSelectedSlider->currentText(), true, address);
+                emit ChangeDeviceState(m_sliderPage->ui->cbSelectedSlider->currentText(), true, address);
             }
             return;
         }
     }
 
-    const QString device = ui->cbSelectedSlider->currentText();
+    const QString device = m_sliderPage->ui->cbSelectedSlider->currentText();
     const QString comName = promptSerialPortPath(tr("Serial Connection"), device);
     if (!comName.isEmpty())
     {
@@ -9216,21 +9228,11 @@ void RobotWindow::DisableSliding()
     emit Send(DeviceManager::SLIDER, "M323");
 }
 
-void RobotWindow::SetSlidingSpeed()
-{
-    emit Send(DeviceManager::SLIDER, QString("M321 ") + ui->leSlidingSpeed->text());
-}
-
-void RobotWindow::SetSlidingPosition()
-{
-    emit Send(DeviceManager::SLIDER, QString("M322 ") + ui->leSlidingPosition->text());
-}
-
 void RobotWindow::ConnectExternalMCU()
 {
-    if (ui->pbExternalControllerConnect->text() != "Connect")
+    if (m_externalDevicePage->ui->pbExternalControllerConnect->text() != "Connect")
     {
-        emit ChangeDeviceState(ui->cbSelectedDevice->currentText(), false, "");
+        emit ChangeDeviceState(m_externalDevicePage->ui->cbSelectedDevice->currentText(), false, "");
         return;
     }
 
@@ -9247,12 +9249,12 @@ void RobotWindow::ConnectExternalMCU()
         QString address = QInputDialog::getText(nullptr, tr("Socket Address"), tr("IP:PORT"), QLineEdit::Normal, "127.0.0.1:8859", &ok2);
         if (ok2 && !address.isEmpty())
         {
-            emit ChangeDeviceState(ui->cbSelectedDevice->currentText(), true, address);
+            emit ChangeDeviceState(m_externalDevicePage->ui->cbSelectedDevice->currentText(), true, address);
         }
         return;
     }
 
-    const QString device = ui->cbSelectedDevice->currentText();
+    const QString device = m_externalDevicePage->ui->cbSelectedDevice->currentText();
     const QString comName = promptSerialPortPath(tr("Serial Connection"), device);
     if (!comName.isEmpty())
     {
@@ -9260,25 +9262,6 @@ void RobotWindow::ConnectExternalMCU()
             emit ChangeDeviceState(device, true, comName, baudrate);
     }
 
-}
-
-void RobotWindow::TransmitTextToExternalMCU()
-{
-    emit Send(DeviceManager::DEVICE, ui->leTransmitToMCU->text());
-	ui->leTransmitToMCU->setText("");
-}
-
-void RobotWindow::DisplayTextFromExternalMCU(QString text)
-{
-    QString lastText = ui->teReceiveFromMCU->toPlainText();
-    if (lastText.split('\n').count() > 50)
-        lastText = "";
-
-    if (text[text.length() - 1] != '\n')
-        text += '\n';
-
-    ui->teReceiveFromMCU->setText(lastText + text);
-    ui->teReceiveFromMCU->moveCursor(QTextCursor::End);
 }
 
 void RobotWindow::TerminalTransmit()
