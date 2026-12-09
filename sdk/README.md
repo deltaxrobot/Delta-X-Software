@@ -56,7 +56,7 @@ Metadata is validated before plugin code is instantiated:
 Runtime ID, version, and capabilities must exactly match metadata. IDs are
 stable lowercase identifiers and versions use semantic versioning. Every
 permission must be a known SDK permission and is denied until the operator
-grants it under **Modules > Plugins > Permissions**.
+grants it under **Settings > Plugins > Permissions**.
 
 ## Extension interfaces
 

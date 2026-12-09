@@ -135,6 +135,11 @@ registration, events, commands, project-scoped settings, disabled IDs,
 duplicate rejection, missing directories, reverse cleanup, and unload on every
 supported operating system. It also loads the bundled Block Programming plugin,
 creates its native panel, and exercises its catalog/template/compile commands.
+It checks that **Settings > Plugins** shows the manager of the project it is
+given, keeps that view while the same project stays selected, and drops it when
+the project's manager is destroyed. `cli_integration` switches between two
+projects in the main window and checks that the Modules tabs carry no plugin
+manager.
 `gscript_runtime` also executes a dynamically
 registered primitive and stores its result in a project variable.
 

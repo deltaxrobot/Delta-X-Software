@@ -27,6 +27,9 @@ struct PluginSystemSettings
     // Where plugins are looked for, the bundled folder first.
     QStringList searchDirectories;
 
+    // The folder bundled with the application, searched first.
+    static QString builtInDirectory(const QString& applicationDirectory);
+
     // userPluginDirectory is searched only when the user plugin folder is
     // enabled in the settings.
     static PluginSystemSettings read(QSettings& settings,

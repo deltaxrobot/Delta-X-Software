@@ -53,7 +53,7 @@ separately.
 
 ## First use
 
-1. Start Delta X Software and open **Modules > Plugins**.
+1. Start Delta X Software and open **Settings > Plugins**.
 2. Check **Block Programming (Experimental)** in the Enabled column.
 3. Select `deltax.block-programming`, open **Permissions...**, and grant
    `gscript.read`, `gscript.edit`, `gscript.run`, and `health.report`.

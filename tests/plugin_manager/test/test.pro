@@ -16,12 +16,18 @@ SOURCES += \
     tst_plugin_manager.cpp \
     $$PWD/../../../src/PluginManager.cpp \
     $$PWD/../../../src/PluginExtensionRegistry.cpp \
-    $$PWD/../../../src/PluginHostContext.cpp
+    $$PWD/../../../src/PluginHostContext.cpp \
+    $$PWD/../../../src/PluginManagerWidget.cpp \
+    $$PWD/../../../src/PluginSettingsPage.cpp \
+    $$PWD/../../../src/UiTheme.cpp
 HEADERS += \
     $$PWD/../../../include/PluginManager.h \
     $$PWD/../../../include/PluginExtensionRegistry.h \
     $$PWD/../../../include/PluginHostContext.h \
     $$PWD/../../../include/PluginHostServices.h \
+    $$PWD/../../../include/PluginManagerWidget.h \
+    $$PWD/../../../include/PluginSettingsPage.h \
+    $$PWD/../../../include/UiTheme.h \
     $$PWD/../../../sdk/DeltaXPlugin.h \
     $$PWD/../../../sdk/DeltaXPluginV2.h \
     $$PWD/../../../sdk/DeltaXPluginV3.h \

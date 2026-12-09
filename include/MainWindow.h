@@ -26,6 +26,7 @@
 
 class ActivityPanel;
 class SettingsPanel;
+class PluginSettingsPage;
 class UpdateNotice;
 class ProjectSocketStatus;
 class QToolButton;
@@ -117,6 +118,7 @@ private slots:
 private:
     ActivityPanel* m_activity = nullptr;
     ProjectSocketStatus* m_socketStatus = nullptr;
+    PluginSettingsPage* m_pluginSettings = nullptr;
     QToolButton* m_projectSettings = nullptr;
     RobotWindow* selectedProject() const;
     void refreshProjectControls();

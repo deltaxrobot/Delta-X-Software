@@ -63,6 +63,8 @@ void PluginHostBridgeTest::readsThePluginSettings()
     QCOMPARE(read.grantedPermissions.value(QStringLiteral("vision")),
              (QSet<QString>{QStringLiteral("camera.capture"), QStringLiteral("device.command")}));
 
+    QCOMPARE(PluginSystemSettings::builtInDirectory(QStringLiteral("/app/bin")),
+             QStringLiteral("/app/bin/plugin"));
     QStringList expected{QStringLiteral("/app/bin/plugin")};
 #ifdef Q_OS_MACOS
     expected.append(QStringLiteral("/app/bin/../PlugIns/deltax"));

@@ -36,7 +36,6 @@ class XYCalibrationEditor;
 #include <QMovie>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
-#include <QPluginLoader>
 #include <QPointer>
 #include <QFileInfo>
 #include <QProcess>
@@ -233,6 +232,7 @@ public:
     QString openActivityTarget(const ActivityEntry& entry);
     QString ProjectName = "project0";
     QString serverEndpoint() const { return m_serverEndpoint; }
+    PluginManager* pluginManager() const { return m_pluginManager; }
     // Phone access of this project, as last reported by its web server.
     bool phoneControlActive() const { return m_phoneControlActive; }
     int phoneControlDeviceCount() const { return int(m_phoneDevices.size()); }

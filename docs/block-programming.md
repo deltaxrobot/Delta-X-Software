@@ -9,13 +9,13 @@ remains usable without internet access.
 
 Block Programming is an **experimental, opt-in plugin**. It is included in the
 normal CMake build and official packages, but it is disabled and hidden from the
-Program workspace by default. Open **Modules > Plugins**, check
+Program workspace by default. Open **Settings > Plugins**, check
 **Block Programming (Experimental)** in the Enabled column, and restart. The
 Blocks button and Program > Blocks mode appear only while the plugin is enabled.
 The retired browser-based Blockly server is also disabled by default and is not
 required by this native plugin.
 
-For a library built separately, open **Modules > Plugins > Open Built-in
+For a library built separately, open **Settings > Plugins > Open Built-in
 Folder**, copy the matching `.dll`, `.so`, or `.dylib` into that folder, enable
 it in the list, and restart.
 

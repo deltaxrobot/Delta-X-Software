@@ -16,6 +16,8 @@
 #include <stdexcept>
 #include "RobotWindow.h"
 #include "MainWindow.h"
+#include "PluginManagerWidget.h"
+#include "PluginSettingsPage.h"
 #include "ActivityPanel.h"
 #include <QTreeWidget>
 #include "SettingsManager.h"
@@ -400,6 +402,24 @@ private slots:
             create(0);
             create(1);
             create(2);
+            // Settings > Plugins shows the plugins of the selected project, and
+            // the Modules tabs no longer carry a plugin manager.
+            auto* plugins = window.findChild<PluginSettingsPage*>("tabPlugins");
+            auto* categories = window.findChild<QTabWidget*>("twSettingsCategories");
+            QVERIFY(plugins && categories);
+            QCOMPARE(categories->tabText(categories->indexOf(plugins)), QString("Plugins"));
+            tabs->setCurrentIndex(names().indexOf("A"));
+            QPointer<PluginManagerWidget> shownForA = plugins->managerWidget();
+            QVERIFY(shownForA);
+            tabs->setCurrentIndex(names().indexOf("B"));
+            QVERIFY(plugins->managerWidget());
+            QVERIFY(shownForA.isNull()); // Each project has its own plugin manager.
+            for (auto* project : window.SoftwareProjectManager->RobotWindows) {
+                auto* modules = project->findChild<QTabWidget*>("twModule");
+                QVERIFY(modules);
+                for (int i = 0; i < modules->count(); ++i)
+                    QVERIFY(modules->tabText(i) != "Plugins");
+            }
             // A background worker failure must open its own project and source file.
             auto* b = window.SoftwareProjectManager->GetProject("project1");
             auto* history = window.findChild<QWidget*>("activityHistory");

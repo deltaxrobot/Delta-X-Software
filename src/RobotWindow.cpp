@@ -43,7 +43,6 @@
 #include "PhoneControlDialog.h"
 #include "PluginHostBridge.h"
 #include "PluginManager.h"
-#include "PluginManagerWidget.h"
 #include "PluginExtensionRegistry.h"
 #include "UiTheme.h"
 #include "RobotPanelLayout.h"
@@ -3998,10 +3997,6 @@ void RobotWindow::LoadPlugin()
     // V3 settings are loaded before initialize/start so plugins never begin
     // work with stale project configuration.
     m_pluginManager->loadSettings(settings, ProjectName);
-
-    auto* pluginManagerPanel = new PluginManagerWidget(
-        m_pluginManager, searchDirectories.constFirst(), ui->twModule);
-    ui->twModule->addTab(pluginManagerPanel, tr("Plugins"));
 
     int loadedCount = 0;
     int disabledCount = 0;

@@ -4,6 +4,8 @@
 #include "ui_MainWindow.h"
 #include "SettingsManager.h"
 #include "SettingsPanel.h"
+#include "PluginHostBridge.h"
+#include "PluginSettingsPage.h"
 #include "UiTheme.h"
 #include "UpdateNotice.h"
 #include "ProjectSocketStatus.h"
@@ -159,6 +161,10 @@ void MainWindow::InitVariables()
     connect(ui->pbResetSettings, &QPushButton::clicked, m_settingsPanel, &SettingsPanel::onResetSettings);
     connect(ui->pbBackupSettings, &QPushButton::clicked, m_settingsPanel, &SettingsPanel::onBackupSettings);
     connect(ui->pbRestoreSettings, &QPushButton::clicked, m_settingsPanel, &SettingsPanel::onRestoreSettings);
+    m_pluginSettings = new PluginSettingsPage(
+        PluginSystemSettings::builtInDirectory(QApplication::applicationDirPath()), ui->twSettingsCategories);
+    m_pluginSettings->setObjectName(QStringLiteral("tabPlugins"));
+    ui->twSettingsCategories->addTab(m_pluginSettings, tr("Plugins"));
 
     //------- Dasboard --------
     Dashboard = new TabDashboard();
@@ -483,6 +489,7 @@ void MainWindow::refreshProjectControls()
                                     project ? project->phoneControlDeviceCount() : 0, otherPhoneProjects);
     m_socketStatus->setVisible(project != nullptr);
     m_projectSettings->setVisible(project != nullptr);
+    m_pluginSettings->showProject(project ? project->pluginManager() : nullptr);
 }
 
 RobotWindow* MainWindow::openProject(const QString& id)

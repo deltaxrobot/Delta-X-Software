@@ -562,7 +562,7 @@ void BlockProgrammingPanel::refreshWorkers()
     if (!m_context || !m_context->hasPermission(DeltaXPermissions::GScriptRead)) {
         m_worker->addItem(tr("Permission gscript.read is required"), -1);
         m_worker->setEnabled(false);
-        setStatus(tr("Grant G-Script permissions under Modules > Plugins."), true);
+        setStatus(tr("Grant G-Script permissions under Settings > Plugins."), true);
     } else {
         const QVariantList workers = m_context->gscriptWorkers(&error);
         for (const QVariant& value : workers) {
@@ -907,7 +907,7 @@ void BlockProgrammingPanel::refreshPreview()
     if (m_hasErrors)
         setStatus(tr("Fix diagnostics before loading or running."), true);
     else if (!canRead)
-        setStatus(tr("Grant G-Script permissions under Modules > Plugins."), true);
+        setStatus(tr("Grant G-Script permissions under Settings > Plugins."), true);
     else if (!hasWorker)
         setStatus(tr("Program is valid, but no G-Script worker is available."), true);
     else

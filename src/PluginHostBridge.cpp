@@ -13,6 +13,11 @@
 #include <QSettings>
 #include <QThread>
 
+QString PluginSystemSettings::builtInDirectory(const QString& applicationDirectory)
+{
+    return QDir(applicationDirectory).filePath(QStringLiteral("plugin"));
+}
+
 PluginSystemSettings PluginSystemSettings::read(QSettings& settings,
                                                 const QString& applicationDirectory,
                                                 const QString& userPluginDirectory)
@@ -35,7 +40,7 @@ PluginSystemSettings PluginSystemSettings::read(QSettings& settings,
     settings.endGroup();
 
     const QDir applicationDir(applicationDirectory);
-    result.searchDirectories.append(applicationDir.filePath(QStringLiteral("plugin")));
+    result.searchDirectories.append(builtInDirectory(applicationDirectory));
 #ifdef Q_OS_MACOS
     result.searchDirectories.append(
         applicationDir.filePath(QStringLiteral("../PlugIns/deltax")));

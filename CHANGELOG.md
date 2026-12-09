@@ -31,6 +31,10 @@ semantic versioning after the first governed public release.
 - On Delta X 2 and Delta X 3, a slow move that runs past the 5-second command
   timeout no longer faults the cell while the robot reports that it is still
   moving.
+- The plugin manager moved from the **Plugins** tab beside Program, Vision,
+  Geometry and Drawing to **Settings > Plugins**. It shows the plugins of the
+  selected project. Turning plugins on or off and granting permissions work as
+  before; Block Programming is still turned on there.
 
 ### Fixed
 
