@@ -329,7 +329,6 @@ $releaseDocs = @(
     'external-vision.md',
     'gscript-runtime.md',
     'programming-start.md',
-    'programming-start-vi.md',
     'programming-gcode.md',
     'programming-commands.md',
     'command-signatures.md',

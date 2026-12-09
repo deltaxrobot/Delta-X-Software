@@ -1,7 +1,5 @@
 # Programming Delta X
 
-**Tiếng Việt:** [Bắt đầu lập trình](programming-start-vi.md)
-
 ## Your first run: no devices
 
 In **Program**, select an idle worker and choose **New**. This program writes

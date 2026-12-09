@@ -46,7 +46,6 @@ ProgrammingReference::ProgrammingReference(const QVector<PluginGScriptPrimitive>
     layout->addWidget(reader, 1);
 
     addFile(tr("Start here: first program and learning path"), ":/docs/programming-start.md");
-    addFile(tr("Bắt đầu lập trình: từ ví dụ đến máy thật"), ":/docs/programming-start-vi.md");
     addFile(tr("Language, editor and runtime"), ":/docs/gscript-runtime.md");
     QString calls = tr("Built-in commands and installed plugins\n\n"
                        "Square brackets denote optional arguments; do not type them in a call. "

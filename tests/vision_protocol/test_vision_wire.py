@@ -15,7 +15,7 @@ from deltax_vision import (DeltaXVisionClient, VisionProtocolError, build_detect
 
 VERSION = {"protocol": "DXV2", "schemaVersion": 2}
 FRAME = {**VERSION, "type": "image", "encoding": "jpg", "width": 3, "height": 2,
-         "source": "Caméra", "frameId": str(2**64 - 1), "requestId": "0", "trackingId": -1}
+         "source": "Cam\u00e9ra", "frameId": str(2**64 - 1), "requestId": "0", "trackingId": -1}
 BODY = b"\xff\xd8\nDXV2 11 23\x00\xff\xd9"
 
 

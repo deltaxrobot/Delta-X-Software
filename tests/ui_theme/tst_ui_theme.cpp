@@ -230,8 +230,8 @@ class UiThemeTest : public QObject
         query->setText("no-such-command-0000");
         QCOMPARE(topics->count(), 0);
         query->clear();
-        reader->anchorClicked(QUrl("programming-start-vi.md"));
-        QVERIFY(reader->toPlainText().contains("Khi"));
+        reader->anchorClicked(QUrl("programming-start.md"));
+        QVERIFY(reader->toPlainText().contains("Your first run"));
         reader->anchorClicked(QUrl("../script-example/robot-workshop/05-tray-to-robot-preview.gcode"));
         QVERIFY(reader->toPlainText().contains("Learn.TrayX"));
     }
