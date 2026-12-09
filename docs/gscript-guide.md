@@ -4,10 +4,10 @@ G-Script is Delta X Software's orchestration language for robots, conveyors, enc
 
 The canonical language and runtime references are:
 
-- [`docs/gscript-runtime.md`](docs/gscript-runtime.md): operator workflow, variables, device commands, waiting, faults, and multi-robot examples.
-- [`docs/gscript-design.md`](docs/gscript-design.md): analyzer, runtime state model, editor behavior, and language conventions.
-- [`docs/multi-robot-conveyor-sorting.md`](docs/multi-robot-conveyor-sorting.md): calibration, tracking, ownership, and commissioning of a shared conveyor cell.
-- [`GScript_Documentation.html`](GScript_Documentation.html): bundled in-application help.
+- [`gscript-runtime.md`](gscript-runtime.md): operator workflow, variables, device commands, waiting, faults, and multi-robot examples.
+- [`gscript-design.md`](gscript-design.md): analyzer, runtime state model, editor behavior, and language conventions.
+- [`multi-robot-conveyor-sorting.md`](multi-robot-conveyor-sorting.md): calibration, tracking, ownership, and commissioning of a shared conveyor cell.
+- [`GScript_Documentation.html`](../GScript_Documentation.html): bundled in-application help.
 
 ## Basic syntax
 

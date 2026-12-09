@@ -128,7 +128,8 @@ a new computer.
 Operator documentation is available directly in **G-Script -> Help** and from the
 relevant workspaces. The main commissioning guides are
 [Cell 3D: placing project devices](docs/cell-3d.md),
-`docs/gscript-runtime.md`, `docs/point-tool-calibration.md`,
+`docs/gscript-runtime.md`, [G-Script guide](docs/gscript-guide.md),
+`docs/point-tool-calibration.md`, [Cloud Point Mapping](docs/cloud-point-mapping.md),
 `docs/multi-robot-conveyor-sorting.md`, [Encoder Pick Check](docs/encoder-pick-check.md), `docs/camera-gige-usb3.md`,
 [Phone Camera setup](docs/phone-camera.md), and
 `docs/external-vision.md`. The source-derived controller baseline and hardware

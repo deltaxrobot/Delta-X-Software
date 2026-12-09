@@ -143,6 +143,11 @@ endif()
 
 if(WIN32)
     target_link_libraries(DeltaRobotSoftware PRIVATE strmiids mfuuid ole32 oleaut32 user32)
+    # Give the executable its icon in Explorer and the taskbar.
+    set(DELTA_X_WINDOWS_ICON "${CMAKE_CURRENT_SOURCE_DIR}/delta_x_logo_96x96.ico")
+    configure_file(resources/windows/DeltaRobotSoftware.rc.in
+        "${CMAKE_CURRENT_BINARY_DIR}/DeltaRobotSoftware.rc" @ONLY)
+    target_sources(DeltaRobotSoftware PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/DeltaRobotSoftware.rc")
 endif()
 
 if(MSVC)
