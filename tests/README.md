@@ -229,3 +229,13 @@ and interpolated mapping group boxes show and hide their frames.
 `cli_integration` checks that **Calculate Scaled Vector** and **Solve
 Similarity Transform** read and write the fields of this page, and that each
 Save button is enabled only after its result was calculated.
+
+## Worker thread shutdown suite
+
+`python tools/run-tests.py --test worker_thread_shutdown` checks
+`stopWorkerThread`, which `RobotWindow` uses to stop its worker threads when a
+project window closes. The worker must be deleted on its own thread, a null or
+threadless worker and a worker on the calling thread must be left alone, and
+50 000 workers that delete themselves as their thread ends must stop without a
+crash while every core is busy. That last case catches a second
+`worker->thread()` read after `quit()` in about 19 runs out of 20.

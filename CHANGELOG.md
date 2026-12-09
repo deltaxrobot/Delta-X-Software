@@ -34,6 +34,9 @@ semantic versioning after the first governed public release.
 
 ### Fixed
 
+- Closing a project window no longer crashes the application now and then.
+  While the worker threads were stopped, a worker that its thread had just
+  deleted could be read again. It happened most often on a busy computer.
 - On the **Drawing** page, **Send to G-code Editor** is shown as the main
   action, in the accent colour. The style was set after the button had been
   drawn, so it looked like an ordinary button.

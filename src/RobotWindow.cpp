@@ -10,6 +10,7 @@
 #include "ui_RobotWindow.h"
 #include "GeometryPage.h"
 #include "ui_GeometryPage.h"
+#include "WorkerThreadShutdown.h"
 #include "SoftwareManager.h"
 #include "MainWindow.h"
 #include "ModernDialog.h"
@@ -481,29 +482,16 @@ RobotWindow::~RobotWindow()
     CameraThread->wait();
     delete CameraThread;
 
-    DeviceManagerInstance->thread()->quit();
-    DeviceManagerInstance->thread()->wait();
-
-    for (int i = 0; i < TrackingManagerInstance->Trackings.count(); i++)
-    {
-        TrackingManagerInstance->Trackings[i]->thread()->quit();
-        TrackingManagerInstance->Trackings[i]->thread()->wait();
-    }
-
-    TrackingManagerInstance->thread()->quit();
-    TrackingManagerInstance->thread()->wait();
-
-    ConnectionManager->thread()->quit();
-    ConnectionManager->thread()->wait();
-
-    ImageProcessingInstance->thread()->quit();
-    ImageProcessingInstance->thread()->wait();
-
-    for (int i = 0; i < GcodeScripts.count(); i++)
-    {
-        GcodeScripts.at(i)->thread()->quit();
-        GcodeScripts.at(i)->thread()->wait();
-    }
+    // Each worker is deleted on its own thread when that thread finishes, so
+    // stopWorkerThread reads the thread before quit() and never again.
+    stopWorkerThread(DeviceManagerInstance);
+    for (Tracking* tracking : std::as_const(TrackingManagerInstance->Trackings))
+        stopWorkerThread(tracking);
+    stopWorkerThread(TrackingManagerInstance);
+    stopWorkerThread(ConnectionManager);
+    stopWorkerThread(ImageProcessingInstance);
+    for (GcodeScript* script : std::as_const(GcodeScripts))
+        stopWorkerThread(script);
 
     if (m_externalVision)
         m_externalVision->shutdown();
