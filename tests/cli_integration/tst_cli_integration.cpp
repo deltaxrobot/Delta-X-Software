@@ -1,5 +1,6 @@
 #include "UiTheme.h"
 #include <QtTest>
+#include <QFileSystemModel>
 #include <QTemporaryDir>
 #include <QLocalSocket>
 #include <QUuid>
@@ -37,6 +38,8 @@
 #include "ui_RobotWindow.h"
 #include "VisionPage.h"
 #include "ui_VisionPage.h"
+#include "ProgramCodePage.h"
+#include "ui_ProgramCodePage.h"
 #include "PluginExtensionRegistry.h"
 #include "DeltaXGScriptProvider.h"
 #include "VariableManager.h"
@@ -99,9 +102,9 @@ static void verifyProjectRunStop(QTabWidget* tabs, RobotWindow* a, RobotWindow* 
     connectRobot(b, 1, controllerB, peerB);
     QVERIFY(!QTest::currentTestFailed());
     b->ui->cbSelectedRobot->setCurrentIndex(0); // Inspect a different device from B's saved target.
-    b->ui->cbProgramThreadID->setCurrentIndex(0);
-    auto* runA = a->ui->pbExecuteGcodes;
-    auto* runB = b->ui->pbExecuteGcodes;
+    b->m_programCodePage->ui->cbProgramThreadID->setCurrentIndex(0);
+    auto* runA = a->m_programCodePage->ui->pbExecuteGcodes;
+    auto* runB = b->m_programCodePage->ui->pbExecuteGcodes;
     QCOMPARE(runA->text(), QString("Run"));
     QCOMPARE(runB->text(), QString("Run"));
     QVERIFY(!a->GcodeScripts.first()->IsRunning() && !b->GcodeScripts.first()->IsRunning());
@@ -210,14 +213,14 @@ private slots:
             navigationError = project.openActivityTarget(event);
         });
         const QString source = "#Test.Value = 1\n#Test.Value = 2\nassert(0, \"Activity test\")";
-        project.ui->pteGcodeArea->setPlainText(source);
+        project.m_programCodePage->ui->pteGcodeArea->setPlainText(source);
         QString failure;
         QVERIFY2(project.startGScript(0, source, &failure, true), qPrintable(failure));
         QTRY_COMPARE_WITH_TIMEOUT(link->text(), QString("Go to line 3"), 5000);
         link->click();
         QVERIFY2(navigationError.isEmpty(), qPrintable(navigationError));
-        QCOMPARE(project.ui->pteGcodeArea->textCursor().blockNumber(), 2);
-        QCOMPARE(project.ui->pteGcodeArea->textCursor().block().text(), source.section('\n', 2, 2));
+        QCOMPARE(project.m_programCodePage->ui->pteGcodeArea->textCursor().blockNumber(), 2);
+        QCOMPARE(project.m_programCodePage->ui->pteGcodeArea->textCursor().block().text(), source.section('\n', 2, 2));
     }
 
     void projectStorageLifecycle()
@@ -398,7 +401,7 @@ private slots:
             auto* link = window.findChild<QToolButton*>("activityAction");
             QVERIFY(b && history && scope && link);
             scope->setCurrentIndex(1);
-            b->ui->cbProgramThreadID->setCurrentIndex(0);
+            b->m_programCodePage->ui->cbProgramThreadID->setCurrentIndex(0);
             GScriptDiagnostic diagnostic;
             diagnostic.severity = GScriptDiagnostic::Error;
             diagnostic.line = 1;
@@ -408,10 +411,10 @@ private slots:
             QVERIFY(history->isHidden());
             link->click();
             QCOMPARE(current(), b);
-            QCOMPARE(b->ui->cbProgramThreadID->currentIndex(), 1);
-            QCOMPARE(b->ui->pteGcodeArea->textCursor().blockNumber(), 0);
-            QVERIFY(b->ui->pteGcodeArea->isVisibleTo(b));
-            QVERIFY(b->ui->pteGcodeArea->toPlainText().contains("SecondWorker"));
+            QCOMPARE(b->m_programCodePage->ui->cbProgramThreadID->currentIndex(), 1);
+            QCOMPARE(b->m_programCodePage->ui->pteGcodeArea->textCursor().blockNumber(), 0);
+            QVERIFY(b->m_programCodePage->ui->pteGcodeArea->isVisibleTo(b));
+            QVERIFY(b->m_programCodePage->ui->pteGcodeArea->toPlainText().contains("SecondWorker"));
             auto* a = window.SoftwareProjectManager->GetProject("project0");
             QVERIFY(a);
             a->GetDeviceInfo(R"({"device":"robot","id":0,"state":"open","com_name":"test"})");
@@ -1071,6 +1074,31 @@ private slots:
         QCOMPARE(vision->lbMatSize->text(), QStringLiteral("320 × 240"));
     }
 
+    void programExplorerAndTerminalUseTheirPage()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("programs/pick"));
+        RobotWindow window(nullptr, "program_page_" + QUuid::createUuid().toString(QUuid::WithoutBraces));
+        closeTestNetworkListeners(window);
+        Ui::ProgramCodePage* program = window.m_programCodePage->ui.get();
+        auto* model = qobject_cast<QFileSystemModel*>(program->tvGcodeExplorer->model());
+        QVERIFY(model);
+        const auto shown = [&] { return QDir::cleanPath(model->filePath(program->tvGcodeExplorer->rootIndex())); };
+
+        window.m_programCodePage->showFolder(dir.filePath("programs/pick"));
+        program->tbBackGcodeFolder->click();
+        QCOMPARE(shown(), QDir::cleanPath(dir.filePath("programs")));
+        QCOMPARE(QDir::cleanPath(program->leGcodeExplorer->text()), QDir::cleanPath(dir.filePath("programs")));
+
+        program->leGcodeExplorer->setText(dir.filePath("programs/pick"));
+        program->tbRefreshExplorer->click();
+        QCOMPARE(shown(), QDir::cleanPath(dir.filePath("programs/pick")));
+
+        program->teDebug->clear();
+        window.UpdateTermite(QStringLiteral("Ok\n"));
+        QCOMPARE(program->teDebug->toPlainText(), QStringLiteral("Ok\n"));
+    }
+
     void xyCalibrationReopens_data()
     {
         QTest::addColumn<int>("count");
@@ -1623,8 +1651,8 @@ private slots:
         UiTheme::apply(*qApp, "Dark");
         RobotWindow window(nullptr, "editor_zoom_test");
         closeTestNetworkListeners(window);
-        auto* editor = window.ui->pteGcodeArea;
-        auto* zoom = window.ui->cbGScriptEditorZoom;
+        auto* editor = window.m_programCodePage->ui->pteGcodeArea;
+        auto* zoom = window.m_programCodePage->ui->cbGScriptEditorZoom;
         auto* workspace = window.findChild<QWidget*>("programEditorWorkspace");
         QVERIFY(workspace);
         auto* pages = qobject_cast<QStackedWidget*>(workspace->parentWidget());
@@ -1686,7 +1714,7 @@ private slots:
         });
         RobotWindow window(nullptr, "format_code_test");
         closeTestNetworkListeners(window);
-        auto* editor = window.ui->pteGcodeArea;
+        auto* editor = window.m_programCodePage->ui->pteGcodeArea;
         auto* workspace = window.findChild<QWidget*>("programEditorWorkspace");
         QVERIFY(workspace);
         auto* pages = qobject_cast<QStackedWidget*>(workspace->parentWidget());
@@ -1702,7 +1730,7 @@ private slots:
         editor->setPlainText("N100 #count = #count + 1\n"
                              "IF [#count < 9] THEN GOTO 100\n"
                              "   M98   Pcheck(#count)");
-        window.ui->pbFormat->click();
+        window.m_programCodePage->ui->pbFormat->click();
         QCOMPARE(editor->toPlainText(), QString("N0 #count = #count + 1\n"
                                                 "IF [#count < 9] THEN GOTO 0\n"
                                                 "N5 M98 Pcheck(#count)\n"));
@@ -3278,18 +3306,18 @@ private slots:
         QCOMPARE(readEvent(invalid).value("event").toString(), "error");
         QCOMPARE(hardware.count(), 0);
 
-        const QString clean = window.ui->pteGcodeArea->toPlainText();
-        window.ui->pteGcodeArea->insertPlainText("; unsaved edit\n");
-        const QString draft = window.ui->pteGcodeArea->toPlainText();
+        const QString clean = window.m_programCodePage->ui->pteGcodeArea->toPlainText();
+        window.m_programCodePage->ui->pteGcodeArea->insertPlainText("; unsaved edit\n");
+        const QString draft = window.m_programCodePage->ui->pteGcodeArea->toPlainText();
         QLocalSocket dirty;
         request(dirty, runRequest("#CliTest.Value = 0"));
         const auto rejected = readEvent(dirty);
         QCOMPARE(rejected.value("event").toString(), "error");
         QVERIFY(rejected.value("message").toString().contains("unsaved"));
-        QCOMPARE(window.ui->pteGcodeArea->toPlainText(), draft);
+        QCOMPARE(window.m_programCodePage->ui->pteGcodeArea->toPlainText(), draft);
         QCOMPARE(hardware.count(), 0);
 
-        window.ui->pteGcodeArea->setPlainText(clean);
+        window.m_programCodePage->ui->pteGcodeArea->setPlainText(clean);
         QLocalSocket assertion;
         request(assertion, runRequest("M98 Passert(0, \"intentional test failure\")\n#CliTest.AfterAssertion = 1"));
         QCOMPARE(readEvent(assertion).value("event").toString(), "accepted");

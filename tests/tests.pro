@@ -36,6 +36,7 @@ SUBDIRS += \
     device_pages \
     geometry_page \
     vision_page \
+    program_code_page \
     worker_thread_shutdown \
     external_vision_process \
     socket_vision_protocol \
@@ -78,6 +79,7 @@ program_find_bar.file = $$PWD/program_find_bar/program_find_bar.pro
 device_pages.file = $$PWD/device_pages/device_pages.pro
 geometry_page.file = $$PWD/geometry_page/geometry_page.pro
 vision_page.file = $$PWD/vision_page/vision_page.pro
+program_code_page.file = $$PWD/program_code_page/program_code_page.pro
 worker_thread_shutdown.file = $$PWD/worker_thread_shutdown/worker_thread_shutdown.pro
 external_vision_process.file = $$PWD/external_vision_process/external_vision_process.pro
 socket_vision_protocol.file = $$PWD/socket_vision_protocol/socket_vision_protocol.pro

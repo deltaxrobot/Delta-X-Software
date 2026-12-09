@@ -132,6 +132,7 @@ struct ActivityEntry;
 class DevicePillBar;
 class ExternalDevicePage;
 class GeometryPage;
+class ProgramCodePage;
 class SliderPage;
 class VisionPage;
 
@@ -276,6 +277,7 @@ public:
     ObjectInfoModel *ObjectModel;
     
     Ui::RobotWindow *ui;
+    ProgramCodePage* m_programCodePage = nullptr;
     SliderPage* m_sliderPage = nullptr;
     ExternalDevicePage* m_externalDevicePage = nullptr;
     GeometryPage* m_geometryPage = nullptr;
@@ -353,10 +355,8 @@ public slots:
     void LoadGcodeFromFileToEditor(const QModelIndex &index);
     void LoadGcode(QString filePath);
     void SelectGcodeExplorer();
-    void BackParentExplorer();
     void CreateNewGcodeFile();
     QString SaveGcodeFile(QString fileName, QString content);
-    void RefreshExplorer();
     void DeleteGcodeFile();
     void ChangeSelectedEditorThread(int id);
 

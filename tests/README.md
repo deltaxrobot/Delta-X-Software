@@ -240,6 +240,17 @@ size filter taken from a rectangle drawn on the image, and the image size and
 zoom labels. `cli_integration` checks that `RobotWindow` still sends the size
 filter and updates the image labels when the viewer reports a change.
 
+## Program code page suite
+
+`python tools/run-tests.py --test program_code_page` builds the code side of
+the **Program** page from `ui/ProgramCodePage.ui` with the real code editor.
+It checks the names other tests and the Web Control page look up, the form
+margins, the program explorer (open a folder, go up one folder, stop at the
+top, refresh the typed folder, do nothing before a model is set) and the
+terminal panel, which appends at the end and starts again past 200 lines.
+`cli_integration` checks that the explorer buttons and the device log in
+`RobotWindow` reach this page.
+
 ## Worker thread shutdown suite
 
 `python tools/run-tests.py --test worker_thread_shutdown` checks

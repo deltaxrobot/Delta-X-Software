@@ -8,6 +8,8 @@
 #include <QSerialPortInfo>
 #include "VariableManager.h"
 #include "ui_RobotWindow.h"
+#include "ProgramCodePage.h"
+#include "ui_ProgramCodePage.h"
 
 namespace {
 QList<UsbCameraDiscovery::Endpoint> usbInputs()
@@ -273,7 +275,7 @@ QJsonObject RobotWindow::automationOperation(const QString& name, const QJsonObj
                 auto text = args.value("source").toString();
                 if (text.toUtf8().size() > CliProtocol::MaxMessageBytes/2) return failure("Draft exceeds 2 MiB.");
                 if (worker == m_editorProgramWorker)
-                    ui->pteGcodeArea->setPlainText(text);
+                    m_programCodePage->ui->pteGcodeArea->setPlainText(text);
                 else {
                     if (!m_programDrafts.contains(worker))
                         m_programDrafts.insert(worker,{source,source,QFileInfo(path).fileName(),0,0});
@@ -305,7 +307,7 @@ QJsonObject RobotWindow::automationOperation(const QString& name, const QJsonObj
                 script->SetProgramPath(path);
                 ProgramStartPage::rememberFile(ProjectName, path, worker);
                 if (worker == m_editorProgramWorker) {
-                    ui->twGcodeEditor->setTabText(0,target.fileName());
+                    m_programCodePage->ui->twGcodeEditor->setTabText(0,target.fileName());
                     markGcodeEditorClean();
                 } else {
                     m_programDrafts[worker] = {source,source,target.fileName(),0,0};

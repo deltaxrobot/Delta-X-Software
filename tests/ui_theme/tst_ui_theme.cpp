@@ -42,6 +42,7 @@
 #include "ui_FilterWindow.h"
 #include "ui_MainWindow.h"
 #include "ui_RobotWindow.h"
+#include "ui_ProgramCodePage.h"
 #include "ui_VisionPage.h"
 
 namespace
@@ -615,7 +616,9 @@ class UiThemeTest : public QObject
         QMainWindow window;
         Ui::RobotWindow ui;
         ui.setupUi(&window);
-        QVERIFY(ui.pteGcodeArea->toPlainText().isEmpty());
+        Ui::ProgramCodePage code;
+        code.setupUi(ui.tGcodeEditor);
+        QVERIFY(code.pteGcodeArea->toPlainText().isEmpty());
         ProgramStartPage page;
         QSignalSpy open(&page, &ProgramStartPage::openRequested);
         QSignalSpy example(&page, &ProgramStartPage::exampleRequested);
@@ -1095,11 +1098,13 @@ class UiThemeTest : public QObject
         // VisionPage itself needs the real image viewer; the form alone is enough here.
         Ui::VisionPage visionUi;
         visionUi.setupUi(ui.tObjectDetecting);
+        Ui::ProgramCodePage code;
+        code.setupUi(ui.tGcodeEditor);
         UiTheme::prepareForm(&window, {visionUi.wConveyorCanvas});
         DrawingExporter drawing(&window);
         auto* drawingLayout = new QVBoxLayout(ui.tDrawing);
         drawingLayout->setContentsMargins(0, 0, 0, 0);
-        auto* drawingPage = new DrawingPage(&drawing, ui.pteGcodeArea, [] { return QString(); },
+        auto* drawingPage = new DrawingPage(&drawing, code.pteGcodeArea, [] { return QString(); },
                                             ui.tDrawing);
         drawingLayout->addWidget(drawingPage);
         auto* drawingCanvas = drawingPage->canvas();
@@ -1119,7 +1124,7 @@ class UiThemeTest : public QObject
         drawingCanvas->replacePaths({{{-20, -20}, {20, -20}, {20, 20}, {-20, 20}, {-20, -20}}});
         QCOMPARE(visionUi.wObjectDetecting->minimumHeight(), 0);
         QCOMPARE(ui.wgJoggingScrollWidget->minimumHeight(), 0);
-        QVERIFY(ui.pbSaveGcode->maximumWidth() >= 30);
+        QVERIFY(code.pbSaveGcode->maximumWidth() >= 30);
         QVERIFY(ui.pbReadEncoder->maximumHeight() >= ui.pbReadEncoder->sizeHint().height());
         window.resize(1600, 950);
         window.show();
@@ -1431,8 +1436,10 @@ class UiThemeTest : public QObject
         QMainWindow window;
         Ui::RobotWindow ui;
         ui.setupUi(&window);
+        Ui::ProgramCodePage code;
+        code.setupUi(ui.tGcodeEditor);
         UiTheme::prepareForm(&window);
-        ui.cbEditGcodeLock->setText("Safe line run");
+        code.cbEditGcodeLock->setText("Safe line run");
         // Exercise the actual Designer connection card at a narrow dock width.
         ui.frame_12->setParent(nullptr);
         QScopedPointer<QFrame> connectionCard(ui.frame_12);
@@ -1441,7 +1448,7 @@ class UiThemeTest : public QObject
         window.resize(1600, 950);
         window.show();
         QCoreApplication::processEvents();
-        QVERIFY(ui.cbEditGcodeLock->width() >= ui.cbEditGcodeLock->sizeHint().width());
+        QVERIFY(code.cbEditGcodeLock->width() >= code.cbEditGcodeLock->sizeHint().width());
         for (QComboBox* combo : {ui.cbRobotModel, ui.cbRobotDOF})
         {
             QVERIFY2(combo->width() >= combo->sizeHint().width(), qPrintable(combo->objectName()));
