@@ -79,6 +79,12 @@ brings saved points back on the first frame, reads the robot position only into
 the point that was selected when the read was sent, and keeps the editor open
 when the scene refuses the mapping. Reading the position never moves the robot.
 
+The `program_find_bar` suite drives the **Find** bar of the program editor:
+a one-line selection becomes the query, Return and Next search forward,
+Previous searches backward, both wrap around the program, a missing text says
+"No match" until the query changes, and Escape or Close gives the focus back to
+the editor.
+
 The `external_vision_process` suite starts a small Python script in place of an
 external vision detector. It checks the arguments and environment the detector
 receives (project, image source, model path, object size, `PYTHONPATH`), that

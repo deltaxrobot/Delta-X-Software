@@ -32,6 +32,7 @@
 #include "ProjectSettingsDialog.h"
 #include "RobotJogControls.h"
 #include "RemoteControlApi.h"
+#include "ProgramFindBar.h"
 #include "ProgramStartPage.h"
 #include "ProgrammingReference.h"
 #include "MouseJogPanel.h"
@@ -87,7 +88,6 @@
 #include <QSaveFile>
 #include <QScopedValueRollback>
 #include <QShortcut>
-#include <QKeyEvent>
 #include <QEvent>
 #include <QCheckBox>
 #include <QComboBox>
@@ -139,23 +139,6 @@ QString programPathKey(const QString& path)
 #endif
     return key;
 }
-
-class ProgramFindEdit final : public QLineEdit
-{
-public:
-    using QLineEdit::QLineEdit;
-    std::function<void()> closeSearch;
-protected:
-    void keyPressEvent(QKeyEvent* event) override
-    {
-        if (event->key() == Qt::Key_Escape && closeSearch) {
-            closeSearch();
-            event->accept();
-            return;
-        }
-        QLineEdit::keyPressEvent(event);
-    }
-};
 
 bool savedSerialPortExists(const QString& address)
 {
@@ -3387,59 +3370,8 @@ void RobotWindow::setupProgramStart()
     connect(newProgram, &QPushButton::clicked, this, createBlankProgram);
     connect(open, &QPushButton::clicked, this, &RobotWindow::openProgramDialog);
 
-    auto* findBar = new QWidget(editor);
-    findBar->setObjectName("programFindBar");
-    auto* findLayout = new QHBoxLayout(findBar);
-    findLayout->setContentsMargins(0, 0, 0, 0);
-    auto* query = new ProgramFindEdit(findBar);
-    query->setObjectName("programFindQuery");
-    query->setPlaceholderText(tr("Find text"));
-    query->setAccessibleName(tr("Find in program"));
-    auto* previousMatch = new QPushButton(tr("Previous"), findBar);
-    auto* nextMatch = new QPushButton(tr("Next"), findBar);
-    auto* closeFind = new QPushButton(tr("Close"), findBar);
-    auto* findStatus = new QLabel(findBar);
-    findStatus->setObjectName("programFindStatus");
-    findLayout->addWidget(query, 1);
-    findLayout->addWidget(findStatus);
-    findLayout->addWidget(previousMatch);
-    findLayout->addWidget(nextMatch);
-    findLayout->addWidget(closeFind);
-    findBar->hide();
-    const auto showFind = [findBar, query, this] {
-        const auto selection = ui->pteGcodeArea->textCursor().selectedText();
-        if (!selection.isEmpty() && !selection.contains(QChar::ParagraphSeparator))
-            query->setText(selection);
-        findBar->show();
-        query->setFocus();
-        query->selectAll();
-    };
-    const auto search = [this, query, findStatus](bool reverse) {
-        if (query->text().isEmpty())
-            return;
-        auto* text = ui->pteGcodeArea;
-        const auto flags = reverse ? QTextDocument::FindFlags(QTextDocument::FindBackward)
-                                   : QTextDocument::FindFlags();
-        auto result = text->document()->find(query->text(), text->textCursor(), flags);
-        if (result.isNull()) {
-            QTextCursor edge(text->document());
-            edge.movePosition(reverse ? QTextCursor::End : QTextCursor::Start);
-            result = text->document()->find(query->text(), edge, flags);
-        }
-        findStatus->setText(result.isNull() ? tr("No match") : QString());
-        if (!result.isNull()) {
-            text->setTextCursor(result);
-            text->ensureCursorVisible();
-        }
-    };
-    const auto hideFind = [this, findBar] { findBar->hide(); ui->pteGcodeArea->setFocus(); };
-    connect(findButton, &QPushButton::clicked, this, showFind);
-    connect(query, &QLineEdit::returnPressed, this, [search] { search(false); });
-    connect(query, &QLineEdit::textChanged, findStatus, &QLabel::clear);
-    connect(previousMatch, &QPushButton::clicked, this, [search] { search(true); });
-    connect(nextMatch, &QPushButton::clicked, this, [search] { search(false); });
-    connect(closeFind, &QPushButton::clicked, this, hideFind);
-    query->closeSearch = hideFind;
+    auto* findBar = new ProgramFindBar(ui->pteGcodeArea, editor);
+    connect(findButton, &QPushButton::clicked, findBar, &ProgramFindBar::open);
 
     auto* runRow = new QHBoxLayout;
     runRow->addWidget(new QLabel(tr("Worker"), editor));
@@ -3523,8 +3455,8 @@ void RobotWindow::setupProgramStart()
     };
     addShortcut(QKeySequence::New, createBlankProgram);
     addShortcut(QKeySequence::Open, &RobotWindow::openProgramDialog);
-    addShortcut(QKeySequence::Find, [this, showFind] {
-        if (m_programEditorStack->currentIndex() == 1) showFind();
+    addShortcut(QKeySequence::Find, [this, findBar] {
+        if (m_programEditorStack->currentIndex() == 1) findBar->open();
     });
     addShortcut(QKeySequence::Save, [this] {
         if (m_programEditorStack->currentIndex() == 1) SaveProgram();

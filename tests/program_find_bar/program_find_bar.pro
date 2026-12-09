@@ -1,0 +1,18 @@
+QT += core gui widgets testlib
+CONFIG += console testcase c++17
+CONFIG -= app_bundle
+TEMPLATE = app
+TARGET = tst_program_find_bar
+
+INCLUDEPATH += $$PWD/../../include
+
+SOURCES += \
+    $$PWD/tst_program_find_bar.cpp \
+    $$PWD/../../src/ProgramFindBar.cpp
+
+HEADERS += \
+    $$PWD/../../include/ProgramFindBar.h
+
+win32:msvc* {
+    QMAKE_CXXFLAGS += /std:c++17 /Zc:__cplusplus
+}
