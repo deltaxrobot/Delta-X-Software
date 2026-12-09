@@ -1,5 +1,6 @@
 #include "CellScene.h"
 #include <QTabBar>
+#include "HomographyImageView.h"
 #include "ImageViewer.h"
 #include "RobotWindow.h"
 #include "UiTheme.h"
@@ -453,42 +454,74 @@ void CellSceneSmoke::trackingAndCalibration()
     auto* viewer = control<ImageViewer>(w, "gvImageViewer");
     QTRY_VERIFY_WITH_TIMEOUT(viewer->GetImageSize().width() > 1 &&
                             viewer->GetImageSize().height() > 1, 2000);
-    control<QGroupBox>(w, "gbCameraCalibration_2")->setChecked(true);
-    setField(w, "leMappingSourcePoint1X", 0);
-    setField(w, "leMappingSourcePoint1Y", 0);
-    setField(w, "leMappingSourcePoint2X", 100);
-    setField(w, "leMappingSourcePoint2Y", 0);
-    auto setTargets = [&](QPointF a, QPointF b)
+    // Calibrate XY is the tool that publishes the calibrated coverage. Robot XY
+    // is typed in, so no robot is read or moved.
+    auto* calibrateButton = control<QPushButton>(w, "pbCalibrateImageMapping");
+    const auto lineEdit = [&w](const QString& accessibleName)
     {
-        setField(w, "leMappingDestinationPoint1X", a.x());
-        setField(w, "leMappingDestinationPoint1Y", a.y());
-        setField(w, "leMappingDestinationPoint2X", b.x());
-        setField(w, "leMappingDestinationPoint2Y", b.y());
-        control<QPushButton>(w, "pbCalculateMappingMatrixTool")->click();
+        for (auto* edit : w.findChildren<QLineEdit*>())
+            if (edit->accessibleName() == accessibleName)
+                return edit;
+        qFatal("Missing Calibrate XY field: %s", qPrintable(accessibleName));
+        return static_cast<QLineEdit*>(nullptr);
     };
-    setTargets({-100, 100}, {0, 100});
+    QSize calibrationSize;
+    auto calibrateXY = [&](QPointF a, QPointF b)
+    {
+        QTRY_VERIFY_WITH_TIMEOUT(calibrateButton->isEnabled(), 2000);
+        calibrateButton->click();
+        control<QComboBox>(w, "detectorXYMethod")->setCurrentIndex(1); // 2-Point Similarity
+        auto* image = control<HomographyImageView>(w, "homographyImage");
+        QTRY_VERIFY_WITH_TIMEOUT(image->hasFrame(), 2000);
+        calibrationSize = image->frameSize();
+        const QPointF pixels[] = {{0, 0}, {100, 0}};
+        const QPointF robot[] = {a, b};
+        for (int i = 0; i < 2; ++i)
+        {
+            image->setReference(i, pixels[i]);
+            emit image->referencePicked(i, pixels[i]);
+            lineEdit(QStringLiteral("Reference %1 robot X in millimeters").arg(i + 1))
+                ->setText(QString::number(robot[i].x()));
+            lineEdit(QStringLiteral("Reference %1 robot Y in millimeters").arg(i + 1))
+                ->setText(QString::number(robot[i].y()));
+        }
+        auto* applyMapping = control<QPushButton>(w, "detectorXYApplyMapping");
+        QVERIFY(applyMapping->isEnabled());
+        applyMapping->click();
+        // Apply closes the editor; wait until its page is gone before reopening it.
+        QTRY_VERIFY(!w.findChild<HomographyImageView*>(QStringLiteral("homographyImage")));
+        workspaces->setCurrentWidget(scene);
+    };
+    calibrateXY({-100, 100}, {0, 100});
+    if (QTest::currentTestFailed())
+        return;
     QString footprintKey;
     const auto root = project + QStringLiteral(".Cell.Vision.");
     for (const auto& key : vars.keys(project, false))
         if (key.startsWith(root) && key.endsWith(QStringLiteral(".Points")))
             footprintKey = key;
     QVERIFY2(!footprintKey.isEmpty(),
-             "Calibration did not publish a footprint from the processed image");
+             "Calibrate XY did not publish a footprint from the processed image");
     const QPolygonF first = vars.getVar(footprintKey).value<QPolygonF>();
     QCOMPARE(first.size(), 4);
     QCOMPARE(first[0], QPointF(-100, 100));
     const auto beforeImage = canvas->grab().toImage();
-    setTargets({-80, 110}, {-80, 160});
+    calibrateXY({-80, 110}, {-80, 160});
+    if (QTest::currentTestFailed())
+        return;
     const QPolygonF second = vars.getVar(footprintKey).value<QPolygonF>();
     const auto afterImage = canvas->grab().toImage();
     QCOMPARE(second.size(), 4);
-    QCOMPARE(second[0], QPointF(-80, 110));
-    const QSize size = viewer->GetImageSize();
-    const QPointF corner(size.height() * .5 - 80.5, size.width() * .5 + 109.5);
-    QVERIFY(QLineF(second[2], corner).length() < .01);
+    // Image +X maps to robot +Y at 0.5 mm per pixel. Flip image Y is on by
+    // default, so image +Y maps to robot -X at the same scale.
+    QVERIFY(QLineF(second[0], QPointF(-80, 110)).length() < .01);
+    const QPointF topRight(-80, 110 + .5 * (calibrationSize.width() - 1));
+    QVERIFY(QLineF(second[1], topRight).length() < .01);
+    const QPointF bottomLeft(-80 - .5 * (calibrationSize.height() - 1), 110);
+    QVERIFY(QLineF(second[3], bottomLeft).length() < .01);
     QVERIFY(beforeImage != afterImage);
-    qInfo() << "Detector image" << size << "first footprint" << first << "updated footprint"
-            << second;
+    qInfo() << "Calibration image" << calibrationSize << "first footprint" << first
+            << "updated footprint" << second;
     if (const auto out = qEnvironmentVariable("DELTA_X_SCENE_SMOKE_ARTIFACTS"); !out.isEmpty())
     {
         QVERIFY(beforeImage.save(QDir(out).filePath("coverage-before.png")));
@@ -531,7 +564,9 @@ void CellSceneSmoke::trackingAndCalibration()
     QVERIFY(online(true, "Fixture A"));
     QVERIFY(capture->isEnabled());
     QTRY_VERIFY_WITH_TIMEOUT(viewer->GetImageSize().width() > 1, 5000);
-    setTargets({-100, 100}, {0, 100});
+    calibrateXY({-100, 100}, {0, 100});
+    if (QTest::currentTestFailed())
+        return;
     const auto a =
         vars.getVarScoped(project, "Cell.Vision.detect0.camera0.Points").value<QPolygonF>();
     QCOMPARE(a.size(), 4);
@@ -542,7 +577,9 @@ void CellSceneSmoke::trackingAndCalibration()
     QVERIFY(!vars.containsFullKeyScoped(project, "Cell.Vision.detect0.camera1.Mapping"));
     QVERIFY(online(true, "Fixture B"));
     QTRY_VERIFY_WITH_TIMEOUT(viewer->GetImageSize().width() > 1, 5000);
-    setTargets({-80, 110}, {-80, 160});
+    calibrateXY({-80, 110}, {-80, 160});
+    if (QTest::currentTestFailed())
+        return;
     const auto b =
         vars.getVarScoped(project, "Cell.Vision.detect0.camera1.Points").value<QPolygonF>();
     QCOMPARE(b.size(), 4);
