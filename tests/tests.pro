@@ -15,6 +15,7 @@ SUBDIRS += \
     device_state \
     gscript_analyzer \
     gscript_formatter \
+    gscript_functions \
     gscript_templates \
     position_variable \
     plugin_host_bridge \
@@ -47,6 +48,7 @@ ui_theme.file = $$PWD/ui_theme/ui_theme.pro
 device_state.file = $$PWD/device_state/device_state.pro
 gscript_analyzer.file = $$PWD/gscript_analyzer/gscript_analyzer.pro
 gscript_formatter.file = $$PWD/gscript_formatter/gscript_formatter.pro
+gscript_functions.file = $$PWD/gscript_functions/gscript_functions.pro
 gscript_templates.file = $$PWD/gscript_templates/gscript_templates.pro
 position_variable.file = $$PWD/position_variable/position_variable.pro
 plugin_host_bridge.file = $$PWD/plugin_host_bridge/plugin_host_bridge.pro

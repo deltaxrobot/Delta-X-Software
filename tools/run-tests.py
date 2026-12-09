@@ -38,6 +38,7 @@ TEST_PROJECTS = (
     TestProject("device_state", "tst_device_state", "tests/device_state/device_state.pro"),
     TestProject("gscript_analyzer", "tst_gscript_analyzer", "tests/gscript_analyzer/gscript_analyzer.pro"),
     TestProject("gscript_formatter", "tst_gscript_formatter", "tests/gscript_formatter/gscript_formatter.pro"),
+    TestProject("gscript_functions", "tst_gscript_functions", "tests/gscript_functions/gscript_functions.pro"),
     TestProject("gscript_templates", "tst_gscript_templates", "tests/gscript_templates/gscript_templates.pro"),
     TestProject("position_variable", "tst_position_variable", "tests/position_variable/position_variable.pro"),
     TestProject("plugin_host_bridge", "tst_plugin_host_bridge", "tests/plugin_host_bridge/plugin_host_bridge.pro"),

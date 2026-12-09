@@ -109,13 +109,12 @@ QString transformUnquotedText(const QString& input, Transform transform,
     return result + transform(input.mid(start));
 }
 }
-#include "CloudPointMapper.h"
+#include "GScriptCloudPoint.h"
+#include "GScriptFunctions.h"
 #include "PlanarPointMap.h"
 #include "PluginExtensionRegistry.h"
 #include "VariableManager.h"
 #include "SoftwareManager.h"
-#include <QStandardPaths>
-#include <QDir>
 #include <QDateTime>
 #include <QDebug>
 #include <QTimer>
@@ -123,14 +122,12 @@ QString transformUnquotedText(const QString& input, Transform transform,
 #include <numeric>
 #include <QPointF>
 
-// Initialize cloud point mapper member variables
 GcodeScript::GcodeScript(QObject* parent)
     : QObject(parent)
     , isRunning(false)
     , returnPointerOrder(-1)
     , IsConveyorSync(false)
-    , m_cloudPointMapper(nullptr)
-    , m_cloudPointMapperInitialized(false)
+    , m_cloudPoint(std::make_unique<GScriptCloudPoint>())
 {
     qRegisterMetaType<GScriptDiagnostic>("GScriptDiagnostic");
     qRegisterMetaType<QList<GScriptDiagnostic>>("QList<GScriptDiagnostic>");
@@ -140,43 +137,11 @@ GcodeScript::GcodeScript(QObject* parent)
     for (int i = 0; i < 20; i++) {
         returnSubProPointer[i] = -1;
     }
-    
-    // Initialize cloud point mapper
-    initializeCloudPointMapper();
 }
 
 GcodeScript::~GcodeScript()
 {
     releaseDeviceLease(transmitDeviceId);
-    if (m_cloudPointMapper) {
-        delete m_cloudPointMapper;
-    }
-}
-
-void GcodeScript::initializeCloudPointMapper()
-{
-    if (!m_cloudPointMapperInitialized) {
-        m_cloudPointMapper = new CloudPointMapper(this);
-        m_cloudPointMapperInitialized = true;
-        
-        // Don't auto-import during initialization to avoid unnecessary error messages
-        // User can manually import when needed via UI or GScript commands
-    }
-}
-
-CloudPointMapper* GcodeScript::getCloudPointMapper()
-{
-    if (!m_cloudPointMapperInitialized) {
-        initializeCloudPointMapper();
-    }
-    if (m_cloudPointMapper && m_cloudPointMapperProject != ProjectName) {
-        m_cloudPointMapper->clearMapping();
-        m_cloudPointMapperProject = ProjectName;
-        const QString variableName = VariableManager::scopedKey(ProjectName, QStringLiteral("CloudMapping"));
-        if (VariableManager::instance().containsFullKey(variableName + QStringLiteral("_mapping")))
-            m_cloudPointMapper->importFromVariableManager(variableName);
-    }
-    return m_cloudPointMapper;
 }
 
 void GcodeScript::SetGcodeScript(QString gcode)
@@ -1662,384 +1627,6 @@ void GcodeScript::normalizeOperators()
     while (currentLine.contains("  ")) {
         currentLine.replace("  ", " ");
     }
-}
-
-// ======== CLOUD POINT MAPPING FUNCTIONS IMPLEMENTATION ========
-
-float GcodeScript::cloudPointAddCalibration(float imageX, float imageY, float imageZ, float realX, float realY, float realZ, float confidence, QString label)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return -1.0f;
-    }
-    
-    QVector3D imageCoord(imageX, imageY, imageZ);
-    QVector3D realCoord(realX, realY, realZ);
-    
-    int index = mapper->addCalibrationPoint(imageCoord, realCoord, confidence, label);
-    
-    // Auto-export to variables after adding point
-    if (index >= 0) {
-        mapper->exportToVariableManager(
-            VariableManager::scopedKey(ProjectName, QStringLiteral("CloudMapping")));
-    }
-    
-    return static_cast<float>(index);
-}
-
-float GcodeScript::cloudPointTransformX(float imageX, float imageY, float imageZ, int method)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return NULL_NUMBER;
-    }
-    
-    QVector3D imageCoord(imageX, imageY, imageZ);
-    CloudPointMapper::InterpolationMethod interpMethod = static_cast<CloudPointMapper::InterpolationMethod>(method);
-    
-    CloudPointMapper::MappingResult result = mapper->transformImageToReal(imageCoord, interpMethod);
-    
-    if (result.isValid) {
-        return result.transformedPoint.x();
-    }
-    
-    return NULL_NUMBER;
-}
-
-float GcodeScript::cloudPointTransformY(float imageX, float imageY, float imageZ, int method)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return NULL_NUMBER;
-    }
-    
-    QVector3D imageCoord(imageX, imageY, imageZ);
-    CloudPointMapper::InterpolationMethod interpMethod = static_cast<CloudPointMapper::InterpolationMethod>(method);
-    
-    CloudPointMapper::MappingResult result = mapper->transformImageToReal(imageCoord, interpMethod);
-    
-    if (result.isValid) {
-        return result.transformedPoint.y();
-    }
-    
-    return NULL_NUMBER;
-}
-
-float GcodeScript::cloudPointTransformZ(float imageX, float imageY, float imageZ, int method)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return NULL_NUMBER;
-    }
-    
-    QVector3D imageCoord(imageX, imageY, imageZ);
-    CloudPointMapper::InterpolationMethod interpMethod = static_cast<CloudPointMapper::InterpolationMethod>(method);
-    
-    CloudPointMapper::MappingResult result = mapper->transformImageToReal(imageCoord, interpMethod);
-    
-    if (result.isValid) {
-        return result.transformedPoint.z();
-    }
-    
-    return NULL_NUMBER;
-}
-
-float GcodeScript::cloudPointGetConfidence(float imageX, float imageY, float imageZ, int method)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    QVector3D imageCoord(imageX, imageY, imageZ);
-    CloudPointMapper::InterpolationMethod interpMethod = static_cast<CloudPointMapper::InterpolationMethod>(method);
-    
-    CloudPointMapper::MappingResult result = mapper->transformImageToReal(imageCoord, interpMethod);
-    
-    if (result.isValid) {
-        return result.confidence;
-    }
-    
-    return 0.0f;
-}
-
-float GcodeScript::cloudPointGetError(float imageX, float imageY, float imageZ, int method)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 999.0f;
-    }
-    
-    QVector3D imageCoord(imageX, imageY, imageZ);
-    CloudPointMapper::InterpolationMethod interpMethod = static_cast<CloudPointMapper::InterpolationMethod>(method);
-    
-    CloudPointMapper::MappingResult result = mapper->transformImageToReal(imageCoord, interpMethod);
-    
-    if (result.isValid) {
-        return result.estimatedError;
-    }
-    
-    return 999.0f;
-}
-
-float GcodeScript::cloudPointGetCount()
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    return static_cast<float>(mapper->getPointCount());
-}
-
-float GcodeScript::cloudPointIsValid()
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    CloudPointMapper::MappingStats stats = mapper->getMappingStats();
-    return stats.isValid ? 1.0f : 0.0f;
-}
-
-float GcodeScript::cloudPointClear()
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    mapper->clearMapping();
-    return 1.0f;
-}
-
-float GcodeScript::cloudPointBuildGrid(float resolution)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    bool success = mapper->buildMappingGrid(resolution);
-    
-    if (success) {
-        // Auto-export to variables after building grid
-        mapper->exportToVariableManager(
-            VariableManager::scopedKey(ProjectName, QStringLiteral("CloudMapping")));
-    }
-    
-    return success ? 1.0f : 0.0f;
-}
-
-float GcodeScript::cloudPointValidate(float validationRatio)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 999.0f;
-    }
-    
-    CloudPointMapper::MappingStats stats = mapper->validateMapping(validationRatio);
-    return stats.averageError;
-}
-
-float GcodeScript::cloudPointSave(QString filename)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    if (filename.isEmpty()) {
-        // Generate default filename
-        QString defaultPath = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-        QDir().mkpath(defaultPath + "/CloudPointMappings");
-        filename = defaultPath + "/CloudPointMappings/mapping_" + QDateTime::currentDateTime().toString("yyyyMMdd_hhmmss") + ".json";
-    }
-    
-    bool success = mapper->saveToFile(filename);
-    return success ? 1.0f : 0.0f;
-}
-
-float GcodeScript::cloudPointLoad(QString filename)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    if (filename.isEmpty()) {
-        return 0.0f;
-    }
-    
-    bool success = mapper->loadFromFile(filename);
-    
-    if (success) {
-        // Auto-export to variables after loading
-        mapper->exportToVariableManager(
-            VariableManager::scopedKey(ProjectName, QStringLiteral("CloudMapping")));
-    }
-    
-    return success ? 1.0f : 0.0f;
-}
-
-float GcodeScript::cloudPointExport(QString variableName)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    if (variableName.isEmpty()) {
-        variableName = "CloudMapping";
-    }
-    
-    bool success = mapper->exportToVariableManager(
-        VariableManager::scopedKey(ProjectName, variableName));
-    return success ? 1.0f : 0.0f;
-}
-
-float GcodeScript::cloudPointImport(QString variableName)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    if (variableName.isEmpty()) {
-        variableName = "CloudMapping";
-    }
-    
-    bool success = mapper->importFromVariableManager(
-        VariableManager::scopedKey(ProjectName, variableName));
-    return success ? 1.0f : 0.0f;
-}
-
-float GcodeScript::cloudPointRemove(int index)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    bool success = mapper->removeCalibrationPoint(index);
-    
-    if (success) {
-        // Auto-export to variables after removing point
-        mapper->exportToVariableManager(
-            VariableManager::scopedKey(ProjectName, QStringLiteral("CloudMapping")));
-    }
-    
-    return success ? 1.0f : 0.0f;
-}
-
-float GcodeScript::cloudPointUpdate(int index, float imageX, float imageY, float imageZ, float realX, float realY, float realZ, float confidence)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    QVector3D imageCoord(imageX, imageY, imageZ);
-    QVector3D realCoord(realX, realY, realZ);
-    
-    bool success = mapper->updateCalibrationPoint(index, imageCoord, realCoord, confidence);
-    
-    if (success) {
-        // Auto-export to variables after updating point
-        mapper->exportToVariableManager(
-            VariableManager::scopedKey(ProjectName, QStringLiteral("CloudMapping")));
-    }
-    
-    return success ? 1.0f : 0.0f;
-}
-
-float GcodeScript::cloudPointGetImageX(int index)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper || index < 0 || index >= mapper->getPointCount()) {
-        return NULL_NUMBER;
-    }
-    
-    const CloudPointMapper::CalibrationPoint& point = mapper->getCalibrationPoint(index);
-    return point.imageCoord.x();
-}
-
-float GcodeScript::cloudPointGetImageY(int index)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper || index < 0 || index >= mapper->getPointCount()) {
-        return NULL_NUMBER;
-    }
-    
-    const CloudPointMapper::CalibrationPoint& point = mapper->getCalibrationPoint(index);
-    return point.imageCoord.y();
-}
-
-float GcodeScript::cloudPointGetImageZ(int index)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper || index < 0 || index >= mapper->getPointCount()) {
-        return NULL_NUMBER;
-    }
-    
-    const CloudPointMapper::CalibrationPoint& point = mapper->getCalibrationPoint(index);
-    return point.imageCoord.z();
-}
-
-float GcodeScript::cloudPointGetRealX(int index)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper || index < 0 || index >= mapper->getPointCount()) {
-        return NULL_NUMBER;
-    }
-    
-    const CloudPointMapper::CalibrationPoint& point = mapper->getCalibrationPoint(index);
-    return point.realCoord.x();
-}
-
-float GcodeScript::cloudPointGetRealY(int index)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper || index < 0 || index >= mapper->getPointCount()) {
-        return NULL_NUMBER;
-    }
-    
-    const CloudPointMapper::CalibrationPoint& point = mapper->getCalibrationPoint(index);
-    return point.realCoord.y();
-}
-
-float GcodeScript::cloudPointGetRealZ(int index)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper || index < 0 || index >= mapper->getPointCount()) {
-        return NULL_NUMBER;
-    }
-    
-    const CloudPointMapper::CalibrationPoint& point = mapper->getCalibrationPoint(index);
-    return point.realCoord.z();
-}
-
-float GcodeScript::cloudPointGetPointConfidence(int index)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper || index < 0 || index >= mapper->getPointCount()) {
-        return 0.0f;
-    }
-    
-    const CloudPointMapper::CalibrationPoint& point = mapper->getCalibrationPoint(index);
-    return point.confidence;
-}
-
-float GcodeScript::cloudPointGetPointError(int index)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper || index < 0 || index >= mapper->getPointCount()) {
-        return 999.0f;
-    }
-    
-    const CloudPointMapper::CalibrationPoint& point = mapper->getCalibrationPoint(index);
-    return point.error;
 }
 
 bool GcodeScript::isConveyorGcode(QString gcode)
@@ -4049,38 +3636,16 @@ float GcodeScript::EvaluateFunctionToFloat(QString expression)
     if (!argsStr.trimmed().isEmpty())
         values = splitArgsRespectingParens(argsStr);
     const QString fname = functionName.toLower();
-    static const QHash<QString, QPair<int, int>> arities = {
-        {"sin", {1, 1}}, {"cos", {1, 1}}, {"tan", {1, 1}}, {"atan", {1, 1}},
-        {"atan2", {2, 2}}, {"sqrt", {1, 1}}, {"abs", {1, 1}}, {"round", {1, 1}},
-        {"floor", {1, 1}}, {"ceil", {1, 1}}, {"min", {2, 2}}, {"max", {2, 2}},
-        {"pow", {2, 2}}, {"log", {1, 1}}, {"log10", {1, 1}}, {"exp", {1, 1}},
-        {"cloudpointaddcalibration", {6, 8}}, {"cloudpointtransformx", {3, 4}},
-        {"cloudpointtransformy", {3, 4}}, {"cloudpointtransformz", {3, 4}},
-        {"cloudpointgetconfidence", {3, 4}}, {"cloudpointgeterror", {3, 4}},
-        {"cloudpointgetcount", {0, 0}}, {"cloudpointisvalid", {0, 0}},
-        {"cloudpointclear", {0, 0}}, {"cloudpointbuildgrid", {0, 1}},
-        {"cloudpointvalidate", {0, 1}}, {"cloudpointsave", {0, 1}},
-        {"cloudpointload", {0, 1}}, {"cloudpointexport", {0, 1}},
-        {"cloudpointimport", {0, 1}}, {"cloudpointremove", {1, 1}},
-        {"cloudpointupdate", {7, 8}}, {"cloudpointgetimagex", {1, 1}},
-        {"cloudpointgetimagey", {1, 1}}, {"cloudpointgetimagez", {1, 1}},
-        {"cloudpointgetrealx", {1, 1}}, {"cloudpointgetrealy", {1, 1}},
-        {"cloudpointgetrealz", {1, 1}}, {"cloudpointgetpointconfidence", {1, 1}},
-        {"cloudpointgetpointerror", {1, 1}}
-    };
-    if (!arities.contains(fname))
+    int minimum = 0, maximum = 0;
+    if (!GScriptFunctions::arity(fname, &minimum, &maximum))
         throw GScriptEvaluationError(QString("Unknown expression function '%1'.").arg(functionName));
-    const auto arity = arities.value(fname);
-    if (values.size() < arity.first || values.size() > arity.second)
+    if (values.size() < minimum || values.size() > maximum)
         throw GScriptEvaluationError(QString("Function %1 expects %2 to %3 arguments; received %4.")
-                                         .arg(functionName).arg(arity.first).arg(arity.second).arg(values.size()));
+                                         .arg(functionName).arg(minimum).arg(maximum).arg(values.size()));
     const int suppliedCount = values.size();
     for (int i = 0; i < suppliedCount; ++i) {
         values[i] = calculateExpressions(values.at(i).trimmed());
-        const bool textArgument = fname == "cloudpointsave" || fname == "cloudpointload" ||
-            fname == "cloudpointexport" || fname == "cloudpointimport" ||
-            (fname == "cloudpointaddcalibration" && i == 7);
-        if (!textArgument) {
+        if (!GScriptFunctions::isTextArgument(fname, i)) {
             const double number = finiteNumber(values[i], functionName);
             if (std::abs(number) > std::numeric_limits<float>::max())
                 throw GScriptEvaluationError(QString("Argument exceeds the numeric range of %1.").arg(functionName));
@@ -4089,57 +3654,10 @@ float GcodeScript::EvaluateFunctionToFloat(QString expression)
     values.append("0");
     values.append("0");
 
-    if (fname == "sin") return sin((values[0].toFloat()/180) * M_PI);
-    if (fname == "cos") return cos((values[0].toFloat()/180) * M_PI);
-    if (fname == "tan") return tan((values[0].toFloat()/180) * M_PI);
-    if (fname == "atan") return atan(values[0].toFloat()) * 180 / M_PI;
-    if (fname == "atan2") return atan2(values[0].toFloat(), values.at(1).toFloat()) * 180 / M_PI;
-    if (fname == "sqrt") return sqrt(values[0].toFloat());
-    if (fname == "abs") return fabs(values[0].toFloat());
-    if (fname == "round") return round(values[0].toFloat());
-    if (fname == "floor") return floor(values[0].toFloat());
-    if (fname == "ceil") return ceil(values[0].toFloat());
-    if (fname == "min") return qMin(values[0].toFloat(), values[1].toFloat());
-    if (fname == "max") return qMax(values[0].toFloat(), values[1].toFloat());
-    if (fname == "pow") return pow(values[0].toFloat(), values[1].toFloat());
-    if (fname == "log") return log(values[0].toFloat());
-    if (fname == "log10") return log10(values[0].toFloat());
-    if (fname == "exp") return exp(values[0].toFloat());
-
-    // Cloud mapping helpers
-    if (fname == "cloudpointaddcalibration")
-        return cloudPointAddCalibration(values[0].toFloat(), values[1].toFloat(), values[2].toFloat(), values[3].toFloat(), values[4].toFloat(), values[5].toFloat(), suppliedCount>6?values[6].toFloat():1.0f, suppliedCount>7?values[7]:"");
-    if (fname == "cloudpointtransformx")
-        return cloudPointTransformX(values[0].toFloat(), values[1].toFloat(), values[2].toFloat(), suppliedCount>3?values[3].toInt():1);
-    if (fname == "cloudpointtransformy")
-        return cloudPointTransformY(values[0].toFloat(), values[1].toFloat(), values[2].toFloat(), suppliedCount>3?values[3].toInt():1);
-    if (fname == "cloudpointtransformz")
-        return cloudPointTransformZ(values[0].toFloat(), values[1].toFloat(), values[2].toFloat(), suppliedCount>3?values[3].toInt():1);
-    if (fname == "cloudpointgetconfidence")
-        return cloudPointGetConfidence(values[0].toFloat(), values[1].toFloat(), values[2].toFloat(), suppliedCount>3?values[3].toInt():1);
-    if (fname == "cloudpointgeterror")
-        return cloudPointGetError(values[0].toFloat(), values[1].toFloat(), values[2].toFloat(), suppliedCount>3?values[3].toInt():1);
-    if (fname == "cloudpointgetcount") return cloudPointGetCount();
-    if (fname == "cloudpointisvalid") return cloudPointIsValid();
-    if (fname == "cloudpointclear") return cloudPointClear();
-    if (fname == "cloudpointbuildgrid") return cloudPointBuildGrid(suppliedCount>0?values[0].toFloat():10.0f);
-    if (fname == "cloudpointvalidate") return cloudPointValidate(suppliedCount>0?values[0].toFloat():0.2f);
-    if (fname == "cloudpointsave") return cloudPointSave(suppliedCount>0?values[0]:"");
-    if (fname == "cloudpointload") return cloudPointLoad(suppliedCount>0?values[0]:"");
-    if (fname == "cloudpointexport") return cloudPointExport(suppliedCount>0?values[0]:"CloudMapping");
-    if (fname == "cloudpointimport") return cloudPointImport(suppliedCount>0?values[0]:"CloudMapping");
-    if (fname == "cloudpointremove") return cloudPointRemove(values[0].toInt());
-    if (fname == "cloudpointupdate") return cloudPointUpdate(values[0].toInt(), values[1].toFloat(), values[2].toFloat(), values[3].toFloat(), values[4].toFloat(), values[5].toFloat(), values[6].toFloat(), suppliedCount>7?values[7].toFloat():1.0f);
-    if (fname == "cloudpointgetimagex") return cloudPointGetImageX(values[0].toInt());
-    if (fname == "cloudpointgetimagey") return cloudPointGetImageY(values[0].toInt());
-    if (fname == "cloudpointgetimagez") return cloudPointGetImageZ(values[0].toInt());
-    if (fname == "cloudpointgetrealx") return cloudPointGetRealX(values[0].toInt());
-    if (fname == "cloudpointgetrealy") return cloudPointGetRealY(values[0].toInt());
-    if (fname == "cloudpointgetrealz") return cloudPointGetRealZ(values[0].toInt());
-    if (fname == "cloudpointgetpointconfidence") return cloudPointGetPointConfidence(values[0].toInt());
-    if (fname == "cloudpointgetpointerror") return cloudPointGetPointError(values[0].toInt());
-
-    return NULL_NUMBER;
+    float result = 0.0f;
+    if (GScriptFunctions::evaluateMath(fname, values, &result))
+        return result;
+    return m_cloudPoint->evaluate(ProjectName, fname, values, suppliedCount);
 }
 
 QString GcodeScript::getValueAsString(QString name)

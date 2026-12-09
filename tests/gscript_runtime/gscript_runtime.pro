@@ -20,6 +20,8 @@ SOURCES += \
     $$PWD/../../src/UnityTool.cpp \
     $$PWD/../../src/GcodeScript.cpp \
     $$PWD/../../src/GScriptAnalyzer.cpp \
+    $$PWD/../../src/GScriptCloudPoint.cpp \
+    $$PWD/../../src/GScriptFunctions.cpp \
     $$PWD/../../src/PluginExtensionRegistry.cpp \
     $$PWD/../../src/CloudPointMapper.cpp \
     $$PWD/../../src/CameraMotionEstimator.cpp \

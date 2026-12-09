@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "GcodeScript.h"
+#include "GScriptFunctions.h"
 #include "GScriptAnalyzer.h"
 #include "GScriptSyntax.h"
 #include "PluginExtensionRegistry.h"
@@ -120,6 +121,7 @@ private slots:
     void invalidExpressionsAndParametersFaultBeforeDevice_data();
     void invalidExpressionsAndParametersFaultBeforeDevice();
     void strictMathAndExpressionForRemainCompatible();
+    void expressionFunctionsReachMathAndCloudMapping();
     void savedFrameTransformMapsInGScript();
     void documentedTrayPreviewSendsNoDeviceCommands();
     void runtimeFaultIncludesCallContext();
@@ -820,6 +822,30 @@ void GScriptRuntimeTest::strictMathAndExpressionForRemainCompatible()
     QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::Completed);
     QCOMPARE(VariableManager::instance().getVarScoped(scope, "Literal").toString(), "UnknownName");
     QCOMPARE(VariableManager::instance().getVarScoped(scope, "Quoted").toString(), "1 / 0");
+}
+
+void GScriptRuntimeTest::expressionFunctionsReachMathAndCloudMapping()
+{
+    GcodeScript script;
+    script.ProjectName = scope;
+    script.ID = "expression_functions";
+    const QString source = QStringLiteral(
+        "#Sine = #sin(30)\n#Power = #pow(2, 10)\n#Larger = #max(3, -4)\n"
+        "#First = #cloudPointAddCalibration(1, 2, 0, 101, 202, -300)\n"
+        "#Second = #cloudPointAddCalibration(5, 6, 0, 105, 206, -300, 0.5, \"corner\")\n"
+        "#Count = #cloudPointGetCount()\n#RealY = #cloudPointGetRealY(1)\n"
+        "#Missing = #cloudPointGetPointError(9)\n");
+    script.ExecuteGcode(source, GcodeScript::BEGIN);
+    QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::Completed);
+    auto& variables = VariableManager::instance();
+    QCOMPARE(variables.getVarScoped(scope, "Sine").toDouble(), 0.5);
+    QCOMPARE(variables.getVarScoped(scope, "Power").toDouble(), 1024.0);
+    QCOMPARE(variables.getVarScoped(scope, "Larger").toDouble(), 3.0);
+    QCOMPARE(variables.getVarScoped(scope, "First").toDouble(), 0.0);
+    QCOMPARE(variables.getVarScoped(scope, "Second").toDouble(), 1.0);
+    QCOMPARE(variables.getVarScoped(scope, "Count").toDouble(), 2.0);
+    QCOMPARE(variables.getVarScoped(scope, "RealY").toDouble(), 206.0);
+    QCOMPARE(variables.getVarScoped(scope, "Missing").toDouble(), 999.0);
 }
 
 void GScriptRuntimeTest::documentedTrayPreviewSendsNoDeviceCommands()
@@ -1757,14 +1783,8 @@ void GScriptRuntimeTest::commandTourCoverage()
         QVERIFY2(pattern.match(examples).hasMatch(), qPrintable("Missing keyword example: " + keyword));
     }
     // Keep the tour inventory tied to registered built-ins, not a second list.
-    QFile runtime(QFINDTESTDATA("../../src/GcodeScript.cpp"));
-    QVERIFY(runtime.open(QIODevice::ReadOnly));
-    const QString runtimeSource = QString::fromUtf8(runtime.readAll());
-    const QRegularExpression functions(R"rx(if \(fname == "([a-z0-9]+)")rx");
-    auto calls = functions.globalMatch(runtimeSource);
     int functionCount = 0;
-    while (calls.hasNext()) {
-        const auto name = calls.next().captured(1);
+    for (const auto& name : GScriptFunctions::names()) {
         ++functionCount;
         const QRegularExpression pattern("#" + name + "\\s*\\(", QRegularExpression::CaseInsensitiveOption);
         QVERIFY2(pattern.match(examples).hasMatch(), qPrintable("Missing function example: " + name));

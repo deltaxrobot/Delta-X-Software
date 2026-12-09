@@ -49,6 +49,13 @@ and `GOTO` retargeting. It formats every bundled example and checks that each
 `GOTO` still lands on the same statement and that the analyzer still accepts
 the program.
 
+The `gscript_functions` suite covers the functions a G-Script expression can
+call: the math functions in degrees, the argument counts, and the
+`#cloudPoint...` functions, which add, read, update and remove calibration
+points, save the mapping to the project variable after each change, keep one
+mapping per project, export and import named copies and transform through the
+mapping.
+
 The `lens_calibration` suite renders chessboards seen by an ideal camera. It
 checks which views the lens calibration keeps (whole board, any channel layout,
 not too close to a view already kept), that the dialog locks the board size
