@@ -108,7 +108,8 @@ and the [plugin system guide](plugin-system.md).
 
 ## Definition of done
 
-- Release build succeeds.
+- Release build succeeds with no compiler warnings. With Clang and GCC the
+  CMake build turns on `-Wall -Wextra` (unused parameters are allowed).
 - Unified test runner passes.
 - No direct device-command bypass is introduced.
 - New queues are bounded and cancellation-safe.

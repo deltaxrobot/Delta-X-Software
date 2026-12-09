@@ -127,10 +127,10 @@ QString transformUnquotedText(const QString& input, Transform transform,
 GcodeScript::GcodeScript(QObject* parent)
     : QObject(parent)
     , isRunning(false)
-    , m_cloudPointMapper(nullptr)
-    , m_cloudPointMapperInitialized(false)
     , returnPointerOrder(-1)
     , IsConveyorSync(false)
+    , m_cloudPointMapper(nullptr)
+    , m_cloudPointMapperInitialized(false)
 {
     qRegisterMetaType<GScriptDiagnostic>("GScriptDiagnostic");
     qRegisterMetaType<QList<GScriptDiagnostic>>("QList<GScriptDiagnostic>");
@@ -2921,7 +2921,7 @@ bool GcodeScript::executeCurrentStatement()
                     return value.trimmed();
                 };
 
-                auto textParameter = [this, &identifierParameter](QString value) {
+                auto textParameter = [this](QString value) {
                     value = value.trimmed();
                     if (value.size() >= 2 &&
                         ((value.startsWith('"') && value.endsWith('"')) ||
@@ -3584,7 +3584,7 @@ bool GcodeScript::executeCurrentStatement()
                     else
                     {
                         int pos = subProName.indexOf("tracking") + 8;
-                        if (pos < subProName.count())
+                        if (pos < subProName.size())
                         {
                             valueS = subProName.mid(pos);
                         }
@@ -4644,7 +4644,7 @@ bool GcodeScript::variantToVector3D(const QVariant& value, QVector3D& outVec) co
         return parseVectorString(value.toString(), outVec);
     }
 
-    if (value.type() == QVariant::List) {
+    if (value.typeId() == QMetaType::QVariantList) {
         QVariantList list = value.toList();
         if (list.size() >= 3) {
             bool okX = false, okY = false, okZ = false;

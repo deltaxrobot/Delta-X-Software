@@ -166,6 +166,9 @@ void DeviceStateTest::heldJogCrossesZero()
             const auto expected = QByteArray(1, "XYZ"[k]) + QByteArray::number(position[k]);
             QVERIFY2(words.contains(expected), words.join(' ').constData());
         }
+        // Each step repeats the current end velocity and jerk, and nothing else.
+        QCOMPARE(words.mid(4), QList<QByteArray>({"E" + QByteArray::number(robot.E),
+                                                  "J" + QByteArray::number(robot.J)}));
         if (i == 0)
             peer->write("Ok\n");
     }

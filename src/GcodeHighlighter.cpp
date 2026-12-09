@@ -1,13 +1,25 @@
 #include "GcodeHighlighter.h"
 #include <QApplication>
+#include <QEvent>
 #include <QPalette>
+#include <utility>
 
 
 GCodeHighlighter::GCodeHighlighter(QTextDocument *parent) : QSyntaxHighlighter(parent)
 {
     refreshTheme();
-    connect(qApp, &QGuiApplication::paletteChanged, this,
-            [this](const QPalette&) { refreshTheme(); rehighlight(); });
+    // Follow theme switches: the application receives a palette-change event.
+    qApp->installEventFilter(this);
+}
+
+bool GCodeHighlighter::eventFilter(QObject* watched, QEvent* event)
+{
+    if (watched == qApp && event->type() == QEvent::ApplicationPaletteChange)
+    {
+        refreshTheme();
+        rehighlight();
+    }
+    return QSyntaxHighlighter::eventFilter(watched, event);
 }
 
 void GCodeHighlighter::refreshTheme()
@@ -81,7 +93,7 @@ void GCodeHighlighter::highlightBlock(const QString &text)
 {
     if (!editorFormat.isEmpty())
         setFormat(0, text.size(), editorFormat);
-    for (const highlightRule &rule : qAsConst(highlightRules)) {
+    for (const highlightRule &rule : std::as_const(highlightRules)) {
         QTextCharFormat format = editorFormat;
         format.merge(rule.format);
         QRegularExpressionMatchIterator i = rule.pattern.globalMatch(text);

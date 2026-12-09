@@ -368,8 +368,8 @@ void formatCellState(QLabel* cell, const QLabel* program)
 
 RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     QMainWindow(parent),
-    ui(new Ui::RobotWindow),
     ProjectName(projectName),
+    ui(new Ui::RobotWindow),
     m_variableManager(&VariableManager::instance()),
     m_batchUpdateTimer(new QTimer(this))
 {
@@ -8813,7 +8813,6 @@ void RobotWindow::GetInputX3()
     QString inputID = inputName.mid(1);
     QCheckBox* cbInputType = (QCheckBox*)getObjectByName(sender()->parent(), QString("cbToggle") + inputID + QString("X3"));
     QLineEdit* leDelay = (QLineEdit*)getObjectByName(sender()->parent(), QString("leA") + inputID + "Delay" + QString("X3"));
-    QLineEdit* leInputName;
 
     if (inputName.indexOf("I") > -1)
     {

@@ -133,7 +133,7 @@ void RobotWindow::buildGeometryPages()
     });
     m_geometryPages->addWidget(section(ui->gbCameraObject_4));
     m_geometryPages->addWidget(section(ui->gbCloudPointMapping));
-    connect(m_geometryPages, &QStackedWidget::currentChanged, this, [this, choices](int index) {
+    connect(m_geometryPages, &QStackedWidget::currentChanged, this, [choices](int index) {
         if (auto* button = choices->button(index)) button->setChecked(true);
     });
     for (int i = 0; i < labels.size(); ++i)

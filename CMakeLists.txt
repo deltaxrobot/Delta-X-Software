@@ -150,6 +150,13 @@ if(WIN32)
     target_sources(DeltaRobotSoftware PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/DeltaRobotSoftware.rc")
 endif()
 
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    # Unused parameters are common in Qt slots and plugin interfaces; the rest
+    # of these warnings point at real mistakes, so keep the build free of them.
+    target_compile_options(DeltaRobotSoftware PRIVATE
+        -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
+endif()
+
 if(MSVC)
     target_compile_options(DeltaRobotSoftware PRIVATE
         /Zc:__cplusplus

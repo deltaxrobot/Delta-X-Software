@@ -42,6 +42,8 @@ semantic versioning after the first governed public release.
   a capital `N`, such as `Notify("door open")`.
 - **Format code** no longer switches the line numbers beside the program to
   the smaller interface font.
+- Information messages now reach `mylog.txt`; until now only debug, warning
+  and error messages were written there.
 - On Windows, the executable built with CMake carries the Delta X icon in
   Explorer and on the taskbar.
 

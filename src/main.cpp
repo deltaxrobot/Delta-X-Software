@@ -80,6 +80,9 @@ void myMessageOutput(QtMsgType type, const QMessageLogContext &context, const QS
     case QtDebugMsg:
         ts << "Debug: " << msg << Qt::endl;
         break;
+    case QtInfoMsg:
+        ts << "Info: " << msg << Qt::endl;
+        break;
     case QtWarningMsg:
         ts << "Warning: " << msg << Qt::endl;
         break;

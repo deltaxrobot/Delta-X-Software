@@ -852,48 +852,48 @@ void Robot::Move(float x, float y, float z, float w = 0, float u = 0, float v = 
     Y = y;
     Z = z;
     QString gcode = QStringLiteral("G01 X%1 Y%2 Z%3").arg(X).arg(Y).arg(Z);
-    if (w != NULL)
+    if (w != 0.0f)
     {
         W = w;
         gcode += " W" + QString::number(W);
     }
-    if (u != NULL)
+    if (u != 0.0f)
     {
         U = u;
         gcode += " U" + QString::number(U);
     }
-    if (v != NULL)
+    if (v != 0.0f)
     {
         V = v;
         gcode += " V" + QString::number(V);
     }
-    if (f != NULL)
+    if (f != 0.0f)
     {
         F = f;
         scurve_tool.setMaxVel(F);
         gcode += " F" + QString::number(F);
     }
-    if (a != NULL)
+    if (a != 0.0f)
     {
         A = a;
         scurve_tool.setMaxAcc(A);
         gcode += " A" + QString::number(A);
     }
-    if (s != NULL)
+    if (s != 0.0f)
     {
         S = s;
         scurve_tool.setVelStart(S);
         gcode += " S" + QString::number(S);
     }
-    if (E != NULL)
+    if (e != 0.0f)
     {
-        E = E;
+        E = e;
         scurve_tool.setVelEnd(E);
         gcode += " E" + QString::number(E);
     }
-    if (J != NULL)
+    if (j != 0.0f)
     {
-        J = J;
+        J = j;
         scurve_tool.setMaxJerk(J);
         gcode += " J" + QString::number(J);
     }
@@ -943,7 +943,8 @@ void Robot::MoveStep(QString direction, float step) {
 
 void Robot::MovePoint(QVector3D point)
 {
-    Move(point.x(), point.y(), point.z());
+    // A held jog step repeats the current end velocity and jerk on every line.
+    Move(point.x(), point.y(), point.z(), 0, 0, 0, 0, 0, 0, E, J);
 }
 
 void Robot::SetRobotModel(QString robot)

@@ -155,13 +155,13 @@ CloudPointToolController::CloudPointToolController(RobotWindow* parent)
     , m_loadButton(nullptr)
     , m_exportButton(nullptr)
     , m_importButton(nullptr)
+    , m_autoCollectButton(nullptr)
     , m_visualizeButton(nullptr)
     , m_statsButton(nullptr)
     , m_variableNameEdit(nullptr)
     , m_autoCollectCountSpinBox(nullptr)
     , m_autoCollectIntervalSpinBox(nullptr)
     , m_autoCollectRandomCheckBox(nullptr)
-    , m_autoCollectButton(nullptr)
 {
     // Connect mapper signals
     connect(m_mapper, &CloudPointMapper::mappingUpdated, this, &CloudPointToolController::onMappingUpdated);
@@ -1155,8 +1155,8 @@ bool CloudPointToolController::validateCoordinateInput(QLineEdit* edit, const QS
         return false;
     }
     
-    bool ok;
-    float value = text.toFloat(&ok);
+    bool ok = false;
+    text.toFloat(&ok);
     if (!ok) {
         showError(QString("%1 must be a valid number").arg(fieldName));
         return false;
@@ -1270,16 +1270,7 @@ void CloudPointToolController::loadInputsFromTableSelection()
 {
     int currentRow = m_calibrationTable->currentRow();
     if (currentRow >= 0 && currentRow < m_mapper->getPointCount()) {
-        const CloudPointMapper::CalibrationPoint& point = m_mapper->getCalibrationPoint(currentRow);
-        
-        // setFormattedValue(m_imageXEdit, point.imageCoord.x()); // These are now input dialogs
-        // setFormattedValue(m_imageYEdit, point.imageCoord.y());
-        // setFormattedValue(m_imageZEdit, point.imageCoord.z());
-        // setFormattedValue(m_realXEdit, point.realCoord.x());
-        // setFormattedValue(m_realYEdit, point.realCoord.y());
-        // setFormattedValue(m_realZEdit, point.realCoord.z());
-        // m_confidenceSpinBox->setValue(point.confidence);
-        // m_labelEdit->setText(point.label);
+        // The point values are edited in input dialogs, not in fields here.
     }
 }
 

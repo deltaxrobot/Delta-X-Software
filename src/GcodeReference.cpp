@@ -37,8 +37,6 @@ void GcodeReference::SelectGcodeItem(QListWidgetItem *item)
 	fmt.setUnderlineColor(Qt::red);
 	fmt.setUnderlineStyle(QTextCharFormat::SpellCheckUnderline);
 
-	QTextDocument* textDoc = ui.textEdit->document();
-
 	QTextCursor cursor = QTextCursor(ui.textEdit->document());
 
 	cursor.setPosition(10);

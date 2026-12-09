@@ -214,7 +214,7 @@ public:
     // ========== EVENT HANDLING ==========
     void DisablePositionUpdatingEvents();
     void EnablePositionUpdatingEvents();
-    void closeEvent(QCloseEvent *event);
+    void closeEvent(QCloseEvent *event) override;
     // An empty closeQuestion skips the yes/no question when no program is unsaved.
     static bool confirmCloseWithPrograms(QWidget* parent, const QList<RobotWindow*>& projects,
                                          const QString& title, const QString& closeQuestion, bool saveNow = false);

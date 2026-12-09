@@ -369,8 +369,8 @@ private:
             : type(t), counterVar(var), startValue(start), endValue(end), stepValue(step), 
               currentValue(start), currentIndex(0), startLine(line), endForLine(-1) {}
         ForLoopState(ForLoopType t, QString var, QString list, int line)
-            : type(t), counterVar(var), listName(list), startValue(0), endValue(0), stepValue(1),
-              currentValue(0), currentIndex(0), startLine(line), endForLine(-1) {}
+            : type(t), counterVar(var), startValue(0), endValue(0), stepValue(1), currentValue(0),
+              listName(list), currentIndex(0), startLine(line), endForLine(-1) {}
     };
     
     QStack<ForLoopState> forLoopStack;  // Stack to handle nested FOR loops

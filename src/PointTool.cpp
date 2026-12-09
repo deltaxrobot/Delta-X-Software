@@ -70,8 +70,6 @@ QMatrix PointTool::calculateTransformMatrix(const QPointF &P1, const QPointF &P2
         }
     }
 
-    float angle = 0 - theta * (180 / M_PI);
-
     QMatrix rotationMatrix(qCos(theta), qSin(theta), -qSin(theta), qCos(theta), 0, 0);
 
     QMatrix scaleMatrix(scaleFactor, 0, 0, scaleFactor, 0, 0);

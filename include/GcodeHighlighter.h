@@ -15,6 +15,7 @@ public:
     void setEditorFont(const QFont& font);
 
 protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
     void highlightBlock(const QString &text) override;
 
 private:

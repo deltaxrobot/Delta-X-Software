@@ -32,16 +32,6 @@ QVBoxLayout* resetPanel(QWidget* panel)
     return layout;
 }
 
-QLabel* note(const char* value, QWidget* parent)
-{
-    auto* label = new QLabel(text(value), parent);
-    label->setWordWrap(true);
-    label->setTextFormat(Qt::PlainText);
-    label->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    label->setProperty("textRole", "hint");
-    return label;
-}
-
 QScrollArea* page(QTabWidget* tabs, const char* title, const char* name)
 {
     auto* scroll = new QScrollArea(tabs);

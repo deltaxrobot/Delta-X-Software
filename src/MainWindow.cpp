@@ -145,9 +145,6 @@ void MainWindow::InitVariables()
 
     // -------------------------
 
-    QElapsedTimer time;
-    qint64 start = time.elapsed();
-
     SetLoadingIconRun(true);
 
     // ----- Init Pointer -----
@@ -794,10 +791,8 @@ void MainWindow::on_pbDeleteOperatorVar_clicked()
 {
     QList<QListWidgetItem*> items = ui->lwOperatorDisplayVariable->selectedItems();
 
-    foreach(QListWidgetItem* item, items)
-    {
-        ui->lwOperatorDisplayVariable->takeItem(ui->lwOperatorDisplayVariable->currentRow());
-    }
+    for (QListWidgetItem* item : items)
+        delete ui->lwOperatorDisplayVariable->takeItem(ui->lwOperatorDisplayVariable->row(item));
 }
 
 
@@ -854,8 +849,6 @@ void MainWindow::on_pbAddOperatorGcodeProgram_clicked()
     QString programName = ui->cbOperatorGcodeProgram->currentText();
     QString fullVarName = robotName + ":\"" + programName + "\"";
 
-    bool isNew = true;
-
     for (int i = 0; i < ui->lwOperatorRobotGcodeProgram->count(); i++)
     {
         QString row = ui->lwOperatorRobotGcodeProgram->item(i)->text();
@@ -863,8 +856,7 @@ void MainWindow::on_pbAddOperatorGcodeProgram_clicked()
 
         if (paras[0] == robotName)
         {
-            isNew = false;
-            ui->lwOperatorRobotGcodeProgram->takeItem(i);
+            delete ui->lwOperatorRobotGcodeProgram->takeItem(i);
             break;
         }
     }
@@ -875,10 +867,7 @@ void MainWindow::on_pbAddOperatorGcodeProgram_clicked()
 
 void MainWindow::on_pbDeleteOperatorGcodeProgram_clicked()
 {
-    QList<QListWidgetItem*> items = ui->lwOperatorRobotGcodeProgram->selectedItems();
-
-    ui->lwOperatorRobotGcodeProgram->takeItem(ui->lwOperatorRobotGcodeProgram->currentRow());
-
+    delete ui->lwOperatorRobotGcodeProgram->takeItem(ui->lwOperatorRobotGcodeProgram->currentRow());
 }
 
 

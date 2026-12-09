@@ -42,7 +42,8 @@ QString compactDeviceIdentity(const QString& deviceId)
             deviceId.toUtf8(), QCryptographicHash::Sha256).toHex().left(8)).toUpper());
 }
 
-QString cameraTransport(const QString& name, const QString& deviceId)
+// Only the OpenCV listing uses it; macOS lists cameras through Qt Multimedia.
+[[maybe_unused]] QString cameraTransport(const QString& name, const QString& deviceId)
 {
     const QString identity = (name + QLatin1Char(' ') + deviceId).toLower();
     if (identity.contains(QStringLiteral("virtual")) ||

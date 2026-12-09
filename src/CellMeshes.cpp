@@ -7,7 +7,7 @@ namespace Cell3D
 namespace
 {
 using V = QVector3D;
-constexpr QRgb alloy = 0xffc9d6df, graphite = 0xff43505e, rubber = 0xff303e47, blue = 0xff3795c4,
+constexpr QRgb alloy = 0xffc9d6df, graphite = 0xff43505e, blue = 0xff3795c4,
                teal = 0xff499889, violet = 0xffa48dc9, gold = 0xffefa94e;
 class Builder
 {

@@ -2562,7 +2562,7 @@ void TrackingManager::OnDetectionFrameRejected(int id, quint64 frameId,
 }
 
 VirtualEncoder::VirtualEncoder(float initialPosition, float velocity, QObject *parent)
-    : QObject(parent), currentPosition(initialPosition), velocity(velocity) {
+    : QObject(parent), velocity(velocity), currentPosition(initialPosition) {
     lastUpdateTime = QDateTime::currentMSecsSinceEpoch();
 
     connect(&timer, &QTimer::timeout, this, &VirtualEncoder::updatePosition);
