@@ -40,6 +40,8 @@
 #include "ui_VisionPage.h"
 #include "ProgramCodePage.h"
 #include "ui_ProgramCodePage.h"
+#include "EncoderPage.h"
+#include "ui_EncoderPage.h"
 #include "PluginExtensionRegistry.h"
 #include "DeltaXGScriptProvider.h"
 #include "VariableManager.h"
@@ -790,6 +792,7 @@ private slots:
         RobotWindow window(nullptr, project);
         closeTestNetworkListeners(window);
         auto& ui = *window.ui;
+        auto& encoderUi = *window.m_encoderPage->ui;
         auto* dock = ui.DeviceTabManagerWidget;
         auto* pills = dock->findChild<QTabBar*>("devicePills");
         auto* robotTabs = ui.tRobot->findChild<QTabWidget*>("robotControlTabs");
@@ -840,7 +843,7 @@ private slots:
                 const auto typeIndex = devices.indexOf(id);
                 if (typeIndex >= 0) {
                     QCoreApplication::processEvents();
-                    const QList<QWidget*> headers{ui.frame_12, ui.frame_38, ui.frame_40,
+                    const QList<QWidget*> headers{ui.frame_12, ui.frame_38, encoderUi.frame_40,
                                                    window.findChild<QWidget*>("frame_45"),
                                                    window.findChild<QWidget*>("frame_49")};
                     const auto* header = headers.at(typeIndex);
@@ -849,8 +852,8 @@ private slots:
                     }
                 }
                 if (id == "encoder0") {
-                    QVERIFY(ui.lbEncoderCOMname->text().contains("57600"));
-                    QVERIFY(ui.lbEncoderCOMname->toolTip().contains("/dev/cu.fixture-encoder"));
+                    QVERIFY(encoderUi.lbEncoderCOMname->text().contains("57600"));
+                    QVERIFY(encoderUi.lbEncoderCOMname->toolTip().contains("/dev/cu.fixture-encoder"));
                 }
                 if (id == "slider0") {
                     const auto* sliderPort = window.findChild<QLabel*>("lbSliderCOMName");
@@ -863,7 +866,7 @@ private slots:
                         check(label + " " + robotTabs->tabText(n));
                     }
                 } else if (id == "conveyor0" || id == "encoder0") {
-                    auto* types = id == "conveyor0" ? ui.cbConveyorType : ui.cbEncoderType;
+                    auto* types = id == "conveyor0" ? ui.cbConveyorType : encoderUi.cbEncoderType;
                     for (int n = 0; n < types->count(); ++n) {
                         types->setCurrentIndex(n);
                         const auto type = label + " " + types->currentText();
@@ -1072,6 +1075,31 @@ private slots:
         vision->lbMatSize->setText("stale");
         emit vision->gvImageViewer->imageAvailabilityChanged(true);
         QCOMPARE(vision->lbMatSize->text(), QStringLiteral("320 × 240"));
+    }
+
+    void encoderPageFollowsTypeAndReadings()
+    {
+        // No device is connected: type changes and readings stay in the window.
+        RobotWindow window(nullptr, "encoder_page_" + QUuid::createUuid().toString(QUuid::WithoutBraces));
+        closeTestNetworkListeners(window);
+        Ui::EncoderPage* encoder = window.m_encoderPage->ui.get();
+        if (encoder->cbSelectedEncoder->findText("encoder0") < 0)
+            encoder->cbSelectedEncoder->addItem("encoder0");
+        encoder->cbSelectedEncoder->setCurrentText("encoder0");
+        encoder->cbLinkToConveyorX->setChecked(false);
+
+        encoder->cbEncoderType->setCurrentText("Virtual Encoder");
+        QVERIFY(!encoder->pbSetEncoderVelocity->isHidden());
+        QVERIFY(encoder->pbConnectEncoder->isHidden());
+        encoder->cbEncoderType->setCurrentText("X Encoder");
+        QVERIFY(encoder->pbSetEncoderVelocity->isHidden());
+        QVERIFY(!encoder->pbConnectEncoder->isHidden());
+
+        encoder->leEncoderVelocity->setText("unchanged");
+        window.OnEncoderPositionReceived(0, 10.0f);
+        QTest::qWait(100);
+        window.OnEncoderPositionReceived(0, 30.0f);
+        QVERIFY2(encoder->leEncoderVelocity->text().toDouble() > 0, qPrintable(encoder->leEncoderVelocity->text()));
     }
 
     void programExplorerAndTerminalUseTheirPage()

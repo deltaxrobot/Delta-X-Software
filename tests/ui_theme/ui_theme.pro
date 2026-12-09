@@ -76,5 +76,6 @@ HEADERS += $$PWD/../../include/UiTheme.h \
 FORMS += $$PWD/../../ui/RobotWindow.ui $$PWD/../../ui/MainWindow.ui \
     $$PWD/../../ui/FilterWindow.ui $$PWD/../../ui/SliderPage.ui \
     $$PWD/../../ui/ExternalDevicePage.ui $$PWD/../../ui/GeometryPage.ui \
-    $$PWD/../../ui/VisionPage.ui $$PWD/../../ui/ProgramCodePage.ui
+    $$PWD/../../ui/VisionPage.ui $$PWD/../../ui/ProgramCodePage.ui \
+    $$PWD/../../ui/EncoderPage.ui
 RESOURCES += $$PWD/../../resource.qrc

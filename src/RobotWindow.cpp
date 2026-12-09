@@ -14,6 +14,8 @@
 #include "ui_VisionPage.h"
 #include "ProgramCodePage.h"
 #include "ui_ProgramCodePage.h"
+#include "EncoderPage.h"
+#include "ui_EncoderPage.h"
 #include "WorkerThreadShutdown.h"
 #include "SoftwareManager.h"
 #include "MainWindow.h"
@@ -337,6 +339,7 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
 {
     ui->setupUi(this);
     m_programCodePage = new ProgramCodePage(ui->tGcodeEditor);
+    m_encoderPage = new EncoderPage(ui->EncoderTab);
     m_sliderPage = new SliderPage(ui->SliderTab);
     m_externalDevicePage = new ExternalDevicePage(ui->MCUTab);
     m_geometryPage = new GeometryPage(ui->tPointTool);
@@ -439,13 +442,13 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     const QList<QWidget*> primaryActions = {
         m_programCodePage->ui->pbExecuteGcodes, m_programCodePage->ui->pbSaveGcode, m_visionPage->ui->pbRunExternalScript,
         m_geometryPage->ui->pbSaveTrackingManager, ui->pbConnectRobot,
-        ui->pbConveyorConnect, ui->pbConnectEncoder, m_sliderPage->ui->pbSlidingConnect
+        ui->pbConveyorConnect, m_encoderPage->ui->pbConnectEncoder, m_sliderPage->ui->pbSlidingConnect
     };
     for (QWidget* action : primaryActions)
         UiTheme::setControlRole(action, QStringLiteral("primary"));
 
     const QList<QWidget*> startActions = {
-        ui->pbStartScheduledEncoder,
+        m_encoderPage->ui->pbStartScheduledEncoder,
         ui->pbStartCustomConveyor1, ui->pbStartCustomConveyor2,
         ui->pbStartCustomConveyor3
     };
@@ -462,7 +465,7 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
         UiTheme::setControlRole(action, QStringLiteral("danger"));
 
     UiTheme::setControlRole(ui->tbDisableRobot, QStringLiteral("warning"));
-    UiTheme::setControlRole(ui->pbResetEncoder, QStringLiteral("warning"));
+    UiTheme::setControlRole(m_encoderPage->ui->pbResetEncoder, QStringLiteral("warning"));
     UiTheme::polishWidgetTree(this);
     QTimer::singleShot(0, this, [this]() {
         updateResponsiveLayout();
@@ -810,8 +813,8 @@ void RobotWindow::InitOtherThreadObjects()
 
 
         //-------- Encoder --------
-    connect(ui->pbConnectEncoder, SIGNAL(clicked(bool)), this, SLOT(ConnectEncoder()));
-    connect(ui->cbSelectedEncoder, QOverload<int>::of(&QComboBox::currentIndexChanged),
+    connect(m_encoderPage->ui->pbConnectEncoder, SIGNAL(clicked(bool)), this, SLOT(ConnectEncoder()));
+    connect(m_encoderPage->ui->cbSelectedEncoder, QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this](int id) {
         QMetaObject::invokeMethod(DeviceManagerInstance, "SetSelectedDevice",
                                   Qt::QueuedConnection,
@@ -819,18 +822,18 @@ void RobotWindow::InitOtherThreadObjects()
         loadEncoderSettings();
     });
 
-    connect(ui->pbReadEncoder, SIGNAL(clicked(bool)), this, SLOT(ReadEncoder()));
-    connect(ui->pbSetEncoderInterval, SIGNAL(clicked(bool)), this, SLOT(SetEncoderAutoRead()));
-    connect(ui->pbResetEncoder, SIGNAL(clicked(bool)), this, SLOT(ResetEncoderPosition()));
-    connect(ui->pbSetEncoderVelocity, SIGNAL(clicked(bool)), this, SLOT(SetEncoderVelocity()));
+    connect(m_encoderPage->ui->pbReadEncoder, SIGNAL(clicked(bool)), this, SLOT(ReadEncoder()));
+    connect(m_encoderPage->ui->pbSetEncoderInterval, SIGNAL(clicked(bool)), this, SLOT(SetEncoderAutoRead()));
+    connect(m_encoderPage->ui->pbResetEncoder, SIGNAL(clicked(bool)), this, SLOT(ResetEncoderPosition()));
+    connect(m_encoderPage->ui->pbSetEncoderVelocity, SIGNAL(clicked(bool)), this, SLOT(SetEncoderVelocity()));
     if (QPushButton* calibrateEncoderButton = findChild<QPushButton*>(QStringLiteral("pbCalibrateEncoder"))) {
         connect(calibrateEncoderButton, &QPushButton::clicked, this, &RobotWindow::CalibrateEncoder);
     }
 
-    connect(ui->cbEncoderType, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeEncoderType(int)));
-    connect(ui->cbLinkToConveyorX, SIGNAL(stateChanged(int)), this, SLOT(ChangeConveyorLinkToEncoder(int)));
-    connect(ui->cbConveyorLinkToEncoder, &QComboBox::currentTextChanged, this, [this](const QString& conveyor) {
-        const QString encoder = ui->cbSelectedEncoder->currentText();
+    connect(m_encoderPage->ui->cbEncoderType, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeEncoderType(int)));
+    connect(m_encoderPage->ui->cbLinkToConveyorX, SIGNAL(stateChanged(int)), this, SLOT(ChangeConveyorLinkToEncoder(int)));
+    connect(m_encoderPage->ui->cbConveyorLinkToEncoder, &QComboBox::currentTextChanged, this, [this](const QString& conveyor) {
+        const QString encoder = m_encoderPage->ui->cbSelectedEncoder->currentText();
         if (!encoder.startsWith("encoder"))
             return;
         VariableManager::instance().updateVarScoped(ProjectName, encoder + ".ConveyorSource", conveyor);
@@ -838,8 +841,8 @@ void RobotWindow::InitOtherThreadObjects()
         applyEncoderRoute(encoder);
         updateEncoderChannelControl();
     });
-    connect(ui->sbConveyorEncoderChannel, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int channel) {
-        const QString encoder = ui->cbSelectedEncoder->currentText();
+    connect(m_encoderPage->ui->sbConveyorEncoderChannel, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int channel) {
+        const QString encoder = m_encoderPage->ui->cbSelectedEncoder->currentText();
         if (!encoder.startsWith("encoder"))
             return;
         VariableManager::instance().updateVarScoped(ProjectName, encoder + ".ConveyorChannel", channel);
@@ -847,7 +850,7 @@ void RobotWindow::InitOtherThreadObjects()
         applyEncoderRoute(encoder);
     });
 
-    connect(ui->pbStartScheduledEncoder, SIGNAL(clicked(bool)), this, SLOT(StartScheduledEncoder()));
+    connect(m_encoderPage->ui->pbStartScheduledEncoder, SIGNAL(clicked(bool)), this, SLOT(StartScheduledEncoder()));
 
     //-------- Slider --------
 
@@ -1121,7 +1124,7 @@ QString RobotWindow::selectedDeviceName(int deviceType) const
         break;
     case DeviceManager::ENCODER:
         prefix = QStringLiteral("encoder");
-        combo = ui->cbSelectedEncoder;
+        combo = m_encoderPage->ui->cbSelectedEncoder;
         break;
     case DeviceManager::SLIDER:
         prefix = QStringLiteral("slider");
@@ -3017,10 +3020,10 @@ void RobotWindow::InitEvents()
 
     // -------- Point Tool -------
 
-    connect(ui->tbCopyEncoderPosition, &QPushButton::clicked, [=]()
+    connect(m_encoderPage->ui->tbCopyEncoderPosition, &QPushButton::clicked, [=]()
     {
         QClipboard *clipboard = QApplication::clipboard();
-        clipboard->setText(ui->leEncoderCurrentPosition->text());
+        clipboard->setText(m_encoderPage->ui->leEncoderCurrentPosition->text());
 
     });
 
@@ -3911,7 +3914,7 @@ bool RobotWindow::startGScript(int workerIndex, const QString& source,
     if (ui) {
         worker->DefaultRobot = targetRobot;
         worker->DefaultConveyor = ui->cbSelectedConveyor->currentText();
-        worker->DefaultEncoder = ui->cbSelectedEncoder->currentText();
+        worker->DefaultEncoder = m_encoderPage->ui->cbSelectedEncoder->currentText();
         worker->DefaultSlider = m_sliderPage->ui->cbSelectedSlider->currentText();
         worker->DefaultDevice = m_externalDevicePage->ui->cbSelectedDevice->currentText();
         if (index == selected && m_programCodePage->ui->pteGcodeArea) {
@@ -4780,25 +4783,25 @@ void RobotWindow::loadConveyorSettings()
 
 void RobotWindow::loadEncoderSettings()
 {
-    const QString encoder = ui->cbSelectedEncoder->currentText();
+    const QString encoder = m_encoderPage->ui->cbSelectedEncoder->currentText();
     if (!encoder.startsWith("encoder"))
         return;
-    const QSignalBlocker blockType(ui->cbEncoderType);
-    const QSignalBlocker blockLink(ui->cbLinkToConveyorX);
-    const QSignalBlocker blockSource(ui->cbConveyorLinkToEncoder);
-    const QSignalBlocker blockChannel(ui->sbConveyorEncoderChannel);
+    const QSignalBlocker blockType(m_encoderPage->ui->cbEncoderType);
+    const QSignalBlocker blockLink(m_encoderPage->ui->cbLinkToConveyorX);
+    const QSignalBlocker blockSource(m_encoderPage->ui->cbConveyorLinkToEncoder);
+    const QSignalBlocker blockChannel(m_encoderPage->ui->sbConveyorEncoderChannel);
     const auto& variables = VariableManager::instance();
     const auto value = [&](const QString& key, const QVariant& fallback = {}) {
         return variables.getVarScoped(ProjectName, encoder + "." + key, fallback);
     };
-    ui->cbEncoderType->setCurrentIndex(value("EncoderType", 0).toInt());
-    ui->cbLinkToConveyorX->setCheckState(static_cast<Qt::CheckState>(value("ConveyorLinkToEncoder", 0).toInt()));
-    const int sourceIndex = ui->cbConveyorLinkToEncoder->findText(value("ConveyorSource", "conveyor0").toString());
-    ui->cbConveyorLinkToEncoder->setCurrentIndex(qMax(0, sourceIndex));
-    ui->sbConveyorEncoderChannel->setValue(value("ConveyorChannel", getIDfromName(encoder) + 1).toInt());
-    ui->leEncoderInterval->setText(value("Interval").toString());
-    ui->leEncoderVelocity->setText(value("Velocity").toString());
-    ChangeEncoderType(ui->cbEncoderType->currentIndex());
+    m_encoderPage->ui->cbEncoderType->setCurrentIndex(value("EncoderType", 0).toInt());
+    m_encoderPage->ui->cbLinkToConveyorX->setCheckState(static_cast<Qt::CheckState>(value("ConveyorLinkToEncoder", 0).toInt()));
+    const int sourceIndex = m_encoderPage->ui->cbConveyorLinkToEncoder->findText(value("ConveyorSource", "conveyor0").toString());
+    m_encoderPage->ui->cbConveyorLinkToEncoder->setCurrentIndex(qMax(0, sourceIndex));
+    m_encoderPage->ui->sbConveyorEncoderChannel->setValue(value("ConveyorChannel", getIDfromName(encoder) + 1).toInt());
+    m_encoderPage->ui->leEncoderInterval->setText(value("Interval").toString());
+    m_encoderPage->ui->leEncoderVelocity->setText(value("Velocity").toString());
+    ChangeEncoderType(m_encoderPage->ui->cbEncoderType->currentIndex());
 }
 
 void RobotWindow::applyEncoderRoute(const QString& encoder)
@@ -4818,12 +4821,12 @@ void RobotWindow::applyEncoderRoute(const QString& encoder)
     }
     const int type = variables.getVarScoped(ProjectName, encoder + ".EncoderType", 0).toInt();
     const bool linked = variables.getVarScoped(ProjectName, encoder + ".ConveyorLinkToEncoder", 0).toInt() == Qt::Checked;
-    QString source = (type == ui->cbEncoderType->findText("Sub Encoder") ||
-                            (type == ui->cbEncoderType->findText("X Encoder") && linked))
+    QString source = (type == m_encoderPage->ui->cbEncoderType->findText("Sub Encoder") ||
+                            (type == m_encoderPage->ui->cbEncoderType->findText("X Encoder") && linked))
         ? variables.getVarScoped(ProjectName, encoder + ".ConveyorSource", "conveyor0").toString()
         : QString();
     if (!source.isEmpty() && !m_removedSerialDevices.contains(source) &&
-        ui->cbConveyorLinkToEncoder->findText(source) < 0)
+        m_encoderPage->ui->cbConveyorLinkToEncoder->findText(source) < 0)
         source = QStringLiteral("conveyor0");
     const int channel = ConveyorProtocol::hasModeQuery(conveyorProfile(source)) ? 0 :
         qBound(1, variables.getVarScoped(ProjectName, encoder + ".ConveyorChannel",
@@ -5074,7 +5077,7 @@ void RobotWindow::SavePluginSetting(QSettings *setting)
 
 void RobotWindow::InitDefaultValue()
 {
-    ChangeEncoderType(ui->cbEncoderType->currentIndex());
+    ChangeEncoderType(m_encoderPage->ui->cbEncoderType->currentIndex());
 
     m_geometryPage->ui->pbSaveTrackingManager->click();
 
@@ -6074,15 +6077,15 @@ void RobotWindow::GetDeviceInfo(QString json)
         updateConveyorControls();
     }
 
-    else if (device == "encoder" && id == getIDfromName(ui->cbSelectedEncoder->currentText()))
+    else if (device == "encoder" && id == getIDfromName(m_encoderPage->ui->cbSelectedEncoder->currentText()))
     {
         if (state == "open")
         {
-            ui->pbConnectEncoder->setText("Disconnect");
+            m_encoderPage->ui->pbConnectEncoder->setText("Disconnect");
         }
         else
         {
-            ui->pbConnectEncoder->setText("Connect");
+            m_encoderPage->ui->pbConnectEncoder->setText("Connect");
         }
 
     }
@@ -6310,8 +6313,8 @@ void RobotWindow::refreshSceneTracking()
             continue;
         const int type=vars.getVarScoped(ProjectName,encoder+".EncoderType",0).toInt();
         const bool linked=vars.getVarScoped(ProjectName,encoder+".ConveyorLinkToEncoder",0).toInt()==Qt::Checked;
-        const QString route=(type==ui->cbEncoderType->findText("Sub Encoder") ||
-                            (type==ui->cbEncoderType->findText("X Encoder") && linked))
+        const QString route=(type==m_encoderPage->ui->cbEncoderType->findText("Sub Encoder") ||
+                            (type==m_encoderPage->ui->cbEncoderType->findText("X Encoder") && linked))
             ? vars.getVarScoped(ProjectName,encoder+".ConveyorSource","conveyor0").toString() : QString();
         const QString choice = vars.getVarScoped(ProjectName, prefix + "CellConveyor").toString();
         const bool measured = choice == QStringLiteral("measured");
@@ -7771,11 +7774,11 @@ void RobotWindow::updateConveyorControls()
 
 void RobotWindow::updateEncoderChannelControl()
 {
-    ui->frame_40->setVisible(!ui->pbConnectEncoder->isHidden());
-    const QString type = ui->cbEncoderType->currentText();
-    const bool linked = type == "Sub Encoder" || (type == "X Encoder" && ui->cbLinkToConveyorX->isChecked());
-    ui->sbConveyorEncoderChannel->setVisible(linked &&
-        !ConveyorProtocol::hasModeQuery(conveyorProfile(ui->cbConveyorLinkToEncoder->currentText())));
+    m_encoderPage->ui->frame_40->setVisible(!m_encoderPage->ui->pbConnectEncoder->isHidden());
+    const QString type = m_encoderPage->ui->cbEncoderType->currentText();
+    const bool linked = type == "Sub Encoder" || (type == "X Encoder" && m_encoderPage->ui->cbLinkToConveyorX->isChecked());
+    m_encoderPage->ui->sbConveyorEncoderChannel->setVisible(linked &&
+        !ConveyorProtocol::hasModeQuery(conveyorProfile(m_encoderPage->ui->cbConveyorLinkToEncoder->currentText())));
 }
 
 void RobotWindow::ChangeSelectedConveyor(int id)
@@ -7792,9 +7795,9 @@ void RobotWindow::ChangeSelectedConveyor(int id)
 
 void RobotWindow::ConnectEncoder()
 {
-    if (ui->pbConnectEncoder->text() != "Connect")
+    if (m_encoderPage->ui->pbConnectEncoder->text() != "Connect")
     {
-        emit ChangeDeviceState(ui->cbSelectedEncoder->currentText(), false, "");
+        emit ChangeDeviceState(m_encoderPage->ui->cbSelectedEncoder->currentText(), false, "");
         return;
     }
 
@@ -7810,13 +7813,13 @@ void RobotWindow::ConnectEncoder()
             QString address = QInputDialog::getText(nullptr, tr("Socket Address"), tr("IP:PORT"), QLineEdit::Normal, "127.0.0.1:8857", &ok2);
             if (ok2 && !address.isEmpty())
             {
-                emit ChangeDeviceState(ui->cbSelectedEncoder->currentText(), true, address);
+                emit ChangeDeviceState(m_encoderPage->ui->cbSelectedEncoder->currentText(), true, address);
             }
             return;
         }
     }
 
-    const QString device = ui->cbSelectedEncoder->currentText();
+    const QString device = m_encoderPage->ui->cbSelectedEncoder->currentText();
     const QString comName = promptSerialPortPath(tr("Serial Connection"), device);
     if (!comName.isEmpty())
     {
@@ -7827,11 +7830,11 @@ void RobotWindow::ConnectEncoder()
 
 void RobotWindow::ReadEncoder()
 {
-    if (ui->cbEncoderType->currentText() != "Virtual Encoder")
+    if (m_encoderPage->ui->cbEncoderType->currentText() != "Virtual Encoder")
         emit Send(DeviceManager::ENCODER, QStringLiteral("M317"));
-    if (ui->cbEncoderType->currentText() == "Virtual Encoder")
+    if (m_encoderPage->ui->cbEncoderType->currentText() == "Virtual Encoder")
     {
-        const QString source = ui->cbSelectedEncoder->currentText();
+        const QString source = m_encoderPage->ui->cbSelectedEncoder->currentText();
         for (auto* tracking : std::as_const(TrackingManagerInstance->Trackings)) {
             if (tracking->GetEncoderName() == source) {
                 QMetaObject::invokeMethod(tracking, "GetVirtualEncoderPosition", Qt::QueuedConnection);
@@ -7843,19 +7846,19 @@ void RobotWindow::ReadEncoder()
 
 void RobotWindow::SetEncoderAutoRead()
 {
-    const QString encoder = ui->cbSelectedEncoder->currentText();
-    int interval = ui->leEncoderInterval->text().toInt();
+    const QString encoder = m_encoderPage->ui->cbSelectedEncoder->currentText();
+    int interval = m_encoderPage->ui->leEncoderInterval->text().toInt();
     const int id = getIDfromName(encoder);
     UpdateVariable(ProjectName + "." + encoder + ".Interval", interval);
 
-    if (ui->cbEncoderType->currentText() != "Virtual Encoder")
+    if (m_encoderPage->ui->cbEncoderType->currentText() != "Virtual Encoder")
         emit Send(DeviceManager::ENCODER, QStringLiteral("M317 T%1").arg(qBound(0, interval, 65535)));
-    if (ui->cbEncoderType->currentText() == "Virtual Encoder")
+    if (m_encoderPage->ui->cbEncoderType->currentText() == "Virtual Encoder")
     {
         if (interval < 100 && interval > 0)
         {
             interval = 100;
-            ui->leEncoderInterval->setText(QString::number(interval));
+            m_encoderPage->ui->leEncoderInterval->setText(QString::number(interval));
         }
 
         if (!TrackingManagerInstance || id < 0 ||
@@ -7877,16 +7880,16 @@ void RobotWindow::ResetEncoderPosition()
         statusBar()->showMessage(tr("Stop tracking and the active program before resetting the encoder."), 6000);
         return;
     }
-    const QString encoder = ui->cbSelectedEncoder->currentText();
+    const QString encoder = m_encoderPage->ui->cbSelectedEncoder->currentText();
     m_encoderLastSampleEpochMs.remove(getIDfromName(encoder));
     for (auto* tracking : std::as_const(TrackingManagerInstance->Trackings)) {
         if (tracking->GetEncoderName() == encoder)
             QMetaObject::invokeMethod(tracking, [tracking] { tracking->ResetEncoderReference(); },
                                       Qt::QueuedConnection);
     }
-    if (ui->cbEncoderType->currentText() != "Virtual Encoder")
+    if (m_encoderPage->ui->cbEncoderType->currentText() != "Virtual Encoder")
         emit Send(DeviceManager::ENCODER, QStringLiteral("M317 R"));
-    if (ui->cbEncoderType->currentText() == "Virtual Encoder")
+    if (m_encoderPage->ui->cbEncoderType->currentText() == "Virtual Encoder")
     {
         for (auto* tracking : std::as_const(TrackingManagerInstance->Trackings)) {
             if (tracking->GetEncoderName() == encoder)
@@ -7897,13 +7900,13 @@ void RobotWindow::ResetEncoderPosition()
 
 void RobotWindow::SetEncoderVelocity()
 {
-    QString prefix = ProjectName + "." + ui->cbSelectedEncoder->currentText() + ".";
-    UpdateVariable(prefix + "Velocity", ui->leEncoderVelocity->text());
-    const QString encoder = ui->cbSelectedEncoder->currentText();
+    QString prefix = ProjectName + "." + m_encoderPage->ui->cbSelectedEncoder->currentText() + ".";
+    UpdateVariable(prefix + "Velocity", m_encoderPage->ui->leEncoderVelocity->text());
+    const QString encoder = m_encoderPage->ui->cbSelectedEncoder->currentText();
     for (auto* tracking : std::as_const(TrackingManagerInstance->Trackings)) {
         if (tracking->GetEncoderName() == encoder) {
             QMetaObject::invokeMethod(tracking, "SetVirtualEncoderVelocity", Qt::QueuedConnection,
-                                      Q_ARG(float, ui->leEncoderVelocity->text().toFloat()));
+                                      Q_ARG(float, m_encoderPage->ui->leEncoderVelocity->text().toFloat()));
         }
     }
 }
@@ -7914,22 +7917,22 @@ void RobotWindow::CalibrateEncoder()
         statusBar()->showMessage(tr("Stop tracking and the active program before calibrating the encoder."), 6000);
         return;
     }
-    if (ui->cbSelectedEncoder->currentText() == QStringLiteral("+")) {
+    if (m_encoderPage->ui->cbSelectedEncoder->currentText() == QStringLiteral("+")) {
         QMessageBox::warning(this, tr("Encoder calibration"), tr("Select an encoder first."));
         return;
     }
-    if (ui->cbEncoderType->currentText() == QStringLiteral("Virtual Encoder")) {
+    if (m_encoderPage->ui->cbEncoderType->currentText() == QStringLiteral("Virtual Encoder")) {
         QMessageBox::information(this, tr("Encoder calibration"),
                                  tr("Virtual Encoder already uses millimetres. Set its velocity directly."));
         return;
     }
 
-    const int id = getIDfromName(ui->cbSelectedEncoder->currentText());
+    const int id = getIDfromName(m_encoderPage->ui->cbSelectedEncoder->currentText());
     const QString prefix = QStringLiteral("encoder%1.Calibration.").arg(id);
-    const float latestRaw = m_encoderLastRawPositions.value(id, ui->leEncoderCurrentPosition->text().toFloat());
+    const float latestRaw = m_encoderLastRawPositions.value(id, m_encoderPage->ui->leEncoderCurrentPosition->text().toFloat());
 
     QDialog dialog(this);
-    dialog.setWindowTitle(tr("Calibrate %1").arg(ui->cbSelectedEncoder->currentText()));
+    dialog.setWindowTitle(tr("Calibrate %1").arg(m_encoderPage->ui->cbSelectedEncoder->currentText()));
     dialog.setMinimumWidth(500);
     QVBoxLayout* root = new QVBoxLayout(&dialog);
     QLabel* instructions = new QLabel(
@@ -8042,8 +8045,8 @@ void RobotWindow::CalibrateEncoder()
     values.insert(prefix + QStringLiteral("WorldReference"), 0.0);
     values.insert(prefix + QStringLiteral("RawDelta"), rawDelta);
     values.insert(prefix + QStringLiteral("MeasuredDistanceMm"), signedDistance);
-    values.insert(prefix + QStringLiteral("EncoderType"), ui->cbEncoderType->currentText());
-    values.insert(prefix + QStringLiteral("Route"), beltEncoderRoute(ui->cbSelectedEncoder->currentText()));
+    values.insert(prefix + QStringLiteral("EncoderType"), m_encoderPage->ui->cbEncoderType->currentText());
+    values.insert(prefix + QStringLiteral("Route"), beltEncoderRoute(m_encoderPage->ui->cbSelectedEncoder->currentText()));
     values.insert(prefix + QStringLiteral("UpdatedAt"),
                   QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
     VariableManager::instance().updateBatchScoped(ProjectName, values);
@@ -8052,7 +8055,7 @@ void RobotWindow::CalibrateEncoder()
     VariableManager::instance().scheduleSave();
     refreshSceneTracking();
     statusBar()->showMessage(
-        tr("%1 calibrated: %2 mm/raw-unit").arg(ui->cbSelectedEncoder->currentText())
+        tr("%1 calibrated: %2 mm/raw-unit").arg(m_encoderPage->ui->cbSelectedEncoder->currentText())
             .arg(scale, 0, 'g', 10), 7000);
     logProjectActivity(tr("Encoder %1 calibration saved (scale=%2 mm/raw-unit)").arg(id).arg(scale, 0, 'g', 10));
 }
@@ -8099,34 +8102,17 @@ void RobotWindow::OnEncoderPositionReceived(int id, float rawValue)
     VariableManager::instance().updateBatchScoped(
         ProjectName, encoderState, VariableManager::Persistence::Runtime);
 
-    if (ui->cbSelectedEncoder->currentText() == QStringLiteral("+") ||
-        getIDfromName(ui->cbSelectedEncoder->currentText()) != id)
+    if (m_encoderPage->ui->cbSelectedEncoder->currentText() == QStringLiteral("+") ||
+        getIDfromName(m_encoderPage->ui->cbSelectedEncoder->currentText()) != id)
         return;
     if (isScheduledEncoder &&
-        qAbs(calibrated - scheduledStartEncoderValue) > ui->leScheduledDistance->text().toFloat()) {
-        submitManualDeviceCommand(ui->leScheduledGcode->text(), QStringLiteral("manual/scheduled-encoder"));
+        qAbs(calibrated - scheduledStartEncoderValue) > m_encoderPage->ui->leScheduledDistance->text().toFloat()) {
+        submitManualDeviceCommand(m_encoderPage->ui->leScheduledGcode->text(), QStringLiteral("manual/scheduled-encoder"));
         isScheduledEncoder = false;
-        ui->pbStartScheduledEncoder->setText("Start");
+        m_encoderPage->ui->pbStartScheduledEncoder->setText("Start");
     }
-    ui->leEncoderCurrentPosition->setText(QString::number(calibrated, 'f', 4));
-    CalculateEncoderVelocity(id, calibrated);
-}
-
-void RobotWindow::CalculateEncoderVelocity(int id, float value)
-{
-    Q_UNUSED(id)
-    if (!encoderUpdateTimer.isValid()) {
-        encoderLastValue = value;
-        encoderUpdateTimer.start();
-        return;
-    }
-    const qint64 elapsed = encoderUpdateTimer.restart();
-    if (elapsed <= 0)
-        return;
-    const float velocity = (value - encoderLastValue) * 1000.0f / elapsed;
-    encoderLastValue = value;
-    if (qIsFinite(velocity))
-        ui->leEncoderVelocity->setText(QString::number(velocity, 'f', 3));
+    m_encoderPage->ui->leEncoderCurrentPosition->setText(QString::number(calibrated, 'f', 4));
+    m_encoderPage->showMeasuredVelocity(calibrated);
 }
 
 void RobotWindow::StartContinuousCapture(bool isCheck)
@@ -8667,11 +8653,11 @@ void RobotWindow::SetConveyorSpeed()
         if (m_deviceCommandBroker->Submit(QStringLiteral("manual/ui"), conveyor, command,
                                           DeviceCommandBroker::Origin::Manual, true, 5000)) {
             UpdateVariable(ProjectName + "." + conveyor + ".ConveyorSpeed", QString::number(speed));
-            if (mode == Velocity && ui->cbLinkToConveyorX->isChecked() &&
-                ui->cbEncoderType->currentText() == "Virtual Encoder" &&
-                ui->cbConveyorLinkToEncoder->currentText() == conveyor) {
-                ui->leEncoderVelocity->setText(QString::number(speed));
-                ui->pbSetEncoderVelocity->click();
+            if (mode == Velocity && m_encoderPage->ui->cbLinkToConveyorX->isChecked() &&
+                m_encoderPage->ui->cbEncoderType->currentText() == "Virtual Encoder" &&
+                m_encoderPage->ui->cbConveyorLinkToEncoder->currentText() == conveyor) {
+                m_encoderPage->ui->leEncoderVelocity->setText(QString::number(speed));
+                m_encoderPage->ui->pbSetEncoderVelocity->click();
             }
         }
     }
@@ -8743,10 +8729,10 @@ void RobotWindow::StopConveyor()
         return;
     if (m_deviceCommandBroker->Submit(QStringLiteral("manual/ui"), conveyor, QStringLiteral("M311 0"),
                                       DeviceCommandBroker::Origin::Manual, true, 5000) &&
-        ui->cbLinkToConveyorX->isChecked() && ui->cbEncoderType->currentText() == "Virtual Encoder" &&
-        ui->cbConveyorLinkToEncoder->currentText() == conveyor) {
-        ui->leEncoderVelocity->setText("0");
-        ui->pbSetEncoderVelocity->click();
+        m_encoderPage->ui->cbLinkToConveyorX->isChecked() && m_encoderPage->ui->cbEncoderType->currentText() == "Virtual Encoder" &&
+        m_encoderPage->ui->cbConveyorLinkToEncoder->currentText() == conveyor) {
+        m_encoderPage->ui->leEncoderVelocity->setText("0");
+        m_encoderPage->ui->pbSetEncoderVelocity->click();
     }
 }
 
@@ -8790,11 +8776,11 @@ void RobotWindow::SetConveyorPosition()
     QString prefix = ProjectName + "." + ui->cbSelectedConveyor->currentText() + ".";
     UpdateVariable(prefix + "ConveyorPosition", ui->leConveyorXPosition->text());
 
-    if (ui->cbLinkToConveyorX->isChecked() == true && ui->cbEncoderType->currentText() == "Virtual Encoder")
+    if (m_encoderPage->ui->cbLinkToConveyorX->isChecked() == true && m_encoderPage->ui->cbEncoderType->currentText() == "Virtual Encoder")
     {
         float moving = ui->leConveyorXPosition->text().toFloat();
-        float currentPos = ui->leEncoderCurrentPosition->text().toFloat() + moving;
-        ui->leEncoderCurrentPosition->setText(QString::number(currentPos));
+        float currentPos = m_encoderPage->ui->leEncoderCurrentPosition->text().toFloat() + moving;
+        m_encoderPage->ui->leEncoderCurrentPosition->setText(QString::number(currentPos));
 
         if (TrackingManagerInstance && !TrackingManagerInstance->Trackings.isEmpty()) {
             QMetaObject::invokeMethod(
@@ -8886,39 +8872,33 @@ void RobotWindow::ProcessShortcutKey()
 
 void RobotWindow::ChangeEncoderType(int index)
 {
-    const QString encoder = ui->cbSelectedEncoder->currentText();
+    const QString encoder = m_encoderPage->ui->cbSelectedEncoder->currentText();
     if (!encoder.startsWith("encoder") || m_removedSerialDevices.contains(encoder))
         return;
     VariableManager::instance().updateVarScoped(ProjectName, encoder + ".EncoderType", index);
     applyEncoderRoute(encoder);
 
-    const QString type = ui->cbEncoderType->currentText();
-    const bool standalone = type == "X Encoder";
-    const bool virtualEncoder = type == "Virtual Encoder";
-    ui->pbConnectEncoder->setVisible(standalone && !ui->cbLinkToConveyorX->isChecked());
-    ui->pbSetEncoderVelocity->setVisible(virtualEncoder);
-    ui->cbLinkToConveyorX->setVisible(standalone || virtualEncoder);
-    ui->cbConveyorLinkToEncoder->setVisible(!type.isEmpty());
+    m_encoderPage->showTypeControls();
     updateEncoderChannelControl();
 
     if (TrackingManagerInstance) {
         for (auto* tracking : TrackingManagerInstance->Trackings) {
             if (tracking->GetEncoderName() == encoder)
                 QMetaObject::invokeMethod(tracking, "SetEncoderSourceType", Qt::QueuedConnection,
-                                          Q_ARG(QString, type));
+                                          Q_ARG(QString, m_encoderPage->ui->cbEncoderType->currentText()));
         }
     }
 }
 
 void RobotWindow::ChangeConveyorLinkToEncoder(int state)
 {
-    const QString encoder = ui->cbSelectedEncoder->currentText();
+    const QString encoder = m_encoderPage->ui->cbSelectedEncoder->currentText();
     if (!encoder.startsWith("encoder"))
         return;
     VariableManager::instance().updateVarScoped(ProjectName, encoder + ".ConveyorLinkToEncoder", state);
     applyEncoderRoute(encoder);
-    if (ui->cbEncoderType->currentText() == "X Encoder") {
-        ui->pbConnectEncoder->setVisible(state != Qt::Checked);
+    if (m_encoderPage->ui->cbEncoderType->currentText() == "X Encoder") {
+        m_encoderPage->ui->pbConnectEncoder->setVisible(state != Qt::Checked);
     }
     updateEncoderChannelControl();
 }
@@ -9098,16 +9078,16 @@ void RobotWindow::ClearDetectObjects()
 
 void RobotWindow::StartScheduledEncoder()
 {
-    if (ui->pbStartScheduledEncoder->text() == "Start")
+    if (m_encoderPage->ui->pbStartScheduledEncoder->text() == "Start")
     {
-        scheduledStartEncoderValue = ui->leEncoderCurrentPosition->text().toFloat();
+        scheduledStartEncoderValue = m_encoderPage->ui->leEncoderCurrentPosition->text().toFloat();
         isScheduledEncoder = true;
-        ui->pbStartScheduledEncoder->setText("Stop");
+        m_encoderPage->ui->pbStartScheduledEncoder->setText("Stop");
     }
     else
     {
         isScheduledEncoder = false;
-        ui->pbStartScheduledEncoder->setText("Start");
+        m_encoderPage->ui->pbStartScheduledEncoder->setText("Start");
     }
 
 }
@@ -9940,7 +9920,7 @@ QString RobotWindow::getSelectedDevicePrefix(const QString& deviceType) const
     if (deviceType == "Conveyor")
         deviceName = ui->cbSelectedConveyor->currentText();
     else if (deviceType == "Encoder")
-        deviceName = ui->cbSelectedEncoder->currentText();
+        deviceName = m_encoderPage->ui->cbSelectedEncoder->currentText();
     else if (deviceType == "Detecting")
         deviceName = m_visionPage->ui->cbSelectedDetecting->currentText();
     else if (deviceType == "Tracking")

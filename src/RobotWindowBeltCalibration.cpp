@@ -8,6 +8,8 @@
 #include "ui_RobotWindow.h"
 #include "GeometryPage.h"
 #include "ui_GeometryPage.h"
+#include "EncoderPage.h"
+#include "ui_EncoderPage.h"
 
 #include <QDialogButtonBox>
 #include <QDoubleValidator>
@@ -46,7 +48,7 @@ QString RobotWindow::trackingEncoderType(const QString& encoder) const
         return encoder;
     const auto index = VariableManager::instance().getVarScoped(
         ProjectName, encoder + QStringLiteral(".EncoderType"), 0).toInt();
-    return ui->cbEncoderType->itemText(index);
+    return m_encoderPage->ui->cbEncoderType->itemText(index);
 }
 
 QString RobotWindow::beltEncoderRoute(const QString& encoder) const

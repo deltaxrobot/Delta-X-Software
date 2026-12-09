@@ -6,6 +6,8 @@
 #include "SliderPage.h"
 #include "ui_ExternalDevicePage.h"
 #include "ui_SliderPage.h"
+#include "EncoderPage.h"
+#include "ui_EncoderPage.h"
 #include "DevicePillBar.h"
 #include "CellScene.h"
 #include "SerialPortIdentity.h"
@@ -156,7 +158,7 @@ QComboBox* RobotWindow::deviceSelector(int type) const
     switch (type) {
     case DeviceManager::ROBOT: return ui->cbSelectedRobot;
     case DeviceManager::CONVEYOR: return ui->cbSelectedConveyor;
-    case DeviceManager::ENCODER: return ui->cbSelectedEncoder;
+    case DeviceManager::ENCODER: return m_encoderPage->ui->cbSelectedEncoder;
     case DeviceManager::SLIDER: return m_sliderPage->ui->cbSelectedSlider;
     default: return m_externalDevicePage->ui->cbSelectedDevice;
     }
@@ -189,8 +191,8 @@ void RobotWindow::loadDeviceInventory()
         vars.scheduleSave();
     }
     for (const auto& id : m_inventoryIds)
-        if (typeFor(id) == DeviceManager::CONVEYOR && ui->cbConveyorLinkToEncoder->findText(id) < 0)
-            ui->cbConveyorLinkToEncoder->addItem(id);
+        if (typeFor(id) == DeviceManager::CONVEYOR && m_encoderPage->ui->cbConveyorLinkToEncoder->findText(id) < 0)
+            m_encoderPage->ui->cbConveyorLinkToEncoder->addItem(id);
 }
 
 void RobotWindow::addInventoryDevice(const QString& id)
@@ -198,8 +200,8 @@ void RobotWindow::addInventoryDevice(const QString& id)
     const int type = typeFor(id);
     if (type < 0 || m_inventoryIds.contains(id)) return;
     m_inventoryIds.append(id);
-    if (type == DeviceManager::CONVEYOR && ui->cbConveyorLinkToEncoder->findText(id) < 0)
-        ui->cbConveyorLinkToEncoder->addItem(id);
+    if (type == DeviceManager::CONVEYOR && m_encoderPage->ui->cbConveyorLinkToEncoder->findText(id) < 0)
+        m_encoderPage->ui->cbConveyorLinkToEncoder->addItem(id);
     auto& vars = VariableManager::instance();
     const bool restored = m_removedSerialDevices.removeAll(id);
     vars.updateBatchScoped(ProjectName, {{rosterKey, m_inventoryIds}, {removedSerialKey, m_removedSerialDevices}});
@@ -237,7 +239,7 @@ QString RobotWindow::inventoryRemovalBlock(const QString& id) const
 
 void RobotWindow::applyRemovedSerialDevicesToSelectors()
 {
-    for (auto* selector : {ui->cbConveyorLinkToEncoder, m_geometryPage->ui->cbTrackingEncoderSource}) {
+    for (auto* selector : {m_encoderPage->ui->cbConveyorLinkToEncoder, m_geometryPage->ui->cbTrackingEncoderSource}) {
         auto* model = qobject_cast<QStandardItemModel*>(selector->model());
         if (!model)
             continue;
@@ -430,9 +432,9 @@ void RobotWindow::setupDeviceInventory()
         actions->popup(m_devicePills->mapToGlobal(position));
     });
     applyRemovedSerialDevicesToSelectors();
-    for (auto* combo : {ui->cbRobotModel, ui->cbEncoderType, ui->cbConveyorLinkToEncoder, ui->cbConveyorType})
+    for (auto* combo : {ui->cbRobotModel, m_encoderPage->ui->cbEncoderType, m_encoderPage->ui->cbConveyorLinkToEncoder, ui->cbConveyorType})
         connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { refreshDeviceInventory(); });
-    connect(ui->cbLinkToConveyorX, &QCheckBox::toggled, this, [this] { refreshDeviceInventory(); });
+    connect(m_encoderPage->ui->cbLinkToConveyorX, &QCheckBox::toggled, this, [this] { refreshDeviceInventory(); });
     refreshDeviceInventory();
 }
 
@@ -461,7 +463,7 @@ void RobotWindow::selectInventoryDevice(const QString& id)
     case DeviceManager::CONVEYOR:
         updateConveyorConnectionButton(); break;
     case DeviceManager::ENCODER:
-        ui->pbConnectEncoder->setText(action); break;
+        m_encoderPage->ui->pbConnectEncoder->setText(action); break;
     case DeviceManager::SLIDER:
         m_sliderPage->ui->pbSlidingConnect->setText(action); break;
     case DeviceManager::DEVICE:
@@ -475,7 +477,7 @@ void RobotWindow::updateConnectionSummary(const QString& id, const QString& port
 {
     const int type = typeFor(id);
     if (type < 0 || deviceSelector(type)->currentText() != id) return;
-    QLabel* const labels[] = {ui->lbComName, ui->lbConveyorCOMName, ui->lbEncoderCOMname,
+    QLabel* const labels[] = {ui->lbComName, ui->lbConveyorCOMName, m_encoderPage->ui->lbEncoderCOMname,
                               m_sliderPage->ui->lbSliderCOMName, m_externalDevicePage->ui->lbExternalCOMName};
     auto* label = labels[type];
     const bool tcp = Device::IsTcpAddress(port);

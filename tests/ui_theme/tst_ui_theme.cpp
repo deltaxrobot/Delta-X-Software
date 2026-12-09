@@ -42,6 +42,7 @@
 #include "ui_FilterWindow.h"
 #include "ui_MainWindow.h"
 #include "ui_RobotWindow.h"
+#include "ui_EncoderPage.h"
 #include "ui_ProgramCodePage.h"
 #include "ui_VisionPage.h"
 
@@ -1100,6 +1101,8 @@ class UiThemeTest : public QObject
         visionUi.setupUi(ui.tObjectDetecting);
         Ui::ProgramCodePage code;
         code.setupUi(ui.tGcodeEditor);
+        Ui::EncoderPage encoderUi;
+        encoderUi.setupUi(ui.EncoderTab);
         UiTheme::prepareForm(&window, {visionUi.wConveyorCanvas});
         DrawingExporter drawing(&window);
         auto* drawingLayout = new QVBoxLayout(ui.tDrawing);
@@ -1125,7 +1128,7 @@ class UiThemeTest : public QObject
         QCOMPARE(visionUi.wObjectDetecting->minimumHeight(), 0);
         QCOMPARE(ui.wgJoggingScrollWidget->minimumHeight(), 0);
         QVERIFY(code.pbSaveGcode->maximumWidth() >= 30);
-        QVERIFY(ui.pbReadEncoder->maximumHeight() >= ui.pbReadEncoder->sizeHint().height());
+        QVERIFY(encoderUi.pbReadEncoder->maximumHeight() >= encoderUi.pbReadEncoder->sizeHint().height());
         window.resize(1600, 950);
         window.show();
         QCoreApplication::processEvents();

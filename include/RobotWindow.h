@@ -130,6 +130,7 @@ class QToolButton;
 class QTabBar;
 struct ActivityEntry;
 class DevicePillBar;
+class EncoderPage;
 class ExternalDevicePage;
 class GeometryPage;
 class ProgramCodePage;
@@ -278,6 +279,7 @@ public:
     
     Ui::RobotWindow *ui;
     ProgramCodePage* m_programCodePage = nullptr;
+    EncoderPage* m_encoderPage = nullptr;
     SliderPage* m_sliderPage = nullptr;
     ExternalDevicePage* m_externalDevicePage = nullptr;
     GeometryPage* m_geometryPage = nullptr;
@@ -389,7 +391,6 @@ public slots:
     void SetEncoderVelocity();
     void CalibrateEncoder();
     void OnEncoderPositionReceived(int id, float rawValue);
-    void CalculateEncoderVelocity(int id, float value);
     void StartScheduledEncoder();
 
     // ========== SLIDER CONTROL SLOTS ==========
@@ -873,10 +874,8 @@ private:
     quint64 externalVisionResultsReceived = 0;
 
     // Buffer Values
-    float encoderLastValue = 0;
     float scheduledStartEncoderValue = 0;
     bool isScheduledEncoder = false;
-    QElapsedTimer encoderUpdateTimer;
     QHash<int, float> m_encoderLastRawPositions;
     QHash<int, float> m_encoderLastCalibratedPositions;
     QHash<int, qint64> m_encoderLastSampleEpochMs;

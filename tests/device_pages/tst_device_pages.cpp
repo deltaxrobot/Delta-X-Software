@@ -1,8 +1,11 @@
+#include "EncoderPage.h"
 #include "ExternalDevicePage.h"
 #include "SliderPage.h"
+#include "ui_EncoderPage.h"
 #include "ui_ExternalDevicePage.h"
 #include "ui_SliderPage.h"
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QLabel>
 #include <QLayout>
@@ -22,6 +25,10 @@ class DevicePagesTest : public QObject
     void externalDeviceFormKeepsNames();
     void externalDeviceSendsAndClearsTheField();
     void externalDeviceShowsReceivedLines();
+    void encoderFormKeepsNamesAndMargins();
+    void encoderShowsControlsForItsType_data();
+    void encoderShowsControlsForItsType();
+    void encoderShowsMeasuredVelocity();
 };
 
 void DevicePagesTest::sliderFormKeepsNamesAndDefaults()
@@ -114,6 +121,81 @@ void DevicePagesTest::externalDeviceShowsReceivedLines()
     QVERIFY(view->toPlainText().startsWith("first\n"));
     page.appendReceived("fresh");
     QCOMPARE(view->toPlainText(), QString("fresh\n"));
+}
+
+void DevicePagesTest::encoderFormKeepsNamesAndMargins()
+{
+    QWidget window;
+    QWidget& tab = *new QWidget(&window);
+    tab.setObjectName("EncoderTab");
+    EncoderPage page(&tab);
+    // RobotWindow, the device inventory and the tests find these by name.
+    for (const char* name : {"frame_40", "lbEncoderCOMname", "cbSelectedEncoder", "pbConnectEncoder",
+                             "cbEncoderType", "pbCalibrateEncoder", "leEncoderVelocity",
+                             "leEncoderInterval", "leEncoderCurrentPosition", "pbStartScheduledEncoder"})
+        QVERIFY2(tab.findChild<QWidget*>(name), name);
+    QCOMPARE(tab.objectName(), QString("EncoderTab"));
+    QCOMPARE(tab.layout(), page.ui->verticalLayout_8);
+    QCOMPARE(tab.layout()->contentsMargins(), QMargins(11, 11, 11, 11));
+    QCOMPARE(page.ui->frame_40ConnectionLayout->contentsMargins(), QMargins(6, 2, 6, 2));
+}
+
+void DevicePagesTest::encoderShowsControlsForItsType_data()
+{
+    QTest::addColumn<QString>("type");
+    QTest::addColumn<bool>("linked");
+    QTest::addColumn<QList<bool>>("shown"); // connect, set velocity, link to X, conveyor source
+    QTest::newRow("X Encoder") << "X Encoder" << false << QList<bool>{true, false, true, true};
+    QTest::newRow("X Encoder linked") << "X Encoder" << true << QList<bool>{false, false, true, true};
+    QTest::newRow("Sub Encoder") << "Sub Encoder" << false << QList<bool>{false, false, false, true};
+    QTest::newRow("Virtual Encoder") << "Virtual Encoder" << false << QList<bool>{false, true, true, true};
+    QTest::newRow("Virtual Encoder linked") << "Virtual Encoder" << true << QList<bool>{false, true, true, true};
+    QTest::newRow("no type") << "" << false << QList<bool>{false, false, false, false};
+}
+
+void DevicePagesTest::encoderShowsControlsForItsType()
+{
+    QFETCH(QString, type);
+    QFETCH(bool, linked);
+    QFETCH(QList<bool>, shown);
+    QWidget tab;
+    EncoderPage page(&tab);
+    page.ui->cbEncoderType->setCurrentIndex(page.ui->cbEncoderType->findText(type));
+    page.ui->cbLinkToConveyorX->setChecked(linked);
+
+    page.showTypeControls();
+
+    QCOMPARE((QList<bool>{!page.ui->pbConnectEncoder->isHidden(), !page.ui->pbSetEncoderVelocity->isHidden(),
+                          !page.ui->cbLinkToConveyorX->isHidden(), !page.ui->cbConveyorLinkToEncoder->isHidden()}),
+             shown);
+}
+
+void DevicePagesTest::encoderShowsMeasuredVelocity()
+{
+    QWidget tab;
+    EncoderPage page(&tab);
+    page.ui->leEncoderVelocity->setText("unchanged");
+
+    // The first position only starts the measurement.
+    page.showMeasuredVelocity(100.0f);
+    QCOMPARE(page.ui->leEncoderVelocity->text(), QString("unchanged"));
+
+    QElapsedTimer elapsed;
+    elapsed.start();
+    QTest::qWait(200);
+    const qint64 upper = elapsed.elapsed();
+    page.showMeasuredVelocity(120.0f);
+    const qint64 lower = 200;
+    // 20 units in 200 ms or a little more: just under 100 units per second.
+    const double velocity = page.ui->leEncoderVelocity->text().toDouble();
+    QVERIFY2(velocity <= 20.0 * 1000.0 / lower + 0.001, qPrintable(page.ui->leEncoderVelocity->text()));
+    QVERIFY2(velocity >= 20.0 * 1000.0 / (upper + 50) - 0.001, qPrintable(page.ui->leEncoderVelocity->text()));
+    QCOMPARE(page.ui->leEncoderVelocity->text().section('.', 1).size(), 3);
+
+    // Moving back gives a negative velocity from the last position.
+    QTest::qWait(100);
+    page.showMeasuredVelocity(110.0f);
+    QVERIFY2(page.ui->leEncoderVelocity->text().toDouble() < 0, qPrintable(page.ui->leEncoderVelocity->text()));
 }
 
 QTEST_MAIN(DevicePagesTest)
