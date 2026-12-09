@@ -14,6 +14,7 @@
 #include "ImageUnity.h"
 #include "GScriptEditorSupport.h"
 #include "GScriptFormatter.h"
+#include "LensCalibrationDialog.h"
 #include "GScriptVariableInspector.h"
 #include "DeviceReplies.h"
 #include "ConveyorProtocol.h"
@@ -9958,194 +9959,44 @@ void RobotWindow::CalibrateCameraIntrinsics()
         return;
     }
 
-    QDialog dialog(this);
-    dialog.setWindowTitle(tr("Camera lens calibration"));
-    dialog.setMinimumWidth(560);
-    QVBoxLayout* root = new QVBoxLayout(&dialog);
-    QLabel* instructions = new QLabel(
-        tr("Use a flat chessboard. Columns and rows are INNER corners, not squares. "
-           "Capture at least 8 diverse views: center, all corners, different distances and tilts."),
-        &dialog);
-    instructions->setWordWrap(true);
-    root->addWidget(instructions);
-
-    QFormLayout* settings = new QFormLayout;
-    QSpinBox* columns = new QSpinBox(&dialog);
-    columns->setRange(3, 30);
-    columns->setValue(9);
-    QSpinBox* rows = new QSpinBox(&dialog);
-    rows->setRange(3, 30);
-    rows->setValue(6);
-    QDoubleSpinBox* squareSize = new QDoubleSpinBox(&dialog);
-    squareSize->setRange(0.001, 1000.0);
-    squareSize->setDecimals(3);
-    squareSize->setValue(25.0);
-    squareSize->setSuffix(tr(" mm"));
-    settings->addRow(tr("Inner corner columns"), columns);
-    settings->addRow(tr("Inner corner rows"), rows);
-    settings->addRow(tr("Square size"), squareSize);
-    root->addLayout(settings);
-
-    QLabel* liveStatus = new QLabel(tr("Waiting for a camera frame..."), &dialog);
-    QLabel* sampleStatus = new QLabel(tr("Accepted samples: 0 / 8 minimum"), &dialog);
-    QLabel* profileStatus = new QLabel(&dialog);
-    CameraCalibration::Profile existingProfile;
-    if (CameraCalibration::loadFromVariables(ProjectName, lensKey,
-                                             existingProfile)) {
-        profileStatus->setText(
-            tr("Current profile: READY — %1x%2, RMS %3 px, %4 samples")
-                .arg(existingProfile.imageSize.width()).arg(existingProfile.imageSize.height())
-                .arg(existingProfile.rmsErrorPx, 0, 'f', 3).arg(existingProfile.sampleCount));
-        UiTheme::setStatusRole(profileStatus, QStringLiteral("success"));
-    } else {
-        profileStatus->setText(tr("Current profile: NOT CALIBRATED"));
-        UiTheme::setStatusRole(profileStatus, QStringLiteral("warning"));
-    }
-    root->addWidget(liveStatus);
-    root->addWidget(sampleStatus);
-    root->addWidget(profileStatus);
-
-    QHBoxLayout* actions = new QHBoxLayout;
-    QPushButton* capture = new QPushButton(tr("Capture sample"), &dialog);
-    QPushButton* removeLast = new QPushButton(tr("Remove last"), &dialog);
-    QPushButton* clear = new QPushButton(tr("Clear samples"), &dialog);
-    QPushButton* calculate = new QPushButton(tr("Calculate and apply"), &dialog);
-    calculate->setEnabled(false);
-    removeLast->setEnabled(false);
-    clear->setEnabled(false);
-    actions->addWidget(capture);
-    actions->addWidget(removeLast);
-    actions->addWidget(clear);
-    actions->addStretch();
-    actions->addWidget(calculate);
-    root->addLayout(actions);
-
-    QDialogButtonBox* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    root->addWidget(buttons);
-
-    cv::Mat latestFrame;
-    QList<cv::Mat> calibrationImages;
-    QVector<QVector3D> viewDescriptors;
+    CameraCalibration::Profile current;
+    const bool hasProfile = CameraCalibration::loadFromVariables(ProjectName, lensKey, current);
+    LensCalibrationDialog dialog(
+        hasProfile ? &current : nullptr, m_calibrationFrame,
+        [this, lensKey] {
+            return calibrationLensKey() == lensKey && m_detectorBackend != "Offline" &&
+                   cameraEditsAllowed();
+        },
+        [this, lensKey](const CameraCalibration::Profile& profile) {
+            if (!CameraCalibration::saveToVariables(ProjectName, lensKey, profile))
+                return false;
+            m_imagePipelineController->setIntrinsicCalibration(profile);
+            VariableManager::instance().updateVarScoped(
+                ProjectName, lensKey + QStringLiteral(".IsValid"), true);
+            VariableManager::instance().updateVarScoped(
+                ProjectName, lensKey + QStringLiteral(".RmsErrorPx"), profile.rmsErrorPx);
+            VariableManager::instance().updateVarScoped(
+                ProjectName, lensKey + QStringLiteral(".MaximumViewErrorPx"),
+                profile.maximumViewErrorPx);
+            return true;
+        },
+        this);
     const QMetaObject::Connection frameConnection = connect(
         CameraInstance, &Camera::FrameCaptured, &dialog,
-        [this,&latestFrame, liveStatus,lensKey](const VisionFrame& frame) {
-        if (frame.inputEpoch!=m_cameraInputEpoch || calibrationLensKey()!=lensKey) return;
-        latestFrame = frame.image.clone();
-        liveStatus->setText(QObject::tr("Live frame: %1 x %2")
-                                .arg(latestFrame.cols).arg(latestFrame.rows));
-        UiTheme::setStatusRole(liveStatus, QStringLiteral("info"));
-    });
-    if (!m_calibrationFrame.empty()) {
-        latestFrame = m_calibrationFrame.clone();
-        liveStatus->setText(tr("Current frame: %1 x %2").arg(latestFrame.cols).arg(latestFrame.rows));
-    }
+        [this, &dialog, lensKey](const VisionFrame& frame) {
+            if (frame.inputEpoch == m_cameraInputEpoch && calibrationLensKey() == lensKey)
+                dialog.showFrame(frame.image);
+        });
 
-    auto refreshSampleState = [=, &calibrationImages]() {
-        sampleStatus->setText(QObject::tr("Accepted samples: %1 / 8 minimum")
-                                  .arg(calibrationImages.size()));
-        const bool hasSamples = !calibrationImages.isEmpty();
-        removeLast->setEnabled(hasSamples);
-        clear->setEnabled(hasSamples);
-        calculate->setEnabled(calibrationImages.size() >= 8);
-        columns->setEnabled(!hasSamples);
-        rows->setEnabled(!hasSamples);
-        squareSize->setEnabled(!hasSamples);
-    };
-
-    connect(capture, &QPushButton::clicked, &dialog,
-            [&, refreshSampleState]() {
-        if (latestFrame.empty()) {
-            QMessageBox::warning(&dialog, tr("Lens calibration"),
-                                 tr("No camera frame is available. Start camera capture first."));
-            return;
-        }
-        cv::Mat gray;
-        if (latestFrame.channels() == 1)
-            gray = latestFrame;
-        else if (latestFrame.channels() == 4)
-            cv::cvtColor(latestFrame, gray, cv::COLOR_BGRA2GRAY);
-        else
-            cv::cvtColor(latestFrame, gray, cv::COLOR_BGR2GRAY);
-        std::vector<cv::Point2f> corners;
-        const cv::Size board(columns->value(), rows->value());
-        const bool found = cv::findChessboardCorners(
-            gray, board, corners,
-            cv::CALIB_CB_ADAPTIVE_THRESH | cv::CALIB_CB_NORMALIZE_IMAGE | cv::CALIB_CB_FAST_CHECK);
-        if (!found) {
-            liveStatus->setText(tr("Chessboard not found — improve lighting/focus and show the full board"));
-            UiTheme::setStatusRole(liveStatus, QStringLiteral("danger"));
-            return;
-        }
-
-        const cv::Rect bounds = cv::boundingRect(corners);
-        const QVector3D descriptor(
-            (bounds.x + bounds.width * 0.5f) / latestFrame.cols,
-            (bounds.y + bounds.height * 0.5f) / latestFrame.rows,
-            static_cast<float>(bounds.area()) / (latestFrame.cols * latestFrame.rows));
-        for (const QVector3D& existing : viewDescriptors) {
-            if ((existing - descriptor).length() < 0.015f) {
-                liveStatus->setText(tr("View is too similar to an existing sample — move or tilt the board"));
-                UiTheme::setStatusRole(liveStatus, QStringLiteral("warning"));
-                return;
-            }
-        }
-        calibrationImages.append(latestFrame.clone());
-        viewDescriptors.append(descriptor);
-        liveStatus->setText(tr("Chessboard accepted (%1 corners)")
-                                .arg(static_cast<qulonglong>(corners.size())));
-        UiTheme::setStatusRole(liveStatus, QStringLiteral("success"));
-        refreshSampleState();
-    });
-    connect(removeLast, &QPushButton::clicked, &dialog, [&, refreshSampleState]() {
-        if (!calibrationImages.isEmpty()) {
-            calibrationImages.removeLast();
-            viewDescriptors.removeLast();
-            refreshSampleState();
-        }
-    });
-    connect(clear, &QPushButton::clicked, &dialog, [&, refreshSampleState]() {
-        calibrationImages.clear();
-        viewDescriptors.clear();
-        refreshSampleState();
-    });
-    connect(calculate, &QPushButton::clicked, &dialog, [&]() {
-        if (calibrationLensKey()!=lensKey || m_detectorBackend=="Offline" || !cameraEditsAllowed()) {
-            dialog.reject();
-            return;
-        }
-        QApplication::setOverrideCursor(Qt::WaitCursor);
-        const CameraCalibration::Result result = CameraCalibration::calibrate(
-            calibrationImages, QSize(columns->value(), rows->value()), squareSize->value());
-        QApplication::restoreOverrideCursor();
-        if (!result.isValid) {
-            QMessageBox::warning(&dialog, tr("Lens calibration"), result.errorMessage);
-            return;
-        }
-        if (!CameraCalibration::saveToVariables(ProjectName, lensKey,
-                                                result.profile)) {
-            QMessageBox::critical(&dialog, tr("Lens calibration"),
-                                  tr("Calibration succeeded but the profile could not be saved."));
-            return;
-        }
-        m_imagePipelineController->setIntrinsicCalibration(result.profile);
-        VariableManager::instance().updateVarScoped(
-            ProjectName, lensKey+QStringLiteral(".IsValid"), true);
-        VariableManager::instance().updateVarScoped(
-            ProjectName, lensKey+QStringLiteral(".RmsErrorPx"), result.profile.rmsErrorPx);
-        VariableManager::instance().updateVarScoped(
-            ProjectName, lensKey+QStringLiteral(".MaximumViewErrorPx"),
-            result.profile.maximumViewErrorPx);
-        dialog.accept();
+    if (dialog.exec() == QDialog::Accepted) {
+        const CameraCalibration::Profile& profile = dialog.appliedProfile();
         QMessageBox::information(
             this, tr("Lens calibration"),
             tr("Profile applied successfully. RMS: %1 px; worst view: %2 px.\n\n"
                "Image-to-world mapping is now invalid and must be calibrated again.")
-                .arg(result.profile.rmsErrorPx, 0, 'f', 3)
-                .arg(result.profile.maximumViewErrorPx, 0, 'f', 3));
-    });
-
-    dialog.exec();
+                .arg(profile.rmsErrorPx, 0, 'f', 3)
+                .arg(profile.maximumViewErrorPx, 0, 'f', 3));
+    }
     disconnect(frameConnection);
 }
 

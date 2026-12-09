@@ -49,6 +49,13 @@ and `GOTO` retargeting. It formats every bundled example and checks that each
 `GOTO` still lands on the same statement and that the analyzer still accepts
 the program.
 
+The `lens_calibration` suite renders chessboards seen by an ideal camera. It
+checks which views the lens calibration keeps (whole board, any channel layout,
+not too close to a view already kept), that the dialog locks the board size
+once views are kept, and that eight views solve the focal length and reach the
+caller. A camera change before **Calculate and apply** closes the dialog
+without applying.
+
 The `block_programming` suite verifies the block catalog, templates, nested
 document round trips, input bounds, structural/process diagnostics, and that
 generated templates pass the real G-Script analyzer.
