@@ -11,8 +11,12 @@ SOURCES += $$PWD/tst_drawing.cpp \
     $$PWD/../../src/DrawingProgram.cpp \
     $$PWD/../../src/DrawingVectorImporter.cpp \
     $$PWD/../../src/DrawingWidget.cpp \
-    $$PWD/../../src/DrawingExporter.cpp
+    $$PWD/../../src/DrawingExporter.cpp \
+    $$PWD/../../src/DrawingPage.cpp \
+    $$PWD/../../src/UiTheme.cpp
 HEADERS += $$PWD/../../include/DrawingProgram.h \
     $$PWD/../../include/DrawingVectorImporter.h \
     $$PWD/../../include/DrawingWidget.h \
-    $$PWD/../../include/DrawingExporter.h
+    $$PWD/../../include/DrawingExporter.h \
+    $$PWD/../../include/DrawingPage.h \
+    $$PWD/../../include/UiTheme.h

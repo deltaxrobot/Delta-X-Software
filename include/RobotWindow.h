@@ -724,7 +724,6 @@ private:
     void loadImages(const QString& dirPath, QListWidget* lwImageList);
     void onImageItemClicked(QListWidgetItem* item);
     void pastePointValues(QLineEdit* leX, QLineEdit* leY, QLineEdit* leZ);
-    void pastePointValues(QLineEdit* lePoint);
     void insertOrUpdatePositionDeclaration(const QString& varName, const QVector3D& vector);
     void runPythonFile(QString filePath);
     void createExternalVisionProcess();

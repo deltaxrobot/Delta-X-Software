@@ -13,6 +13,7 @@ SOURCES += $$PWD/../../src/DrawingProgram.cpp \
     $$PWD/../../src/DrawingVectorImporter.cpp \
     $$PWD/../../src/DrawingWidget.cpp \
     $$PWD/../../src/DrawingExporter.cpp \
+    $$PWD/../../src/DrawingPage.cpp \
     $$PWD/../../src/HomographyImageView.cpp \
     $$PWD/../../src/ColorSampleView.cpp \
     $$PWD/../../src/ColorMask.cpp \
@@ -29,6 +30,7 @@ SOURCES += $$PWD/../../src/DrawingProgram.cpp \
 HEADERS += $$PWD/../../include/DrawingWidget.h \
     $$PWD/../../include/DrawingVectorImporter.h \
     $$PWD/../../include/DrawingExporter.h \
+    $$PWD/../../include/DrawingPage.h \
     $$PWD/../../include/HomographyImageView.h \
     $$PWD/../../include/ColorSampleView.h \
     $$PWD/../../include/FilterWindow.h \

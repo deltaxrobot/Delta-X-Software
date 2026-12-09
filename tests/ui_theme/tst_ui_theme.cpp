@@ -24,6 +24,7 @@
 #include "SettingsPanel.h"
 #include "TwoPointCalibrationDialog.h"
 #include "UiTheme.h"
+#include "DrawingPage.h"
 #include <QSslSocket>
 #include <QXmlStreamReader>
 #include <QtTest>
@@ -1084,8 +1085,16 @@ class UiThemeTest : public QObject
         QMainWindow window;
         Ui::RobotWindow ui;
         ui.setupUi(&window);
-        UiTheme::prepareForm(
-            &window, {ui.wConveyorCanvas, ui.ImageFrame, ui.lbImageForDrawing, ui.lbDrawingArea});
+        UiTheme::prepareForm(&window, {ui.wConveyorCanvas});
+        DrawingExporter drawing(&window);
+        auto* drawingLayout = new QVBoxLayout(ui.tDrawing);
+        drawingLayout->setContentsMargins(0, 0, 0, 0);
+        auto* drawingPage = new DrawingPage(&drawing, ui.pteGcodeArea, [] { return QString(); },
+                                            ui.tDrawing);
+        drawingLayout->addWidget(drawingPage);
+        auto* drawingCanvas = drawingPage->canvas();
+        auto* exportDrawing = drawingPage->findChild<QToolButton*>("pbExportDrawingGcodes");
+        QVERIFY(exportDrawing);
         for (QAbstractButton* button : window.findChildren<QAbstractButton*>())
         {
             if (button->icon().isNull() ||
@@ -1097,19 +1106,7 @@ class UiThemeTest : public QObject
                      qPrintable(button->objectName() + " has an unmanaged fixed-color icon"));
         }
         QCOMPARE(ui.tbStepYMinus->maximumSize(), QSize(48, 48));
-        DrawingExporter drawing(&window);
-        drawing.SetDrawingParameterPointer(
-            ui.lbImageForDrawing, ui.lbImageWidth, ui.lbImageHeight, ui.leHeightScale,
-            ui.leWidthScale, ui.leSpace, ui.leDrawingThreshold, ui.hsDrawingThreshold,
-            ui.cbReverseDrawing, ui.cbDrawMethod, ui.cbConversionTool);
-        drawing.SetDrawingAreaWidget(ui.lbDrawingArea);
-        drawing.SetGcodeEditor(ui.pteGcodeArea);
-        drawing.SetEffector(ui.cbDrawingEffector);
-        drawing.SetGcodeExportParameterPointer(ui.leSafeZHeight, ui.leTravelSpeed,
-                                               ui.leDrawingSpeed, ui.leDrawingAcceleration);
-        drawing.SetDrawingPointInPlane(ui.leADrawingPoint, ui.leBDrawingPoint, ui.leCDrawingPoint);
-        drawing.SetupPanel(ui.tDrawing);
-        ui.lbDrawingArea->replacePaths({{{-20, -20}, {20, -20}, {20, 20}, {-20, 20}, {-20, -20}}});
+        drawingCanvas->replacePaths({{{-20, -20}, {20, -20}, {20, 20}, {-20, 20}, {-20, -20}}});
         QCOMPARE(ui.wObjectDetecting->minimumHeight(), 0);
         QCOMPARE(ui.wgJoggingScrollWidget->minimumHeight(), 0);
         QVERIFY(ui.pbSaveGcode->maximumWidth() >= 30);
@@ -1132,9 +1129,9 @@ class UiThemeTest : public QObject
             snapshot(window, theme + QString("-workspace-%1").arg(index));
             if (ui.twModule->currentWidget() == ui.tDrawing)
             {
-                QVERIFY(ui.lbDrawingArea->isVisible());
-                QVERIFY(ui.lbDrawingArea->width() >= 240);
-                QVERIFY(ui.pbExportDrawingGcodes->isVisible());
+                QVERIFY(drawingCanvas->isVisible());
+                QVERIFY(drawingCanvas->width() >= 240);
+                QVERIFY(exportDrawing->isVisible());
                 snapshot(*ui.tDrawing, theme + "-drawing");
             }
         }

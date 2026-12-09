@@ -1,6 +1,7 @@
 ﻿#include "ActivityLog.h"
 #include "YoloDetectorPanel.h"
 #include "DevicePillBar.h"
+#include "DrawingPage.h"
 #include "RobotWindow.h"
 #include "ui_RobotWindow.h"
 #include "SoftwareManager.h"
@@ -329,9 +330,6 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     // Preserve only domain canvases; jogging uses its own shared-theme rules.
     const QList<QWidget*> preservedVisualRoots = {
         ui->wConveyorCanvas,
-        ui->ImageFrame,
-        ui->lbImageForDrawing,
-        ui->lbDrawingArea,
     };
     UiTheme::prepareForm(this, preservedVisualRoots);
     // Only XYZ continuous jogging is implemented. The old rotary placeholders
@@ -593,13 +591,11 @@ void RobotWindow::InitVariables()
     //-------- 2Drawing Module ------------
 
     DeltaDrawingExporter = new DrawingExporter(this);
-    DeltaDrawingExporter->SetDrawingParameterPointer(ui->lbImageForDrawing, ui->lbImageWidth, ui->lbImageHeight, ui->leHeightScale, ui->leWidthScale, ui->leSpace, ui->leDrawingThreshold, ui->hsDrawingThreshold, ui->cbReverseDrawing, ui->cbDrawMethod, ui->cbConversionTool);
-    DeltaDrawingExporter->SetDrawingAreaWidget(ui->lbDrawingArea);
-    DeltaDrawingExporter->SetGcodeEditor(ui->pteGcodeArea);
-    DeltaDrawingExporter->SetEffector(ui->cbDrawingEffector);
-    DeltaDrawingExporter->SetGcodeExportParameterPointer(ui->leSafeZHeight, ui->leTravelSpeed, ui->leDrawingSpeed, ui->leDrawingAcceleration);
-    DeltaDrawingExporter->SetDrawingPointInPlane(ui->leADrawingPoint, ui->leBDrawingPoint, ui->leCDrawingPoint);
-    DeltaDrawingExporter->SetupPanel(ui->tDrawing);
+    auto* drawingLayout = new QVBoxLayout(ui->tDrawing);
+    drawingLayout->setContentsMargins(0, 0, 0, 0);
+    drawingLayout->addWidget(new DrawingPage(DeltaDrawingExporter, ui->pteGcodeArea, [this] {
+        return QString("%1, %2, %3").arg(ui->leX->text()).arg(ui->leY->text()).arg(ui->leZ->text());
+    }, ui->tDrawing));
     connect(DeltaDrawingExporter, &DrawingExporter::parametersChanged, this, [this] {
         VariableManager::instance().updateVarScoped(ProjectName, "Drawing.Parameters",
                                                     DeltaDrawingExporter->parameters());
@@ -3114,32 +3110,6 @@ void RobotWindow::InitEvents()
 
     //---------- Menu -----------
 
-    //----------- Drawing -----------
-	connect(ui->pbOpenPicture, SIGNAL(clicked(bool)), DeltaDrawingExporter, SLOT(OpenImage()));
-	connect(ui->pbPainting, SIGNAL(clicked(bool)), DeltaDrawingExporter, SLOT(ConvertToDrawingArea()));
-
-	connect(ui->pbDrawLine, SIGNAL(clicked(bool)), ui->lbDrawingArea, SLOT(SelectLineTool()));
-	connect(ui->pbDrawRectangle, SIGNAL(clicked(bool)), ui->lbDrawingArea, SLOT(SelectRectangleTool()));
-	connect(ui->pbDrawCircle, SIGNAL(clicked(bool)), ui->lbDrawingArea, SLOT(SelectCircleTool()));
-	connect(ui->pbDrawArc, SIGNAL(clicked(bool)), ui->lbDrawingArea, SLOT(SelectArcTool()));
-	connect(ui->pbZoomIn, SIGNAL(clicked(bool)), ui->lbDrawingArea, SLOT(SelectZoomInTool()));
-	connect(ui->pbZoomOut, SIGNAL(clicked(bool)), ui->lbDrawingArea, SLOT(SelectZoomOutTool()));
-    connect(ui->pbEraserAll, SIGNAL(clicked(bool)), ui->lbDrawingArea, SLOT(EraserAll()));
-	connect(ui->pbCursor, SIGNAL(clicked(bool)), ui->lbDrawingArea, SLOT(SelectCursor()));
-
-    connect(ui->pbExportDrawingGcodes, SIGNAL(clicked(bool)), DeltaDrawingExporter, SLOT(ExportGcodes()));
-    connect(ui->pbGetPlaneAPoint, &QPushButton::clicked, [=]()
-    {
-        pastePointValues(ui->leADrawingPoint);
-    });
-    connect(ui->pbGetPlaneBPoint, &QPushButton::clicked, [=]()
-    {
-        pastePointValues(ui->leBDrawingPoint);
-    });
-    connect(ui->pbGetPlaneCPoint, &QPushButton::clicked, [=]()
-    {
-        pastePointValues(ui->leCDrawingPoint);
-    });
 
 
 }
@@ -9585,17 +9555,6 @@ void RobotWindow::pastePointValues(QLineEdit *leX, QLineEdit *leY, QLineEdit *le
         leY->setText(QString::number(y.toFloat()));
         leZ->setText(QString::number(z.toFloat()));
     }
-}
-
-void RobotWindow::pastePointValues(QLineEdit *lePoint)
-{
-    QString x = ui->leX->text();
-    QString y = ui->leY->text();
-    QString z = ui->leZ->text();
-
-    // convert x, y z to text "x,y,z"
-    QString pointText = QString("%1, %2, %3").arg(x).arg(y).arg(z);
-    lePoint->setText(pointText);
 }
 
 void RobotWindow::sendGcode(QString prefix, QString para1, QString para2)

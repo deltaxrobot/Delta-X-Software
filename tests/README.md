@@ -205,5 +205,6 @@ disconnected before approving a release.
 `python tools/run-tests.py --test drawing --jobs 4` covers mm coordinates,
 mouse-drag completion, undo/redo, view transforms, document validation,
 PNG/SVG conversion, raster row separation, sloped-plane clearance, G-code
-feed rates, laser-off ordering, settings round-trips and panel geometry.
+feed rates, laser-off ordering, settings round-trips, panel geometry, and the
+`DrawingPage` control names, defaults and button wiring.
 These tests never connect to or move a robot.
