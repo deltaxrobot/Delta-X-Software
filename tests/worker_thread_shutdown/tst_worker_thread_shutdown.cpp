@@ -1,6 +1,7 @@
 #include "WorkerThreadShutdown.h"
 
 #include <QAtomicInt>
+#include <QDeadlineTimer>
 #include <QPointer>
 #include <QThread>
 #include <QtTest>
@@ -116,18 +117,31 @@ void WorkerThreadShutdownTest::survivesWorkersDeletedRightAfterQuit()
 {
     // Regression for the crash in ~RobotWindow: obj->thread()->quit() followed
     // by obj->thread()->wait() read the worker again after its thread had
-    // already deleted it. Under CPU load that crashed several times per
-    // hundred shutdowns.
+    // already deleted it, which crashed now and then under CPU load.
+    //
+    // On a Mac all 20000 shutdowns take under a second, and they caught the
+    // old code in all of seven runs; 2000 caught it in one run of five. The
+    // Linux CI runner takes about ten seconds. The Windows CI runner needs
+    // more than 10 ms per shutdown under this load, because the spinners hold
+    // every core for a whole time slice, so 20000 took over five minutes. The
+    // loop therefore stops after a time budget. The helper is the same code on
+    // every platform: the faster runners carry the regression check and the
+    // Windows run is a smoke check.
     CpuLoad load;
-    constexpr int kWorkers = 20000;
-    for (int i = 0; i < kWorkers; ++i) {
+    constexpr int kMaxWorkers = 20000;
+    constexpr int kMinWorkers = 200;
+    const QDeadlineTimer budget(30000);
+    int stopped = 0;
+    while (stopped < kMaxWorkers && (stopped < kMinWorkers || !budget.hasExpired())) {
         QThread thread;
         QAtomicPointer<QThread> destroyedOn;
         Worker* worker = startWorker(&thread, &destroyedOn);
         stopWorkerThread(worker);
         QVERIFY(thread.isFinished());
         QCOMPARE(destroyedOn.loadAcquire(), &thread);
+        ++stopped;
     }
+    qInfo("Stopped %d workers under load", stopped);
 }
 
 QTEST_GUILESS_MAIN(WorkerThreadShutdownTest)
