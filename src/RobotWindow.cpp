@@ -22,6 +22,7 @@
 #include "GScriptVariableInspector.h"
 #include "DeviceReplies.h"
 #include "ConveyorProtocol.h"
+#include "PhoneControlDialog.h"
 #include "PluginHostBridge.h"
 #include "PluginManager.h"
 #include "PluginManagerWidget.h"
@@ -102,10 +103,6 @@
 #include <opencv2/calib3d.hpp>
 #include <opencv2/imgproc.hpp>
 #include <opencv2/core/version.hpp>
-#if CV_VERSION_MAJOR > 4 || (CV_VERSION_MAJOR == 4 && \
-    (CV_VERSION_MINOR > 5 || (CV_VERSION_MINOR == 5 && CV_VERSION_REVISION >= 5)))
-#include <opencv2/objdetect.hpp>
-#endif
 #include "sdk/DeltaXVersion.h"
 
 namespace
@@ -115,42 +112,6 @@ constexpr double defaultDeviceShare = 0.375;
 constexpr int compactWindowWidth = 1380;
 constexpr int workspaceHandleWidth = 30;
 constexpr bool showCell3DWorkspace = false;
-
-QList<QPair<QString, QHostAddress>> webControlNetworks()
-{
-    struct Candidate { QString name; QHostAddress address; int priority; };
-    QList<Candidate> candidates;
-    const QRegularExpression virtualNetwork(
-        "virtual|vethernet|vmware|hyper-v|docker|wsl|tailscale|zerotier|vpn|wireguard",
-        QRegularExpression::CaseInsensitiveOption);
-    for (const auto& interface : QNetworkInterface::allInterfaces()) {
-        const auto flags = interface.flags();
-        if (!(flags & QNetworkInterface::IsUp) || !(flags & QNetworkInterface::IsRunning) ||
-            (flags & QNetworkInterface::IsLoopBack))
-            continue;
-        const auto name = interface.humanReadableName();
-        int priority = interface.type() == QNetworkInterface::Wifi ? 0
-                     : interface.type() == QNetworkInterface::Ethernet ? 1 : 2;
-        if (virtualNetwork.match(name).hasMatch())
-            priority = 3;
-        for (const auto& entry : interface.addressEntries()) {
-            if (SocketConnectionManager::isPrivateWebAddress(entry.ip()))
-                candidates.append({name, entry.ip(), priority});
-        }
-    }
-    std::stable_sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) {
-        return a.priority < b.priority;
-    });
-    QList<QPair<QString, QHostAddress>> result;
-    QSet<QHostAddress> seen;
-    for (const auto& candidate : candidates) {
-        if (seen.contains(candidate.address))
-            continue;
-        seen.insert(candidate.address);
-        result.append({candidate.name, candidate.address});
-    }
-    return result;
-}
 
 QString defaultGcodeDirectory()
 {
@@ -1315,7 +1276,7 @@ void RobotWindow::InitSocketConnection()
 {
     // ---------- Server ---------
 
-    // T�m ip local c?a m�y
+    // The address the project web server listens on.
     QSettings networkSettings;
     const bool allowLanControl = networkSettings.value(
         QStringLiteral("Network/AllowLanControl"), false).toBool();
@@ -1410,7 +1371,7 @@ void RobotWindow::InitSocketConnection()
         ctx.addresses.append({tr("This computer (127.0.0.1)"), "127.0.0.1"});
         before.address = QStringLiteral("127.0.0.1");
         if (ctx.lan) {
-            for (const auto& [name, ip] : webControlNetworks())
+            for (const auto& [name, ip] : PhoneControlDialog::pairingNetworks())
                 ctx.addresses.append({QString("%1 (%2)").arg(name, ip.toString()), ip.toString()});
             before.address = settings.value(prefix + "ListenAddress", localIP).toString();
             if (std::none_of(ctx.addresses.cbegin(), ctx.addresses.cend(),
@@ -1485,261 +1446,38 @@ void RobotWindow::InitSocketConnection()
         openRequestedDevice();
     });
 
-    connect(this, &RobotWindow::webControlRequested, this, [this]
-    {
+    connect(this, &RobotWindow::webControlRequested, this, [this] {
         auto* manager = ConnectionManager;
-        const auto networks = webControlNetworks();
-        QDialog dialog(this);
-        dialog.setObjectName("webControlPairDialog");
-        dialog.setWindowTitle(tr("Phone control"));
-        auto* layout = new QVBoxLayout(&dialog);
-        layout->setContentsMargins(16, 16, 16, 14);
-        layout->setSpacing(14);
-        layout->setSizeConstraint(QLayout::SetFixedSize);
-
-        auto* phone = new QFrame(&dialog);
-        phone->setObjectName("webPhonePanel");
-        auto* phoneLayout = new QVBoxLayout(phone);
-        phoneLayout->setContentsMargins(16, 14, 16, 14);
-        phoneLayout->setSpacing(10);
-        layout->addWidget(phone);
-        auto* heading = new QLabel(tr("Pair a phone"), phone);
-        heading->setObjectName("webPhoneHeading");
-        phoneLayout->addWidget(heading);
-        auto* hint = new QLabel(tr("Connect both devices to the same Wi-Fi."), phone);
-        hint->setProperty("textRole", "hint");
-        hint->setWordWrap(true);
-        phoneLayout->addWidget(hint);
-
-        auto* network = new QComboBox(phone);
-        network->setObjectName("webControlNetwork");
-        network->setAccessibleName(tr("Network adapter"));
-        network->setToolTip(tr("Choose the private network shared with your device."));
-        for (const auto& [name, address] : networks)
-            network->addItem(tr("%1 · %2").arg(name, address.toString()), address.toString());
-        const auto previous = QSettings().value(QStringLiteral("Network/WebControlAddress")).toString();
-        if (const int index = network->findData(previous); index >= 0)
-            network->setCurrentIndex(index);
-        network->setVisible(network->count() > 1);
-        phoneLayout->addWidget(network);
-
-        auto* qr = new QLabel(phone);
-        qr->setObjectName("webControlQr");
-        qr->setAccessibleName(tr("Web Control pairing QR"));
-        qr->setAlignment(Qt::AlignCenter);
-        qr->hide();
-        phoneLayout->addWidget(qr, 0, Qt::AlignHCenter);
-        auto* state = new QLabel(phone);
-        state->setObjectName("webControlPairState");
-        state->setWordWrap(true);
-        phoneLayout->addWidget(state);
-
-        auto* actions = new QHBoxLayout;
-        auto* pair = new QPushButton(tr("Pair phone"), phone);
-        auto* copy = new QPushButton(tr("Copy link"), phone);
-        pair->setObjectName("webControlPairPhone");
-        pair->setAutoDefault(false);
-        copy->setObjectName("webControlCopy");
-        copy->setAutoDefault(false);
-        pair->setEnabled(!networks.isEmpty());
-        copy->setEnabled(false);
-        copy->hide();
-        actions->addWidget(pair);
-        actions->addWidget(copy);
-        actions->addStretch();
-        auto* turnOff = new QPushButton(tr("Turn off access"), phone);
-        turnOff->setObjectName("webControlTurnOff");
-        turnOff->setAccessibleName(tr("Turn off phone access"));
-        turnOff->setToolTip(tr("Close phone access for this project and disconnect every paired device."));
-        turnOff->setAutoDefault(false);
-        turnOff->hide();
-        actions->addWidget(turnOff);
-        phoneLayout->addLayout(actions);
-
-        // Paired devices, each with its own Disconnect.
-        auto* devices = new QWidget(phone);
-        devices->setObjectName("webControlDevices");
-        auto* devicesLayout = new QVBoxLayout(devices);
-        devicesLayout->setContentsMargins(0, 6, 0, 0);
-        devicesLayout->setSpacing(6);
-        auto* devicesTitle = new QLabel(tr("Paired devices"), devices);
-        devicesTitle->setObjectName("webControlDevicesTitle");
-        devicesLayout->addWidget(devicesTitle);
-        auto* deviceRows = new QVBoxLayout;
-        deviceRows->setSpacing(6);
-        devicesLayout->addLayout(deviceRows);
-        devices->hide();
-        phoneLayout->addWidget(devices);
-
-        auto* footer = new QHBoxLayout;
-        auto* open = new QPushButton(tr("Open on this computer"), &dialog);
-        open->setObjectName("webControlOpenDesktop");
-        open->setFlat(true);
-        open->setAutoDefault(false);
-        open->setCursor(Qt::PointingHandCursor);
-        open->setToolTip(tr("Open Web Control in a browser on this computer. Phone access is not needed."));
-        open->setEnabled(!manager->controlUrl().isEmpty());
-        auto* close = new QPushButton(tr("Done"), &dialog);
-        close->setAutoDefault(false);
-        footer->addWidget(open);
-        footer->addStretch();
-        footer->addWidget(close);
-        layout->addLayout(footer);
-        UiTheme::prepareForm(&dialog);
-        UiTheme::setControlRole(pair, QStringLiteral("primary"));
-        // prepareForm makes frame layouts impose their minimum size, which
-        // would shrink the panel to its narrowest content. A fixed width keeps
-        // the hint on one line and the dialog width steady when the QR or the
-        // device list appears.
-        phoneLayout->setSizeConstraint(QLayout::SetDefaultConstraint);
-        phone->setFixedWidth(416);
-
-        const auto refreshDevices = [&] {
-            while (auto* item = deviceRows->takeAt(0)) {
-                delete item->widget();
-                delete item;
-            }
-            turnOff->setVisible(m_phoneControlActive);
-            devices->setVisible(m_phoneControlActive);
-            if (!m_phoneControlActive)
-                return;
-            if (m_phoneDevices.isEmpty()) {
-                auto* none = new QLabel(tr("No device is paired yet."), devices);
-                none->setObjectName("webControlDeviceDetail");
-                deviceRows->addWidget(none);
-            }
-            for (const auto& value : std::as_const(m_phoneDevices)) {
-                const auto device = value.toObject();
-                auto* row = new QWidget(devices);
-                row->setObjectName("webControlDevice");
-                auto* rowLayout = new QHBoxLayout(row);
-                rowLayout->setContentsMargins(0, 0, 0, 0);
-                auto* text = new QVBoxLayout;
-                text->setSpacing(0);
-                auto* name = new QLabel(device.value("name").toString(), row);
-                name->setObjectName("webControlDeviceName");
-                const auto paired = QDateTime::fromString(device.value("paired").toString(), Qt::ISODate);
-                auto* detail = new QLabel(tr("%1 · paired at %2")
-                                              .arg(device.value("address").toString(),
-                                                   QLocale().toString(paired.time(), QLocale::ShortFormat)), row);
-                detail->setObjectName("webControlDeviceDetail");
-                text->addWidget(name);
-                text->addWidget(detail);
-                rowLayout->addLayout(text, 1);
-                auto* disconnect = new QPushButton(tr("Disconnect"), row);
-                disconnect->setObjectName("webControlDisconnect");
-                disconnect->setAutoDefault(false);
-                disconnect->setAccessibleName(tr("Disconnect %1").arg(name->text()));
-                rowLayout->addWidget(disconnect);
-                const auto id = device.value("id").toString();
-                connect(disconnect, &QPushButton::clicked, &dialog, [manager, id, disconnect] {
-                    disconnect->setEnabled(false);
-                    QMetaObject::invokeMethod(manager, [manager, id] { manager->endPhoneSession(id); },
-                                              Qt::QueuedConnection);
-                });
-                deviceRows->addWidget(row);
-            }
-            UiTheme::polishWidgetTree(devices);
-        };
-
-        QUrl pairUrl;
-        QTimer expiry;
-        expiry.setSingleShot(true);
-        const auto clear = [&](const QString& text) {
-            expiry.stop();
-            pairUrl.clear();
-            qr->clear();
-            qr->hide();
-            copy->setEnabled(false);
-            copy->hide();
-            copy->setText(tr("Copy link"));
-            pair->setText(tr("Pair phone"));
-            hint->setText(tr("Connect both devices to the same Wi-Fi."));
-            state->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-            state->setVisible(!text.isEmpty());
-            state->setText(text);
-        };
-        const auto generate = [&] {
-            clear(QString());
-            if (network->count() == 0) {
-                state->setText(tr("Connect this computer and your device to the same private network."));
-                return;
-            }
-            const QHostAddress address(network->currentData().toString());
-            QSettings().setValue(QStringLiteral("Network/WebControlAddress"), address.toString());
+        PhoneControlDialog::Server server;
+        server.pairPhone = [manager](const QHostAddress& address) {
+            QUrl link;
             QMetaObject::invokeMethod(manager, [&] {
                 if (!manager->enablePhoneControl(address).isEmpty())
-                    pairUrl = manager->issueControlPairingLink(true);
+                    link = manager->issueControlPairingLink(true);
             }, Qt::BlockingQueuedConnection);
-            if (pairUrl.isEmpty()) {
-                state->show();
-                state->setText(tr("Network access could not start. Try another adapter."));
-                return;
-            }
-            pair->setText(tr("New QR"));
-            copy->show();
-            copy->setEnabled(true);
-            expiry.start(SocketConnectionManager::ControlPairingLifetimeMs);
-            hint->setText(tr("Scan with your phone camera to open Web Control."));
-            state->show();
-            state->setText(tr("Valid for 2 minutes · One device"));
-#if CV_VERSION_MAJOR > 4 || (CV_VERSION_MAJOR == 4 && \
-    (CV_VERSION_MINOR > 5 || (CV_VERSION_MINOR == 5 && CV_VERSION_REVISION >= 5)))
-            try {
-                cv::Mat matrix;
-                cv::QRCodeEncoder::create()->encode(pairUrl.toString(QUrl::FullyEncoded).toStdString(), matrix);
-                if (!matrix.empty()) {
-                    const QImage data(matrix.data, matrix.cols, matrix.rows, int(matrix.step), QImage::Format_Grayscale8);
-                    QImage framed(matrix.cols + 8, matrix.rows + 8, QImage::Format_RGB32);
-                    framed.fill(Qt::white);
-                    QPainter painter(&framed);
-                    painter.drawImage(4, 4, data);
-                    painter.end();
-                    const int pixels = framed.width() * qMax(1, 250 / framed.width());
-                    qr->setPixmap(QPixmap::fromImage(framed).scaled(pixels, pixels, Qt::KeepAspectRatio,
-                                                                   Qt::FastTransformation));
-                    state->setAlignment(Qt::AlignCenter);
-                    qr->show();
-                    return;
-                }
-            } catch (const cv::Exception&) {
-                // The pairing link still works on builds without a QR encoder.
-            }
-#endif
-            state->setText(tr("QR is unavailable. Use Copy link instead."));
+            return link;
         };
-        connect(pair, &QPushButton::clicked, &dialog, generate);
-        connect(copy, &QPushButton::clicked, &dialog, [&] {
-            if (pairUrl.isEmpty()) return;
-            QApplication::clipboard()->setText(pairUrl.toString(QUrl::FullyEncoded));
-            copy->setText(tr("Link copied"));
-        });
-        connect(open, &QPushButton::clicked, &dialog, [&] {
-            QUrl desktopUrl;
-            QMetaObject::invokeMethod(manager, [&] {
-                desktopUrl = manager->issueControlPairingLink();
-            }, Qt::BlockingQueuedConnection);
-            if (!desktopUrl.isEmpty()) QDesktopServices::openUrl(desktopUrl);
-        });
-        connect(turnOff, &QPushButton::clicked, &dialog, [&] {
+        server.desktopLink = [manager] {
+            QUrl link;
+            QMetaObject::invokeMethod(manager, [&] { link = manager->issueControlPairingLink(); },
+                                      Qt::BlockingQueuedConnection);
+            return link;
+        };
+        server.turnOff = [manager] {
             QMetaObject::invokeMethod(manager, [manager] { manager->disablePhoneControl(); },
                                       Qt::BlockingQueuedConnection);
-            clear(tr("Phone access is off."));
-        });
-        connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
-        connect(&expiry, &QTimer::timeout, &dialog, [&] { clear(tr("QR expired. Select Pair phone for a new code.")); });
-        connect(manager, &SocketConnectionManager::controlPairingRedeemed, &dialog, [&](bool phone) {
-            if (phone) clear(tr("Device paired."));
-        });
-        connect(this, &RobotWindow::phoneControlStateChanged, &dialog, refreshDevices);
-        refreshDevices();
-        if (networks.isEmpty())
-            clear(tr("No private network available for pairing."));
-        else if (m_phoneControlActive)
-            clear(tr("Phone access is on."));
-        else
-            state->hide();
-        close->setFocus();
+        };
+        server.disconnect = [manager](const QString& id) {
+            QMetaObject::invokeMethod(manager, [manager, id] { manager->endPhoneSession(id); },
+                                      Qt::QueuedConnection);
+        };
+        server.desktopAvailable = !manager->controlUrl().isEmpty();
+        PhoneControlDialog dialog(PhoneControlDialog::pairingNetworks(), server,
+                                  m_phoneControlActive, m_phoneDevices, this);
+        connect(manager, &SocketConnectionManager::controlPairingRedeemed, &dialog,
+                &PhoneControlDialog::pairingRedeemed);
+        connect(this, &RobotWindow::phoneControlStateChanged, &dialog,
+                [this, &dialog] { dialog.setPhoneState(m_phoneControlActive, m_phoneDevices); });
         dialog.exec();
     });
 }

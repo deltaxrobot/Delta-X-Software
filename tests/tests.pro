@@ -18,6 +18,7 @@ SUBDIRS += \
     gscript_templates \
     position_variable \
     plugin_host_bridge \
+    phone_control_dialog \
     block_programming \
     variable_manager \
     tracking_claim \
@@ -49,6 +50,7 @@ gscript_formatter.file = $$PWD/gscript_formatter/gscript_formatter.pro
 gscript_templates.file = $$PWD/gscript_templates/gscript_templates.pro
 position_variable.file = $$PWD/position_variable/position_variable.pro
 plugin_host_bridge.file = $$PWD/plugin_host_bridge/plugin_host_bridge.pro
+phone_control_dialog.file = $$PWD/phone_control_dialog/phone_control_dialog.pro
 block_programming.file = $$PWD/block_programming/block_programming.pro
 variable_manager.file = $$PWD/variable_manager/variable_manager.pro
 tracking_claim.file = $$PWD/tracking_claim/tracking_claim.pro

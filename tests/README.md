@@ -80,6 +80,11 @@ variables, device commands sent through the broker as plugin commands,
 detection frames, claiming and completing tracked objects, health and telemetry
 variables, a controlled stop that faults the cell, and plugin log lines.
 
+The `phone_control_dialog` suite drives the **Phone control** dialog with a
+fake web server: no network, pairing with a QR and **Copy link**, a pairing
+that cannot start, a redeemed link, the remembered network, the paired device
+list with **Disconnect**, **Turn off access** and **Open on this computer**.
+
 The `block_programming` suite verifies the block catalog, templates, nested
 document round trips, input bounds, structural/process diagnostics, and that
 generated templates pass the real G-Script analyzer.
