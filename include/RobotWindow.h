@@ -175,15 +175,9 @@ public:
     // ========== SETTINGS MANAGEMENT ==========
     void LoadSettings();
     void LoadGeneralSettings();
-    void LoadJoggingSettings(QSettings* setting);
-    void Load2DSettings(QSettings* setting);
-    void Load3DSettings(QSettings* setting);
     void LoadExternalDeviceSettings();
     void LoadRobotSettings();
-    void LoadTerminalSettings(QSettings* setting);
-    void LoadGcodeEditorSettings(QSettings* setting);
     void LoadObjectDetectorSetting();
-    void LoadPluginSetting(QSettings* setting);
 
     void SaveSettings(QSettings* setting);
     void SaveGeneralSettings(QSettings* setting);
@@ -319,7 +313,6 @@ public slots:
     void MoveRobot(QString gcode);
     void MoveRobot(QString axis, float step);
     void MoveRobotFollowObject(float x, float y, float angle);
-    void DoADemo();
     void UpdateRobotPositionToUI();
 
     // ========== END EFFECTOR SLOTS ==========
@@ -333,7 +326,6 @@ public slots:
     // ========== GCODE EDITOR SLOTS ==========
 	void SaveProgram();
 	void ExecuteProgram();
-    void ClickExecuteButton(bool val);
     void ExecuteCurrentLine(int, QString);
     void HighLineCurrentLine(int pos);
     void OnEditorTextChanged();
@@ -349,7 +341,6 @@ public slots:
     void OpenBlocklyEditor();
     void LoadGscriptFromRemote(QString gcode);
     void DispatchRemoteGScript(QString gcode);
-    void AddGcodeLine(QString gcode);
     void LoadGcodeFromFileToEditor(const QModelIndex &index);
     void LoadGcode(QString filePath);
     void SelectGcodeExplorer();
@@ -362,7 +353,6 @@ public slots:
 
     // ========== VARIABLE MANAGEMENT SLOTS ==========
     void UpdateVariable(QString key, QVariant value);
-    void UpdateVariables(QString cmd);
     void UpdateGcodeValueToDeviceUI(QString deviceName, QString gcode);
 
     // ========== CONVEYOR CONTROL SLOTS ==========
@@ -472,7 +462,6 @@ public slots:
     #ifdef JOY_STICK
     // ========== JOYSTICK SLOTS ==========
     void ProcessJoystickButton(const QJoystickButtonEvent& event);
-    void ProcessJoystickAxis(const QJoystickAxisEvent& event);
     void ProcessJoystickPOV(const QJoystickPOVEvent& event);
     #endif
 #endif

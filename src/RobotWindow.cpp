@@ -3204,16 +3204,6 @@ void RobotWindow::OpenBlocklyEditor()
         tr("Block Programming is experimental and disabled. Enable it in the Plugin Manager, then restart Delta X Software."));
 }
 
-void RobotWindow::AddGcodeLine(QString gcode)
-{
-    if (!gcode.endsWith(QLatin1Char('\n')))
-        gcode += QLatin1Char('\n');
-
-    ui->pteGcodeArea->moveCursor (QTextCursor::End);
-    ui->pteGcodeArea->insertPlainText(gcode);
-    ui->pteGcodeArea->moveCursor(QTextCursor::End);
-}
-
 void RobotWindow::LoadGcodeFromFileToEditor(const QModelIndex &index)
 {
     const QString filePath = explorerModel.filePath(index);
@@ -4866,21 +4856,6 @@ void RobotWindow::LoadRobotSettings()
     isLoadingSettings = false;
 }
 
-void RobotWindow::LoadJoggingSettings(QSettings *setting)
-{
-
-}
-
-void RobotWindow::Load2DSettings(QSettings *setting)
-{
-
-}
-
-void RobotWindow::Load3DSettings(QSettings *setting)
-{
-
-}
-
 void RobotWindow::LoadExternalDeviceSettings()
 {
     loadConveyorSettings();
@@ -4968,18 +4943,6 @@ void RobotWindow::applyEncoderRoute(const QString& encoder)
                               Q_ARG(int, source.isEmpty() ? -1 : getIDfromName(source)),
                               Q_ARG(int, channel));
     refreshSceneTracking();
-}
-
-void RobotWindow::LoadTerminalSettings(QSettings *setting)
-{
-
-}
-
-void RobotWindow::LoadGcodeEditorSettings(QSettings *setting)
-{
-    setting->beginGroup("GcodeEditor");
-
-    setting->endGroup();
 }
 
 void RobotWindow::LoadObjectDetectorSetting()
@@ -5076,15 +5039,6 @@ void RobotWindow::LoadObjectDetectorSetting()
         }
     }
 
-}
-
-void RobotWindow::LoadPluginSetting(QSettings *setting)
-{
-    if (!setting || !m_pluginManager) {
-        qWarning() << "Cannot load plugin settings: null parameters";
-        return;
-    }
-    m_pluginManager->loadSettings(*setting, ProjectName);
 }
 
 void RobotWindow::SaveSettings(QSettings *setting)
@@ -7118,13 +7072,6 @@ void RobotWindow::ExecuteProgram()
 
 }
 
-void RobotWindow::ClickExecuteButton(bool val)
-{
-    const bool stopMode = ui->pbExecuteGcodes->property("stopMode").toBool();
-    if (stopMode != val)
-        ui->pbExecuteGcodes->click();
-}
-
 void RobotWindow::runCurrentProgramLine()
 {
     const auto block = ui->pteGcodeArea->textCursor().block();
@@ -7565,11 +7512,6 @@ void RobotWindow::MoveRobotFollowObject(float x, float y, float angle)
     emit Send(DeviceManager::ROBOT, QString("G01 X%1 Y%2").arg(x).arg(y));
 }
 
-void RobotWindow::DoADemo()
-{
-
-}
-
 void RobotWindow::UpdateRobotPositionToUI()
 {
     // Use safe access to RobotParameters
@@ -7794,29 +7736,6 @@ void RobotWindow::UpdateVariable(QString key, QVariant value)
 {
     // Use optimized version
     updateVariableOptimized(key, value);
-}
-
-void RobotWindow::UpdateVariables(QString cmd)
-{
-    if (cmd.isEmpty())
-        return;
-
-    QStringList vars = cmd.split(';');
-    QHash<QString, QVariant> batchUpdates;
-
-    foreach(QString var, vars)
-    {
-        var = var.replace(" ", "");
-        QStringList paras = var.split('=');
-        if (paras.count() < 2)
-            continue; // Skip invalid entries instead of returning
-
-        batchUpdates[paras.at(0)] = paras.at(1);
-    }
-
-    // Batch update all variables at once
-    if (!batchUpdates.isEmpty())
-        updateVariablesOptimized(batchUpdates);
 }
 
 void RobotWindow::UpdateGcodeValueToDeviceUI(QString deviceName, QString gcode)
@@ -9997,29 +9916,6 @@ void RobotWindow::ProcessJoystickButton(const QJoystickButtonEvent& event)
                 break;
         }
     }
-}
-
-void RobotWindow::ProcessJoystickAxis(const QJoystickAxisEvent &event)
-{
-    if (abs(event.value) < 0.2f)
-        return;
-    logProjectActivity(QString::number(event.axis) + ": " + QString::number(event.value) + "\n");
-
-    switch(event.axis)
-    {
-        case 0:
-            MoveRobot("X", event.value);
-            break;
-        case 1:
-            MoveRobot("Y", -event.value);
-            break;
-        case 2:
-            break;
-        case 3:
-            MoveRobot("Z", -event.value);
-            break;
-    }
-
 }
 
 void RobotWindow::ProcessJoystickPOV(const QJoystickPOVEvent &event)

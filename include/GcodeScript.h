@@ -88,7 +88,6 @@ public slots:
     void GetDetectionList(quint64 requestId, quint64 frameId, QVariantMap result);
     void SendMsgToDevice(QString deviceId, QString msg);
     void TransmitNextGcode();
-    void ExecuteFunction(QString functionName, QStringList paras);
     void Stop();
     void StopAfterCurrentCommand();
     void ReceivedGcode(QString gcode);
@@ -484,7 +483,6 @@ private:
     bool handleGOTO_Optimized(int goID);
     void preprocessGcodeScript();  // Normalize entire script once
 
-    float GetResultOfMathFunction(QString expression);
     bool isConveyorGcode(QString gcode);
     bool isSlidingGcode(QString gcode);
     bool isEncoderGcode(QString gcode);
@@ -494,7 +492,6 @@ private:
     bool executeCurrentStatement();
     bool handleLoopControl(bool isContinue);
 
-    void processVARIABLE();
     QString processFUNCTION(QString funcName, QStringList paras);
     
     // Missing function declarations
@@ -779,16 +776,6 @@ private:
      * @return Error in mm
      */
     float cloudPointGetPointError(int index);
-
-    /**
-     * @brief Get calibration point label
-     * @param index Point index
-     * @return Label string
-     */
-
-    // Object management functions
-    float setObjectPickedByIndex(QString resultListName, int resultIndex);
-    float getObjectIndex(QString listName, int uid);
 
     // Helper methods for cloud point mapping
     CloudPointMapper* getCloudPointMapper();
