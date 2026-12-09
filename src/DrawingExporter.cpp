@@ -1,5 +1,6 @@
 #include "DrawingExporter.h"
 #include "DrawingVectorImporter.h"
+#include "UiTheme.h"
 #include <QFileDialog>
 #include <QImageReader>
 #include <QSvgRenderer>
@@ -457,7 +458,7 @@ void DrawingExporter::SetupPanel(QWidget* page)
     });
     files->addStretch();
     auto* exportButton=adoptButton("pbExportDrawingGcodes",tr("Send to G-code Editor"));
-    exportButton->setProperty("controlRole","primary"); files->addWidget(exportButton);
+    UiTheme::setControlRole(exportButton,"primary"); files->addWidget(exportButton);
     root->addLayout(files);
     auto updateActions=[this,undo,redo,exportButton] {
         undo->setEnabled(m_canvas->canUndo()); redo->setEnabled(m_canvas->canRedo());

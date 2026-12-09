@@ -34,6 +34,9 @@ semantic versioning after the first governed public release.
 
 ### Fixed
 
+- On the **Drawing** page, **Send to G-code Editor** is shown as the main
+  action, in the accent colour. The style was set after the button had been
+  drawn, so it looked like an ordinary button.
 - With **Wheel Z** on, moving the pointer no longer makes Z drift further on
   each move: the wheel offset now counts from the Z where the hold started.
 - **Format code** keeps every `GOTO` on its statement. When a numbered line

@@ -13,6 +13,8 @@
 #include "DrawingWidget.h"
 #include "DrawingExporter.h"
 #include "DrawingPage.h"
+#include "UiTheme.h"
+#include <QScopeGuard>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QLineEdit>
@@ -83,6 +85,7 @@ private slots:
     void panelLayout();
     void exportProtectsEditor();
     void pageKeepsNamesDefaultsAndWiring();
+    void exportIsDrawnAsThePrimaryAction();
 };
 void Panel::setup() {
         new QVBoxLayout(&page);
@@ -423,6 +426,39 @@ void DrawingTest::pageKeepsNamesDefaultsAndWiring()
     page->findChild<QToolButton*>("pbExportDrawingGcodes")->click();
     dismiss.stop();
     QVERIFY2(editor.toPlainText().contains("G01 X10.000 Y10.000"), qPrintable(editor.toPlainText()));
+}
+void DrawingTest::exportIsDrawnAsThePrimaryAction()
+{
+    UiTheme::apply(*qApp, QStringLiteral("Light"));
+    const auto plain = qScopeGuard([] { qApp->setStyleSheet({}); });
+    QWidget host;
+    DrawingExporter exporter(&host);
+    QTextEdit editor(&host);
+    auto* page = new DrawingPage(&exporter, &editor, [] { return QString(); }, &host);
+    auto* layout = new QVBoxLayout(&host);
+    layout->addWidget(page);
+    host.show();
+    QTest::qWait(10);
+    auto* exportButton = page->findChild<QToolButton*>("pbExportDrawingGcodes");
+    auto* openImage = page->findChild<QToolButton*>("pbOpenPicture");
+    QCOMPARE(exportButton->property("controlRole").toString(), QString("primary"));
+    // The primary role draws the button in the accent colour with a heavier font.
+    QVERIFY(exportButton->font().weight() > openImage->font().weight());
+
+    // Also when the button was polished before the panel gave it the role.
+    Panel p;
+    new QVBoxLayout(&p.page);
+    for (const char* name : {"pbCursor", "pbDrawLine", "pbDrawRectangle", "pbDrawCircle", "pbDrawArc",
+                             "pbEraserAll", "pbZoomOut", "pbZoomIn", "pbOpenPicture", "pbPainting",
+                             "pbExportDrawingGcodes"})
+        (new QToolButton(&p.page))->setObjectName(name);
+    for (const char* name : {"pbGetPlaneAPoint", "pbGetPlaneBPoint", "pbGetPlaneCPoint"})
+        (new QPushButton(&p.page))->setObjectName(name);
+    auto* early = p.page.findChild<QToolButton*>("pbExportDrawingGcodes");
+    const int plainWeight = early->font().weight();
+    early->ensurePolished();
+    p.exporter.SetupPanel(&p.page);
+    QVERIFY(early->font().weight() > plainWeight);
 }
 QTEST_MAIN(DrawingTest)
 #include "tst_drawing.moc"

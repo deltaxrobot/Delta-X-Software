@@ -133,9 +133,6 @@ DrawingPage::DrawingPage(DrawingExporter* exporter, QTextEdit* editor,
 
     // The form was polished before the exporter laid it out; keep that order.
     UiTheme::polishWidgetTree(this);
-    // The form polished this button before SetupPanel gave it the primary
-    // role, so the role has never been drawn. Keep that look here.
-    exportGcode->ensurePolished();
     exporter->SetDrawingParameterPointer(preview, pixelWidth, pixelHeight, height, width, spacing,
                                          threshold, slider, inverse, method, conversion);
     exporter->SetDrawingAreaWidget(m_canvas);
