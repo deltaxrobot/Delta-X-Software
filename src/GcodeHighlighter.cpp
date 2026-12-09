@@ -31,7 +31,6 @@ void GCodeHighlighter::refreshTheme()
     QTextCharFormat gcodeFormat;
     gcodeFormat.setForeground(palette.color(QPalette::Text));
 
-//    gcodeFormat.setBackground(Qt::yellow);
     gcodeFormat.setFontWeight(QFont::Bold);
     QRegularExpression gcodeRegex("[Gg]\\d{1,3}\\b");
     highlightRule rule = {gcodeRegex, gcodeFormat};

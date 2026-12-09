@@ -1476,23 +1476,6 @@ void Tracking::updatePositions(double displacement) {
 
     publishTrackedObjectsSnapshot(false);
 
-//    for (auto it = TrackedObjects.begin(); it != TrackedObjects.end(); ) {
-//        if (!it->isPicked) {
-//            it->center += effectiveDisplacement;
-
-//            QString xVarName = ListName + "." + QString::number(it->id) + ".X";
-//            QString yVarName = ListName + "." + QString::number(it->id) + ".Y";
-
-//            VariableManager::instance().updateVar(xVarName, it->center.x());
-//            VariableManager::instance().updateVar(yVarName, it->center.y());
-//        }
-
-//        if (it->center.x() > X_max || it->center.x() < X_min || it->center.y() > Y_max || it->center.y() < Y_min) {
-//            it = TrackedObjects.erase(it);
-//        } else {
-//            ++it;
-//        }
-//    }
 }
 
 void Tracking::CancelPeriodicVisionFrames()
@@ -1526,16 +1509,6 @@ void Tracking::CancelPeriodicVisionFrames()
 void Tracking::ClearTrackedObjects()
 {
     finishEncoderPickProbe(QStringLiteral("TRACKS_CLEARED"));
-//    for (int i = 0; i < TrackedObjects.count(); i++)
-//    {
-//        VariableManager::instance().removeVar((ListName + ".%1.X").arg(TrackedObjects.at(i).id));
-//        VariableManager::instance().removeVar((ListName + ".%1.Y").arg(TrackedObjects.at(i).id));
-//        VariableManager::instance().removeVar((ListName + ".%1.Z").arg(TrackedObjects.at(i).id));
-//        VariableManager::instance().removeVar((ListName + ".%1.W").arg(TrackedObjects.at(i).id));
-//        VariableManager::instance().removeVar((ListName + ".%1.L").arg(TrackedObjects.at(i).id));
-//        VariableManager::instance().removeVar((ListName + ".%1.A").arg(TrackedObjects.at(i).id));
-//        VariableManager::instance().removeVar((ListName + ".%1.IsPicked").arg(TrackedObjects.at(i).id));
-//    }
     
     // Thread-safe clear
     {
@@ -1911,7 +1884,6 @@ double Tracking::similarity(ObjectInfo &obj1, ObjectInfo &obj2, double displacem
     double positionError = (predictedCenter - obj2.center).length();
 
     double sizeDifference = std::abs(obj1.width * obj1.height - obj2.width * obj2.height);
-//    double angleDifference = std::abs(obj1.angle - obj2.angle);
 
     // Compute a similarity score
     double score = positionError + sizeDifference;
@@ -2119,13 +2091,6 @@ void TrackingManager::UpdateVariable(QString cmd)
         }
     }
 
-//    for(int i = 0; i < Trackings.count(); i++)
-//    {
-//        if (Trackings.at(i)->ListName == paras2.at(0))
-//        {
-//            QMetaObject::invokeMethod(Trackings.at(i), "ChangeObjectInfo", Qt::QueuedConnection, Q_ARG(QString, cmd));
-//        }
-//    }
 }
 
 void TrackingManager::AddObject(QString listName, QList<QStringList> list)

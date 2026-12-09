@@ -304,10 +304,8 @@ private:
     void setupCalibrationTable();
     void setupInterpolationMethodCombo();
     void updateButtonStates();
-    void updateMappingInfo();
     void clearInputs();
     void loadInputsFromTableSelection();
-    void validateInputs();
     void showError(const QString& message);
     void showSuccess(const QString& message);
     void showInfo(const QString& message);
@@ -321,11 +319,6 @@ private:
     // File I/O helpers
     QString getDefaultMappingPath();
     QString getDefaultVariableName();
-    
-    // Auto-collect helpers
-    void generateRandomTestPoints(int count);
-    void collectPointsInGrid(int gridSize);
-    void collectPointsAroundPerimeter(int count);
     
     // Constants
     static const int COLUMN_COUNT = 11;

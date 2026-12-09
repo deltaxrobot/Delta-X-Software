@@ -46,6 +46,8 @@ semantic versioning after the first governed public release.
   and error messages were written there.
 - On Windows, the executable built with CMake carries the Delta X icon in
   Explorer and on the taskbar.
+- The G-Script help no longer lists `#cloudPointGetLabel` and
+  `#cloudPointGetStats`. Programs could never call them.
 
 ## [2.3.2] - 2026-12-05
 

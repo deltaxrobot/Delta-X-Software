@@ -149,12 +149,6 @@ public:
     void flushPendingUpdates();
 
     // ========== INITIALIZATION METHODS ==========
-    void setupUiBasic();           // Phase-0
-    void createCoreManagers();     // Phase-1
-    void initModules();            // Phase-2
-    void wireUiEvents();           // Phase-3
-    void loadSettings();
-
     void InitOtherThreadObjects();
 	void InitEvents();
     void InitVariables();
@@ -187,7 +181,6 @@ public:
     void LoadTerminalSettings(QSettings* setting);
     void LoadGcodeEditorSettings(QSettings* setting);
     void LoadObjectDetectorSetting();
-    void LoadDrawingSetting(QSettings* setting);
     void LoadPluginSetting(QSettings* setting);
 
     void SaveSettings(QSettings* setting);
@@ -203,13 +196,10 @@ public:
     void SavePluginSetting(QSettings* setting);
 
     // ========== UI MANAGEMENT ==========
-    void SetID(QString id);
     void SetMainStackedWidgetAndPages(QStackedWidget* mainStack, QWidget* mainPage, QWidget* fullDisplayPage, QLayout* fullDisplayLayout);
     void SetSubStackedWidget(QStackedWidget* subStackedWidget);
     QWidget* GetWidget(QString name);
     QString GetRealNameWidget(QString name);
-    QString GetRedefineNameWidget(QString name);
-    QStringList GetShareDisplayWidgetNames();
 
     // ========== EVENT HANDLING ==========
     void DisablePositionUpdatingEvents();
@@ -298,7 +288,6 @@ public slots:
     bool robotConnected() const;
     bool hasActiveProjectWork() const;
     bool canRestartForUpdate() const;
-    void ActivateButtonByName(const QString &buttonName);
     void ActiveWidgetByName(QString type, QString name, QString action);
 
     // ========== VIEW UPDATE SLOTS ==========
@@ -316,7 +305,6 @@ public slots:
     void SetRobotState(bool isHold);
     void RequestPosition();
     void Home();
-    void UpdatePositionControl(RobotPara robotPara);
     void ReceiveHomePosition(float x, float y, float z, float w, float u, float v);
 	void UpdateVelocity();
 	void UpdateAccel();
@@ -337,17 +325,13 @@ public slots:
     void SetLaser(bool value);
     void SetOnOffOutput(bool result);
     void SetOutputX3(bool state);
-    void SetValueOutput();
     void RequestValueInput();
     void GetInputX3();
-    void GetValueInput(QString response);
 
     // ========== GCODE EDITOR SLOTS ==========
 	void SaveProgram();
 	void ExecuteProgram();
     void ClickExecuteButton(bool val);
-    void ImportGcodeFilesFromComputer();
-	void ExecuteSelectPrograms();
     void ExecuteCurrentLine(int, QString);
     void HighLineCurrentLine(int pos);
     void OnEditorTextChanged();
@@ -358,15 +342,11 @@ public slots:
     void RefreshGScriptRuntimePanels();
     void ShowGScriptTemplateWizard();
     void changeFontSize(int index);
-    void RunSmartEditor();
     void StandardFormatEditor();
-    void CleanTextFormatting();
     void OpenGcodeReference();
-    void ExportBlocklyToGcode();
     void OpenBlocklyEditor();
     void LoadGscriptFromRemote(QString gcode);
     void DispatchRemoteGScript(QString gcode);
-    void ExecuteRequestsFromExternal(QString request);
     void AddGcodeLine(QString gcode);
     void LoadGcodeFromFileToEditor(const QModelIndex &index);
     void LoadGcode(QString filePath);
@@ -381,7 +361,6 @@ public slots:
     // ========== VARIABLE MANAGEMENT SLOTS ==========
     void UpdateVariable(QString key, QVariant value);
     void UpdateVariables(QString cmd);
-    void RespondVariableValue(QIODevice* s, QString name);
     void UpdateGcodeValueToDeviceUI(QString deviceName, QString gcode);
 
     // ========== CONVEYOR CONTROL SLOTS ==========
@@ -397,8 +376,6 @@ public slots:
     void SetConveyorPosition();
     void SetConveyorAbsolutePosition();
     void TriggedCustomConveyor();
-    void UpdatePointPositionOnConveyor(QLineEdit* x, QLineEdit* y, float angle, float distance);
-    void UpdateCursorPosition(float x, float y);
     void ProcessShortcutKey();
 
     // ========== ENCODER CONTROL SLOTS ==========
@@ -412,7 +389,6 @@ public slots:
     void CalibrateEncoder();
     void OnEncoderPositionReceived(int id, float rawValue);
     void CalculateEncoderVelocity(int id, float value);
-    void ProcessProximitySensorValue(int value);
     void StartScheduledEncoder();
 
     // ========== SLIDER CONTROL SLOTS ==========
@@ -439,7 +415,6 @@ public slots:
     // ========== OBJECT DETECTION SLOTS ==========
     void UpdateCameraConnectedState(bool isOpen, int requestId);
     void StartContinuousCapture(bool isCheck);
-    void ChangeOutputDisplay(QString outputName);
     void LoadWebcam();
     void LoadImages();
     void StopCapture();
@@ -449,11 +424,8 @@ public slots:
     void UpdateCircleParameters();
     void GetObjectSizeFromImage(QRectF rect);
     void GetMappingPointFromImage(QPointF point);
-    void GetNewImageSize();
     void UnselectToolButtons();
     void EditImage(bool isWarp, bool isCropTool);
-    void SendImageToExternalScript(cv::Mat input);
-    void AddDisplayObjectFromExternalScript(QString msg);
     
     // ========== OBJECT TABLE CONTEXT MENU SLOTS ==========
     void showObjectTableContextMenu(const QPoint& pos);
@@ -489,7 +461,6 @@ public slots:
     void OpenLoadingPopup();
     void CloseLoadingPopup();
     void MaximizeTab(int index);
-    void OpenCameraWindow();
     void SelectImageProviderOption(int option);
 
     // ========== TIMER SLOTS ==========
@@ -538,7 +509,6 @@ private:
     RobotPara getSafeRobotParameters() const;
     
     // ========== PERFORMANCE & TESTING ==========
-    void CheckSettingsSpeed();
     bool hasUnsavedGcodeText() const;
     void markGcodeEditorClean();
     void setupProgramStart();
@@ -751,17 +721,10 @@ private:
     void updateDetectorWorkspaceLayout();
     void integrateBlockProgrammingPanel(QWidget* panel);
     void SaveDetectingUI();
-	void interpolateCircle();
-	void makeEffectExample();
 
     // ========== GCODE EDITOR PRIVATE METHODS ==========
-	QString boldKey(QString key, QString htmlText);
-	QString boldPlusKey(QString key, QString plus, QString htmlText);
-	QString italyKey(QString key, QString htmlText);
-	QString replaceHtmlSection(QString start, int offset, int maxlen, QString finish, QString beforeSection, QString afterSection, QString htmlText);
 
     // ========== DIALOG & UI PRIVATE METHODS ==========
-    bool openConnectionDialog(QSerialPort* comPort, QTcpSocket* socket,QPushButton* connectButton, QLabel* comNameInfo = NULL);
     QString promptSerialPortPath(const QString& dialogTitle, const QString& device);
     void rememberSerialPort(const QString& device, const QString& port, const QString& identity);
     void startConveyorSerialScan(const QString& conveyor);
@@ -777,8 +740,6 @@ private:
     void initInputValueLabels();
     void openPositionVariableDialog();
     void initObjectTableContextMenu();
-    void plugValue(QLineEdit* le, float value);
-    bool isItemExit(QListWidget* lw, QString item);
     int getIDfromName(QString fullName);
     QString checkAndCreateDir(const QString& path);
     bool saveImageWithUniqueName(const cv::Mat& image, const QString& dirPath);
@@ -796,7 +757,6 @@ private:
     
     // ✅ New safe plugin management methods
     void connectPluginSignals(DeltaXPlugin* plugin);
-    DeltaXPlugin* findPluginByName(const QString& name);
     void updateIndustrialCameraAvailability();
     QString resolveExternalVisionFile(const QString& relativePath) const;
     void setExternalVisionStatus(const QString& state, const QString& detail,
@@ -962,7 +922,6 @@ private:
     void updateVariableOptimized(const QString& key, const QVariant& value);
     void updateVariablesOptimized(const QHash<QString, QVariant>& variables);
     void batchUpdateVariables(const QString& prefix, const QHash<QString, QVariant>& variables);
-    QVariant getVariableOptimized(const QString& key, const QVariant& defaultValue = QVariant()) const;
     float applyEncoderCalibration(int id, float rawValue) const;
     
     // Batch processing

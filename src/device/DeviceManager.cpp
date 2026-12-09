@@ -162,7 +162,6 @@ void DeviceManager::reportUnavailable(const QString& device, const QString& reas
 
 void DeviceManager::AddRobot(QString address="auto")
 {
-//    qDebug() << "Add robot";
     Robot* robot = new Robot(address, 115200, false);
     robot->ProjectName = ProjectName;
     robot->SetIDName(QString("robot") + QString::number(Robots.count()));
@@ -179,7 +178,6 @@ void DeviceManager::AddRobot(QString address="auto")
 
 void DeviceManager::AddConveyor(QString address="auto")
 {
-//    qDebug() << "Add Conveyor";
     Conveyor* conveyor = new Conveyor(address, 115200, false);
     conveyor->ProjectName = ProjectName;
     conveyor->SetIDName(QString("conveyor") + QString::number(Conveyors.count()));
@@ -207,7 +205,6 @@ void DeviceManager::AddConveyor(QString address="auto")
 
 void DeviceManager::AddEncoder(QString address = "auto")
 {
-//    qDebug() << "Add Encoder";
     Encoder* encoder = new Encoder(address, 115200, false);
     encoder->ProjectName = ProjectName;
     encoder->SetIDName(QString("encoder") + QString::number(Encoders.count()));
@@ -228,7 +225,6 @@ void DeviceManager::AddEncoder(QString address = "auto")
 
 void DeviceManager::AddSlider(QString address="auto")
 {
-//    qDebug() << "Add slider";
     Slider* slider = new Slider(address, 115200, false);
     slider->ProjectName = ProjectName;
     slider->SetIDName(QString("slider") + QString::number(Sliders.count()));
@@ -245,7 +241,6 @@ void DeviceManager::AddSlider(QString address="auto")
 
 void DeviceManager::AddDevice(QString address)
 {
-//    qDebug() << "Add device";
     Device* device = new Device(address, 115200, QString(), QStringLiteral("Ok"), false);
     device->ProjectName = ProjectName;
     device->SetIDName(QString("device") + QString::number(Devices.count()));
@@ -432,79 +427,4 @@ void DeviceManager::SendGcode(QString deviceName, QString gcode)
     }
     if (type != "robot")
         emit Log(deviceName, gcode, 1);
-}
-
-void DeviceManager::GetCommand(QString cmd)
-{
-    QStringList paras = cmd.split(" ");
-
-    if (paras.isEmpty()) {
-        return;
-    }
-
-    if (paras[0].contains("info"))
-    {
-//        get_info();
-        return;
-    }
-
-    QStringList deviceNames = {"robot", "device", "conveyor", "slider", "encoder"};
-    bool isSendDevice = false;
-    for (int j = 0; j < deviceNames.count(); j++)
-    {
-        if (paras.at(0).contains(deviceNames[j]))
-        {
-            isSendDevice = true;
-            break;
-        }
-    }
-
-    if (isSendDevice == true)
-    {
-        QString msg = cmd.mid(paras[0].length() + 1);
-
-        SendGcode(paras.at(0), msg);
-    }
-
-    if (paras[0].contains("move"))
-    {
-        if (paras[1].contains("C"))
-        {
-            if (paras.length() == 4)
-            {
-//                conveyor_station.move(paras[1], false, paras[2].toFloat(), paras[3].toFloat());
-            }
-            else
-            {
-//                conveyor_station.move(paras[1], true, 0.0, paras[2].toFloat());
-            }
-        }
-        else if (paras[1].contains("robot"))
-        {
-            QString pos = cmd.mid(5 + paras[1].length() + 1);
-            int id = paras[1].mid(5).toInt();
-            Robot* robot = id >= 0 ? Robots.value(id) : nullptr;
-            if (!robot || m_excludedDevices.contains(QStringLiteral("robot%1").arg(id)))
-                return;
-            if (pos.contains("home"))
-            {
-                robot->GoHome();
-            }
-            else
-            {
-                QString dir = paras[2];
-                float step = paras[3].toFloat();
-                robot->MoveStep(dir, step);
-            }
-        }
-    }
-    else if (paras[0].contains("read"))
-    {
-        if (paras[1].contains("C"))
-        {
-            int id = paras[1].mid(1).toInt() - 1;
-//            qDebug() << conveyor_station.sub_encoders[id].read_position();
-        }
-    }
-
 }

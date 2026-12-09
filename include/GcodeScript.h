@@ -478,16 +478,13 @@ private:
     void collapseGcodeLine();
     int findClosingBracket(int openIndex);
     void normalizeOperators();
-    void normalizeExpressionOperators(QString& expression);
     
     // Performance optimization methods
     void buildLineNumberCache();
     bool handleGOTO_Optimized(int goID);
-    QString normalizeWhitespace(const QString& line);
     void preprocessGcodeScript();  // Normalize entire script once
 
     float GetResultOfMathFunction(QString expression);
-    bool isGlobalVariable(QString name);
     bool isConveyorGcode(QString gcode);
     bool isSlidingGcode(QString gcode);
     bool isEncoderGcode(QString gcode);
@@ -509,7 +506,6 @@ private:
     void skipToNextConditional(); // Skip to next ELIF, ELSE, or ENDIF
     bool handleFOR(QList<QString> valuePairs, int i);
     bool handleENDFOR(QList<QString> valuePairs, int i);
-    void skipToEndFor();
     bool executeForLoopIteration(); // Execute next iteration of FOR loop
     int findEndForLine(int startLine); // Find matching ENDFOR line
     
@@ -556,22 +552,15 @@ private:
     void pollPendingCondition();
 
     QString calculateExpressions(QString expression);
-    QString calculateExpressions2(QString expression);
-    QString getLeftWord(QString s, int pos);
-    QString getRightWord(QString s, int pos);
-    QString deleteSpaces(QString s);
     QString formatSpaces(QString s);
     
     // Helpers for functions/expressions
 
     QStringList splitArgsRespectingParens(const QString& s);
     QString cleanedVarName(const QString& name) const; // remove leading '#', trim
-    bool evaluatePureFunction(const QString& functionName, const QStringList& arguments, QString& outValue);
     float EvaluateFunctionToFloat(QString expression);
-    bool isNotNegative(QString s);
     QString getValueAsString(QString var);
     QVariant getValueAsQVariant(QString key);
-    void updateVariables(QString str);
     void saveVariable(QString name, QString value);
     void saveVariable(QString name, QVariant value);
     void saveRuntimeVariable(const QString& name, const QVariant& value);
@@ -651,7 +640,6 @@ private:
      * @brief Get cloud mapping statistics
      * @return Statistics string
      */
-    QString cloudPointGetStats();
 
     /**
      * @brief Get number of calibration points
@@ -797,7 +785,6 @@ private:
      * @param index Point index
      * @return Label string
      */
-    QString cloudPointGetLabel(int index);
 
     // Object management functions
     float setObjectPickedByIndex(QString resultListName, int resultIndex);
@@ -806,7 +793,6 @@ private:
     // Helper methods for cloud point mapping
     CloudPointMapper* getCloudPointMapper();
     void initializeCloudPointMapper();
-    bool isCloudPointMapperAvailable();
     
     // Cloud point mapping instance
     CloudPointMapper* m_cloudPointMapper;

@@ -1130,13 +1130,6 @@ void CloudPointToolController::updateButtonStates()
 void CloudPointToolController::clearInputs()
 {
     // m_imageXEdit->clear(); // These are now input dialogs
-    // m_imageYEdit->clear();
-    // m_imageZEdit->clear();
-    // m_realXEdit->clear();
-    // m_realYEdit->clear();
-    // m_realZEdit->clear();
-    // m_confidenceSpinBox->setValue(1.0);
-    // m_labelEdit->clear();
 }
 
 bool CloudPointToolController::validateAllInputs()
@@ -1321,7 +1314,6 @@ void CloudPointToolController::onTestInputChanged()
     if (okX && okY && !xText.isEmpty() && !yText.isEmpty() && m_mapper->getPointCount() >= 3) {
         // Optional: Auto-transform on input change
         // Uncomment the next line if you want this behavior
-        // transformTestPoint();
     }
 }
 
@@ -1338,11 +1330,6 @@ void CloudPointToolController::pasteCoordinates()
     if (parts.size() >= 6) {
         // Assume format: imageX, imageY, imageZ, realX, realY, realZ
         // m_imageXEdit->setText(parts[0]); // These are now input dialogs
-        // m_imageYEdit->setText(parts[1]);
-        // m_imageZEdit->setText(parts[2]);
-        // m_realXEdit->setText(parts[3]);
-        // m_realYEdit->setText(parts[4]);
-        // m_realZEdit->setText(parts[5]);
         showSuccess("Coordinates pasted successfully");
     } else {
         showError("Invalid clipboard format. Expected: imageX, imageY, imageZ, realX, realY, realZ");
@@ -1387,13 +1374,11 @@ void CloudPointToolController::getCurrentImagePosition()
 
 void CloudPointToolController::autoCollectPoints()
 {
-    // showInfo("Auto-collect functionality not yet implemented");
     qDebug() << "Auto-collect functionality not yet implemented";
 }
 
 void CloudPointToolController::generateGridVisualization()
 {
-    // showInfo("Grid visualization functionality not yet implemented");
     qDebug() << "Grid visualization functionality not yet implemented";
 }
 

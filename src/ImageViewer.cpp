@@ -235,7 +235,6 @@ void ImageViewer::SetImage(QPixmap pixmap)
 
     if (pixmap.width() != imgWidth || pixmap.height() != imgHeight)
     {
-//        updateScale(float(pixmap.width()) / imgWidth);
 
         imgWidth = pixmap.width();
         imgHeight = pixmap.height();
@@ -590,8 +589,6 @@ void ImageViewer::SelectNoTool()
     }
     selectedTool = NO_TOOL;
 
-//    setCursor(Qt::OpenHandCursor);
-
     setMoveHand(true);
     TurnOnTool(false);
 
@@ -627,7 +624,6 @@ void ImageViewer::drawForeground(QPainter* painter, const QRectF& exposed)
 
 void ImageViewer::wheelEvent(QWheelEvent *e)
 {
-//    setCursor(Qt::ClosedHandCursor);
 
     if (e->modifiers() & Qt::ControlModifier) {
         if (e->angleDelta().y() > 0)
@@ -683,25 +679,6 @@ void ImageViewer::mouseMoveEvent(QMouseEvent *event)
         event->accept();
         return;
     }
-//    if (event->buttons() == Qt::MiddleButton)
-//    {
-//        setDragMode(QGraphicsView::RubberBandDrag);
-//        setInteractive(true);
-
-//        QGraphicsView::mouseMoveEvent(event);
-
-//        return;
-//    }
-//    else
-//    {
-//        setDragMode(QGraphicsView::ScrollHandDrag);
-//        setInteractive(false);
-//    }
-
-//    if (event->buttons() == Qt::LeftButton)
-//    {
-
-//    }
 
     QPointF mousePosOnScene = mapToScene(event->pos());
 
@@ -713,19 +690,16 @@ void ImageViewer::mouseMoveEvent(QMouseEvent *event)
         if (selectedTool == RECTANGLE_TOOL)
         {
             cRect.SetPoint2(mousePosOnScene);
-//            mRect.setBottomRight(event->pos());
         }
 
         if (selectedTool == LINE_TOOL && IsCalibVisible == true)
         {
             cLine.SetPoint2(mousePosOnScene);
             //emit LineChanged(mLine.p1(), mLine.p2());
-//                emit DistanceChanged(mLine.length());
         }
 
         if (selectedTool == POINT_TOOL && IsCalibVisible == true)
         {
-//            mPoint = event->pos();
         }
 
         if (selectedTool == QUADRANGLE_TOOL)
@@ -733,8 +707,6 @@ void ImageViewer::mouseMoveEvent(QMouseEvent *event)
             if (transPointOrder > -1)
             {
                 cQuadangle.SetPoint(mousePosOnScene, transPointOrder);
-//                mQuadrangle[transPointOrder] = event->pos();
-//                emit QuadrangleChanged(mQuadrangle[0], mQuadrangle[1], mQuadrangle[2], mQuadrangle[3]);
             }
         }
 
@@ -783,9 +755,6 @@ void ImageViewer::mouseReleaseEvent(QMouseEvent *event)
         VariableManager::instance().updateVarScoped(ProjectName, Prefix + "Area", cArea.GetValue());
         emit changedArea(cArea.GetValue());
 
-//        SoftwareLog(QString("Crop top left: x = %1, y = %2").arg(cArea.GetValue().topLeft().x()).arg(cArea.GetValue().topLeft().y()));
-//        SoftwareLog(QString("Crop bottom right: x = %1, y = %2").arg(cArea.GetValue().bottomRight().x()).arg(cArea.GetValue().bottomRight().y()));
-
     }
 
     update();
@@ -806,7 +775,6 @@ void ImageViewer::changeToolIconInArea(QIcon icon)
 
 QPoint ImageViewer::getMousePositionOnImage(QMouseEvent *event)
 {
-//    if (QGraphicsPixmapItem *item = qgraphicsitem_cast<QGraphicsPixmapItem *>(itemAt(event->pos())))
     if (ImageItem != NULL)
     {
         QPointF p = ImageItem->mapFromScene(mapToScene(event->pos()));
@@ -825,12 +793,10 @@ void ImageViewer::setMoveHand(bool value)
     {
         setDragMode(QGraphicsView::NoDrag);
         QApplication::restoreOverrideCursor();
-//        setInteractive(true);
     }
     else
     {
         setDragMode(QGraphicsView::ScrollHandDrag);
-//        setInteractive(false);
     }
 }
 
@@ -865,10 +831,6 @@ void ImageViewer::processQuadanglePressEvent(QPoint mousePos)
             if (cQuadangle.IsOverPoint(mousePos, i))
             {
                 transPointOrder = i;
-//                lastSelectedTool = selectedTool;
-//                lastCursorIcon = cursor().pixmap();
-
-//                SelectQuadrangleTool();
 
                 break;
             }
@@ -880,21 +842,12 @@ void ImageViewer::processAreaPressEvent(QPoint mousePos)
 {
     processPointOrder = cArea.OverPoint(mousePos);
 
-//    if (processPointOrder > -1)
-//    {
-//        lastSelectedTool = selectedTool;
-//        lastCursorIcon = cursor().pixmap();
-
-//        SelectAreaTool();
-//    }
 }
 
 void ImageViewer::processRectPressEvent(QPoint mousePos)
 {
     if (selectedTool == RECTANGLE_TOOL)
     {
-//        mRect.setTopLeft(mousePos);
-//        mRect.setBottomRight(mousePos);
         cRect.SetPoint1(mousePos);
         cRect.SetPoint2(mousePos);
     }
@@ -931,7 +884,6 @@ void ImageViewer::processLinePressEvent(QPointF mousePos)
         cLine.SetPoint2(mousePos);
 
         //emit LineChanged(mLine.p1(), mLine.p2());
-//        DistanceChanged(mLine.length());
     }
 }
 

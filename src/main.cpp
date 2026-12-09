@@ -101,7 +101,6 @@ void myMessageOutput(QtMsgType type, const QMessageLogContext &context, const QS
 int main(int argc, char *argv[])
 {
     QCoreApplication::addLibraryPath("./");
-    // QApplication::setAttribute(Qt::AA_DisableHighDpiScaling);
 
     QCoreApplication::setOrganizationName(QStringLiteral("DeltaXRobotics"));
     QCoreApplication::setOrganizationDomain(QStringLiteral("deltaxrobotics.com"));

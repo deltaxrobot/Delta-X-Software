@@ -936,12 +936,6 @@ ENDIF</div>
                     <td>Point index</td>
                     <td>Error (mm)</td>
                 </tr>
-                <tr>
-                    <td><span class="inline-code">#cloudPointGetLabel(index)</span></td>
-                    <td>Get point label</td>
-                    <td>Point index</td>
-                    <td>Label string</td>
-                </tr>
             </table>
         </div>
 
@@ -953,7 +947,6 @@ FOR #i = 0 TO #total_points - 1
     #real_x = #cloudPointGetRealX(#i)
     #real_y = #cloudPointGetRealY(#i)
     #confidence = #cloudPointGetPointConfidence(#i)
-    #label = #cloudPointGetLabel(#i)
     
     ; Display point information
     ; Note: showInfo function would need to be implemented
@@ -983,12 +976,6 @@ ENDFOR</div>
                     <td>1 if valid, 0 if not</td>
                 </tr>
                 <tr>
-                    <td><span class="inline-code">#cloudPointGetStats()</span></td>
-                    <td>Get mapping statistics</td>
-                    <td>None</td>
-                    <td>String containing statistics</td>
-                </tr>
-                <tr>
                     <td><span class="inline-code">#cloudPointIsValid()</span></td>
                     <td>Check if mapping is valid</td>
                     <td>None</td>
@@ -1003,7 +990,6 @@ ENDFOR</div>
 ; Validate with 20% of points
 #validation_result = #cloudPointValidate(0.2)
 IF #validation_result == 1 THEN
-    #stats = #cloudPointGetStats()
     ; Mapping validation successful
 ELSE
     ; Mapping validation failed. Need more calibration points.

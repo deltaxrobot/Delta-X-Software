@@ -161,9 +161,6 @@ void GcodeScript::initializeCloudPointMapper()
         
         // Don't auto-import during initialization to avoid unnecessary error messages
         // User can manually import when needed via UI or GScript commands
-        // if (m_cloudPointMapper) {
-        //     m_cloudPointMapper->importFromVariableManager("CloudMapping");
-        // }
     }
 }
 
@@ -180,17 +177,6 @@ CloudPointMapper* GcodeScript::getCloudPointMapper()
             m_cloudPointMapper->importFromVariableManager(variableName);
     }
     return m_cloudPointMapper;
-}
-
-bool GcodeScript::isCloudPointMapperAvailable()
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return false;
-    }
-    
-    CloudPointMapper::MappingStats stats = mapper->getMappingStats();
-    return stats.isValid && mapper->getPointCount() >= 3;
 }
 
 void GcodeScript::SetGcodeScript(QString gcode)
@@ -1705,77 +1691,6 @@ void GcodeScript::normalizeOperators()
     }
 }
 
-void GcodeScript::normalizeExpressionOperators(QString& expression)
-{
-    // This method normalizes operators specifically for expressions in brackets [...]
-    // It handles ALL cases of missing spaces around operators comprehensively
-    
-    // Remove the brackets first to work with the content
-    if (expression.startsWith('[') && expression.endsWith(']')) {
-        expression = expression.mid(1, expression.length() - 2);
-    }
-    
-    // Comprehensive normalization of all operators
-    // Handle each operator type to ensure spaces before AND after
-    
-    // 1. Handle comparison operators first (longer operators first to avoid conflicts)
-    expression.replace(QRegularExpression("([^\\s])<=([^\\s])"), "\\1 <= \\2");  // both missing
-    expression.replace(QRegularExpression("([^\\s])<=\\s"), "\\1 <= ");          // missing before
-    expression.replace(QRegularExpression("\\s<=([^\\s])"), " <= \\1");          // missing after
-    
-    expression.replace(QRegularExpression("([^\\s])>=([^\\s])"), "\\1 >= \\2");
-    expression.replace(QRegularExpression("([^\\s])>=\\s"), "\\1 >= ");
-    expression.replace(QRegularExpression("\\s>=([^\\s])"), " >= \\1");
-    
-    expression.replace(QRegularExpression("([^\\s])!=([^\\s])"), "\\1 != \\2");
-    expression.replace(QRegularExpression("([^\\s])!=\\s"), "\\1 != ");
-    expression.replace(QRegularExpression("\\s!=([^\\s])"), " != \\1");
-    
-    expression.replace(QRegularExpression("([^\\s=])=([^\\s=])"), "\\1 = \\2");
-    expression.replace(QRegularExpression("([^\\s=])=\\s"), "\\1 = ");
-    expression.replace(QRegularExpression("\\s=([^\\s=])"), " = \\1");
-    
-    expression.replace(QRegularExpression("([^\\s])\\*([^\\s])"), "\\1 * \\2");
-    expression.replace(QRegularExpression("([^\\s])\\*\\s"), "\\1 * ");
-    expression.replace(QRegularExpression("\\s\\*([^\\s])"), " * \\1");
-    
-    expression.replace(QRegularExpression("([^\\s])/([^\\s])"), "\\1 / \\2");
-    expression.replace(QRegularExpression("([^\\s])/\\s"), "\\1 / ");
-    expression.replace(QRegularExpression("\\s/([^\\s])"), " / \\1");
-    
-    expression.replace(QRegularExpression("([^\\s])%([^\\s])"), "\\1 % \\2");
-    expression.replace(QRegularExpression("([^\\s])%\\s"), "\\1 % ");
-    expression.replace(QRegularExpression("\\s%([^\\s])"), " % \\1");
-    
-    expression.replace(QRegularExpression("([^\\s])\\+([^\\s])"), "\\1 + \\2");
-    expression.replace(QRegularExpression("([^\\s])\\+\\s"), "\\1 + ");
-    expression.replace(QRegularExpression("\\s\\+([^\\s])"), " + \\1");
-    
-    // 2. Handle subtraction carefully - avoid breaking negative numbers and G-code coordinates
-    // Only add spaces if it's clearly a subtraction operation (not a negative number or G-code coordinate)
-    // Use negative lookahead to avoid matching single letter followed by minus and digit
-    expression.replace(QRegularExpression("(?<![A-Z])([a-zA-Z0-9_\\.\\]])\\-(?![0-9])([a-zA-Z0-9_\\.\\#])"), "\\1 - \\2");
-    expression.replace(QRegularExpression("(?<![A-Z])([a-zA-Z0-9_\\.\\]])\\-\\s"), "\\1 - ");
-    expression.replace(QRegularExpression("\\s\\-(?![0-9])([a-zA-Z0-9_\\.\\#])"), " - \\1");
-    
-    // 3. Handle single < and > (after handling <= and >=)
-    expression.replace(QRegularExpression("([^\\s<])(<)([^\\s=])"), "\\1 \\2 \\3");
-    expression.replace(QRegularExpression("([^\\s<])(<)\\s"), "\\1 \\2 ");
-    expression.replace(QRegularExpression("\\s(<)([^\\s=])"), " \\1 \\2");
-    
-    expression.replace(QRegularExpression("([^\\s>])(>)([^\\s=])"), "\\1 \\2 \\3");
-    expression.replace(QRegularExpression("([^\\s>])(>)\\s"), "\\1 \\2 ");
-    expression.replace(QRegularExpression("\\s(>)([^\\s=])"), " \\1 \\2");
-    
-    // Clean up multiple spaces that might be created
-    while (expression.contains("  ")) {
-        expression.replace("  ", " ");
-    }
-    
-    // Put the brackets back
-    expression = "[" + expression + "]";
-}
-
 float GcodeScript::GetResultOfMathFunction(QString expression)
 {
     if (expression.isEmpty())
@@ -2233,25 +2148,6 @@ float GcodeScript::cloudPointGetError(float imageX, float imageY, float imageZ, 
     return 999.0f;
 }
 
-QString GcodeScript::cloudPointGetStats()
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return "Cloud mapping not available";
-    }
-    
-    CloudPointMapper::MappingStats stats = mapper->getMappingStats();
-    
-    QString statsText;
-    statsText += QString("Reference pairs: %1, ").arg(stats.totalPoints);
-    statsText += QString("Mean residual: %1 mm, ").arg(stats.averageError, 0, 'f', 2);
-    statsText += QString("Maximum residual: %1 mm, ").arg(stats.maxError, 0, 'f', 2);
-    statsText += QString("Image-area coverage: %1%, ").arg(stats.coverage, 0, 'f', 1);
-    statsText += QString("Validation: %1").arg(stats.isValid ? "Passed" : "Not passed");
-    
-    return statsText;
-}
-
 float GcodeScript::cloudPointGetCount()
 {
     CloudPointMapper* mapper = getCloudPointMapper();
@@ -2512,31 +2408,6 @@ float GcodeScript::cloudPointGetPointError(int index)
     return point.error;
 }
 
-QString GcodeScript::cloudPointGetLabel(int index)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper || index < 0 || index >= mapper->getPointCount()) {
-        return "";
-    }
-    
-    const CloudPointMapper::CalibrationPoint& point = mapper->getCalibrationPoint(index);
-    return point.label;
-}
-
-bool GcodeScript::isGlobalVariable(QString name)
-{
-    if (name.isNull())
-        return false;
-
-    if (name.length() > 6)
-    {
-        if (name.indexOf("#GLOBAL") == 0)
-            return true;
-    }
-
-    return false;
-}
-
 bool GcodeScript::isConveyorGcode(QString gcode)
 {
     QString conveyorGcodes = "M310 M311 M312 M313 M314 M315";
@@ -2618,8 +2489,6 @@ bool GcodeScript::executeCurrentStatement()
     collapseGcodeLine();
     if (!isRunning)
         return true;
-
-//    processVARIABLE();
 
     //-------------- Find macro ------------------------
 
@@ -3626,8 +3495,6 @@ bool GcodeScript::executeCurrentStatement()
                     return true;
                 }
 
-                //QString funcName = "sendExternalMCU";
-
                 if (subProName == "send")
                 {
                     int pos1 = subProName.indexOf("\"") + 1;
@@ -3684,8 +3551,6 @@ bool GcodeScript::executeCurrentStatement()
                         frame.functionDepth = callStack.size();
 
                         gcodeOrder = order + 1;
-
-                        //TransmitNextGcode();
 
                         return false;
                     }
@@ -4001,13 +3866,9 @@ bool GcodeScript::handleVARIABLE(QList<QString> valuePairs, int i)
         QString y = match.captured(2);
         QString z = match.captured(3);
 
-//        saveVariable(varName + ".X", calculateExpressions(x));
-//        saveVariable(varName + ".Y", calculateExpressions(y));
-
 
 
         if (!z.isEmpty()) {
-//            saveVariable(varName + ".Z", calculateExpressions(z));
             saveVariable(varName, QVector3D(calculateExpressions(x).toFloat(), calculateExpressions(y).toFloat(), calculateExpressions(z).toFloat()));
         }
         else
@@ -4109,133 +3970,6 @@ void GcodeScript::handleSENT_TO_DEVICE(QList<QString> valuePairs, int i)
 
     gcodeOrder++;
 }
-
-QString GcodeScript::calculateExpressions2(QString expression)
-{
-    expression.replace(" ", "");
-
-    int startIndex = 0;
-    while ((startIndex = expression.lastIndexOf("[", startIndex)) != -1) {
-        int endIndex = expression.indexOf("]", startIndex);
-        if (startIndex != -1 && endIndex != -1) {
-            QString subExpression = expression.mid(startIndex + 1, endIndex - startIndex - 1);
-            QString result = calculateExpressions(subExpression);
-            expression.replace(startIndex, endIndex - startIndex + 1, result);
-        }
-    }
-
-    startIndex = 0;
-    while ((startIndex = expression.lastIndexOf("(", startIndex)) != -1) {
-        int endIndex = expression.indexOf(")", startIndex);
-        if (startIndex != -1 && endIndex != -1) {
-            QString subExpression = expression.mid(startIndex + 1, endIndex - startIndex - 1);
-            QString result = calculateExpressions(subExpression);
-            expression.replace(startIndex, endIndex - startIndex + 1, result);
-        }
-    }
-
-    QStringList operators = {">=", "<=", "==", "!=", ">", "<", "*", "/", "%", "+", "-", "AND", "OR", "XOR"};
-
-    while (true) {
-        int operatorIndex = -1;
-        int operatorPosition = -1;
-
-        for (const QStringList &operatorGroup : {operators.mid(6, 3), operators.mid(9, 2), operators.mid(0, 6), operators.mid(11, 3)}) {
-            for (const QString &op : operatorGroup) {
-                QRegularExpression opRegex("\\b" + QRegularExpression::escape(op) + "\\b");
-                int index = expression.indexOf(opRegex);
-                if (index != -1 && (operatorPosition == -1 || index < operatorPosition)) {
-                    operatorPosition = index;
-                    operatorIndex = operators.indexOf(op);
-                }
-            }
-            if (operatorIndex > -1) {
-                break;
-            }
-        }
-
-        if (operatorIndex == -1) {
-            break;
-        }
-
-        QString value1S = expression.left(operatorPosition).trimmed();
-        QString value2S = expression.right(expression.size() - operatorPosition - operators[operatorIndex].size()).trimmed();
-
-        value1S = getValueAsString(value1S);
-        value2S = getValueAsString(value2S);
-
-        float value1 = value1S.toFloat();
-        float value2 = value2S.toFloat();
-        float result;
-
-        switch (operatorIndex) {
-            case 0: // ">="
-                result = value1 >= value2;
-                break;
-            case 1: // "<="
-                result = value1 <= value2;
-                break;
-            case 2: // "=="
-                if (value1S.startsWith("\"") && value1S.endsWith("\"")) {
-                    result = value1S == value2S;
-                } else {
-                    result = value1 == value2;
-                }
-                break;
-            case 3: // "!="
-                result = value1 != value2;
-                break;
-            case 4: // ">"
-                result = value1 > value2;
-                break;
-            case 5: // "<"
-                result = value1 < value2;
-                break;
-            case 6: // "*"
-                result = value1 * value2;
-                break;
-            case 7: // "/"
-                if (value2 != 0) {
-                    result = value1 / value2;
-                } else {
-                    result = 0;
-                }
-                break;
-            case 8: // "%"
-                if (value2 != 0) {
-                    result = static_cast<int>(value1) % static_cast<int>(value2);
-                } else {
-                    result = 0;
-                }
-                break;
-            case 9: // "+"
-                result = value1 + value2;
-                break;
-            case 10: // "-"
-                result = value1 - value2;
-                break;
-            case 11: // "AND"
-                result = value1 * value2;
-                result = (result > 0) ? 1 : 0;
-                break;
-            case 12: // "OR"
-                result = value1 + value2;
-                result = (result > 0) ? 1 : 0;
-                break;
-            case 13: // "XOR"
-                value1 = (value1 > 0) ? 1 : 0;
-                value2 = (value2 > 0) ? 1 : 0;
-                result = (value1 != value2) ? 1 : 0;
-                break;
-        }
-
-        QString resultString = QString::number(result);
-        expression.replace(0, expression.size(), resultString);
-    }
-
-    return expression;
-}
-
 
 QString GcodeScript::calculateExpressions(QString expression)
 {
@@ -4407,97 +4141,6 @@ bool GcodeScript::handleGOTO_Optimized(int goID)
         return false;
     }
     return false;  // Line not found
-}
-
-QString GcodeScript::getLeftWord(QString s, int pos)
-{
-    if (pos < 0)
-        return "0";
-
-    if (pos > s.length() - 1)
-        return "0";
-
-    QString word;
-
-    while (1)
-    {
-        if (s[pos] != ' ')
-        {
-            pos--;
-            if (pos < 0)
-            {
-                return "0";
-            }
-        }
-        else
-        {
-            break;
-        }
-    }
-
-    for (int index = pos; index >= 0; index--)
-    {
-        if (s[index] != ' ')
-        {
-            word.insert(0, s[index]);
-        }
-        else if (word.length() > 0)
-        {
-            break;
-        }
-    }
-
-    return word;
-}
-
-QString GcodeScript::getRightWord(QString s, int pos)
-{
-    if (pos < 0)
-        return "0";
-
-    if (pos > s.length() - 1)
-        return "0";
-
-    QString word;
-
-    while (1)
-    {
-        if (s[pos] != ' ')
-        {
-            pos++;
-            if (pos == s.length())
-            {
-                return "0";
-            }
-        }
-        else
-        {
-            break;
-        }
-    }
-
-    for (int index = pos + 1; index < s.length(); index++)
-    {
-        if (s[index] != ' ')
-        {
-            word += s[index];
-        }
-        else if (word.length() > 0)
-        {
-            break;
-        }
-    }
-
-    return word;
-}
-
-QString GcodeScript::deleteSpaces(QString s)
-{
-    while (s.indexOf(' ') > -1)
-    {
-        s.replace(" ", "");
-    }
-    return s;
 }
 
 QString GcodeScript::formatSpaces(QString s)
@@ -4683,13 +4326,6 @@ bool GcodeScript::parseVectorString(const QString& text, QVector3D& outVec) cons
     }
 
     return false;
-}
-
-// Advanced whitespace normalization for better performance and cleaner parsing
-QString GcodeScript::normalizeWhitespace(const QString& line)
-{
-    // Temporarily disabled - using simple processing instead
-    return line;
 }
 
 // Preprocess entire gcode script: collect all FUNCTION definitions for later lookup
@@ -4910,14 +4546,6 @@ float GcodeScript::EvaluateFunctionToFloat(QString expression)
     return NULL_NUMBER;
 }
 
-bool GcodeScript::isNotNegative(QString s)
-{
-    bool isNumeric = false;
-    s.toDouble(&isNumeric);
-
-    return !isNumeric;
-}
-
 QString GcodeScript::getValueAsString(QString name)
 {
     // Prefer function-local variables (simple names only)
@@ -5023,7 +4651,6 @@ QVariant GcodeScript::getValueAsQVariant(QString key)
         }
     }
     key = key.replace("#", "");
-//    name = name.replace("_", ".");
 
     QString fullName = key;
 
@@ -5032,27 +4659,8 @@ QVariant GcodeScript::getValueAsQVariant(QString key)
     return VariableManager::instance().getVarScoped(ProjectName, fullName);
 }
 
-void GcodeScript::updateVariables(QString str)
-{
-    QStringList pairs = str.split(';');
-
-    foreach(QString pair, pairs)
-    {
-        QStringList map = pair.split("=");
-
-        if (map.count() != 2)
-        {
-            continue;
-        }
-
-        saveVariable(map[0], map[1]);
-
-    }
-}
-
 void GcodeScript::saveVariable(QString name, QString value)
 {
-//    name = name.replace("_", ".");
 
     name = cleanedVarName(name);
     if (!name.contains('.') && !callStack.isEmpty() && callStack.top().locals.contains(name)) {
@@ -5577,19 +5185,6 @@ int GcodeScript::findEndForLine(int startLine)
     }
     
     return -1; // ENDFOR not found
-}
-
-void GcodeScript::skipToEndFor()
-{
-    int endForLine = findEndForLine(gcodeOrder);
-    if (endForLine != -1)
-    {
-        gcodeOrder = endForLine;
-    }
-    else
-    {
-        gcodeOrder = gcodeList.size();
-    }
 }
 
 bool GcodeScript::handleWHILE(QList<QString> valuePairs, int i)

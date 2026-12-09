@@ -306,11 +306,6 @@ void Highlighter::setMarkupLanguageRules(){
         highlightingRules.append(rule);
     }
 
-//    classFormat.setForeground(QColor(209, 84, 84));
-//    rule.pattern = QRegularExpression("\\bQ[A-Za-z]+\\b");
-//    rule.format = classFormat;
-//    highlightingRules.append(rule);
-
     //Quotes
     quotationFormat.setForeground(valueColor);
     rule.pattern = QRegularExpression("\".*\"");

@@ -20,7 +20,6 @@ Robot::Robot(QString COM, int baudrate, bool is_open, QObject *parent) : Device(
                 publishConnection("connect", error);
         }))
 {
-//    qDebug() << "Robot init";
     connect(this, SIGNAL(receivedMsg(QString, QString)), this, SLOT(ProcessResponse(QString, QString)));
     this->scurve_tool = Scurve_Interpolator();
     x2Clock.start();
@@ -176,7 +175,6 @@ QString Robot::SendGcode(QString gcode, bool is_wait, int time_out)
         }
 
         QString response = this->GetResponse(time_out);
-//        qDebug() << response;
         BlockIODeviceSignals(false);
         return response;
     }
@@ -206,7 +204,6 @@ void Robot::deliverLine(const QString& line)
 void Robot::ProcessResponse(QString id, QString response) {
 
     jsonObject["response"] = response;
-//    emit Log(idName, response, 0);
 
     const bool acknowledged = response.trimmed().compare("Ok", Qt::CaseInsensitive) == 0;
     const auto command = now_gcode.simplified().section(' ', 0, 0).toUpper();
@@ -219,8 +216,6 @@ void Robot::ProcessResponse(QString id, QString response) {
     }
     if (acknowledged)
         ProcessNextMove();
-
-//    qDebug() << response;
 
     if (now_gcode.count("Position") > 0) {
         if (DeviceReplies::position(response)) {
@@ -320,7 +315,6 @@ bool Robot::getPara(QString gcode)
             V = value;
         else if (para[0] == 'F')
         {
-//            if (isSyncDelay == false)
             F = value;
         }
         else if (para[0] == 'A')
@@ -805,43 +799,6 @@ void Robot::saveParaVar()
         ProjectName, values, VariableManager::Persistence::Runtime);
 }
 
-QString Robot::SetInput(int pin)
-{
-    QString gcode = QString("M07 I%1").arg(pin);
-    QString state = SendGcode(gcode);
-    QStringList paras = state.split(" ");
-    for (QString para : paras)
-    {
-        if (para[0] == 'V') {
-            return para.mid(1);
-        }
-    }
-
-    return "";
-}
-
-void Robot::SetOutput(int pin, bool state)
-{
-    QString gcode;
-    if (state != 0) {
-        gcode = QString("M03 S%1").arg(pin);
-    } else {
-        gcode = QString("M05 S%1").arg(pin);
-    }
-    SendGcode(gcode);
-}
-
-void Robot::GoHome()
-{
-    SendGcode("G28");
-    SendGcode("Position");
-}
-
-void Robot::Sleep(int time_ms=1000, bool sync=false)
-{
-    SendGcode(QString("G04 P%1%2").arg(time_ms).arg(sync ? " SYNC" : ""));
-}
-
 void Robot::Move(float x, float y, float z, float w = 0, float u = 0, float v = 0, float f = 0, float a = 0, float s = 0, float e = 0, float j = 0, bool sync = false, float time_offset = 0)
 {
     old_X = X;
@@ -910,34 +867,6 @@ void Robot::Move(float x, float y, float z, float w = 0, float u = 0, float v = 
         new_y = round(float(new_point.second) * 100) / 100;
 
         SendGcode(QString("G01 X%1 Y%2 Z%3 W%4 F%5 A%6 S%7 E%8 J%9").arg(new_x).arg(new_y).arg(Z).arg(W).arg(F).arg(A).arg(S).arg(E).arg(J));
-    }
-}
-
-void Robot::MoveStep(QString direction, float step) {
-    direction = direction.toLower();
-    if (direction == "left") {
-        QString pos = "X" + QString::number(X - step);
-        SendGcode("G01 " + pos);
-    }
-    else if (direction == "right") {
-        QString pos = "X" + QString::number(X + step);
-        SendGcode("G01 " + pos);
-    }
-    else if (direction == "forward") {
-        QString pos = "Y" + QString::number(Y + step);
-        SendGcode("G01 " + pos);
-    }
-    else if (direction == "backward") {
-        QString pos = "Y" + QString::number(Y - step);
-        SendGcode("G01 " + pos);
-    }
-    else if (direction == "up") {
-        QString pos = "Z" + QString::number(Z + step);
-        SendGcode("G01 " + pos);
-    }
-    else if (direction == "down") {
-        QString pos = "Z" + QString::number(Z - step);
-        SendGcode("G01 " + pos);
     }
 }
 

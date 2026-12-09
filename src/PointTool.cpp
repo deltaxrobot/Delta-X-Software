@@ -21,8 +21,6 @@ QTransform PointTool::calculateTransform(const QPointF &P1, const QPointF &P2, c
     transform.rotate(angle);
     transform.translate(dx, dy);
 
-//    qDebug() << transform.map(P1);
-
     return transform;
 }
 
@@ -51,7 +49,6 @@ QMatrix PointTool::calculateTransformMatrix(const QPointF &P1, const QPointF &P2
     float normProduct = sourceNorm * targetNorm;
 
     float cosTheta = dotProduct / normProduct;
-    //float cosTheta = targetVectorX / targetNorm;
     float tanTheta = (sourceVectorX * targetVectorY - sourceVectorY * targetVectorX) / (sourceVectorX * targetVectorX + sourceVectorY * targetVectorY);
     float theta = qAcos(cosTheta);
 
@@ -87,8 +84,6 @@ QMatrix PointTool::calculateTransformMatrix(const QPointF &P1, const QPointF &P2
                                 scaleRotateMatrix.m11(), scaleRotateMatrix.m12(),
                                 scaleRotateMatrix.m21(), scaleRotateMatrix.m22(),
                                 translationX, translationY);
-
-//    qDebug() << matrix.map(P1);
 
     return matrix;
 }

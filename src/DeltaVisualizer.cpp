@@ -44,23 +44,8 @@ void DeltaVisualizer::ChangeXY(float x, float y)
 
     QPixmap pix = QPixmap(QString::fromUtf8(":/icon/moving-base.png"));
 
-//    QPixmap pix1 = QPixmap(QString::fromUtf8(":/icon/grid-10-pixel-3.png"));
-//    QPixmap pix2 = QPixmap(QString::fromUtf8(":/icon/grid-axis-2.png"));
-
 	QPainter p(&pi);
     p.setPen(QPen(Qt::blue, 1));
-
-//    p.drawPixmap(0, 0, width(), height(), pix1);
-//    p.drawPixmap(0, 0, width(), height(), pix2);
-//    for (int i = 0; i <= width(); i+=10)
-//    {
-//        p.drawLine(QPoint(i, 0), QPoint(i, height()));
-//    }
-
-//    for (int i = 0; i <= height(); i+=10)
-//    {
-//        p.drawLine(QPoint(0, i), QPoint(width(), i));
-//    }
 
     p.drawLine(QPoint(width() / 2, 0), QPoint(width() / 2, height() - 1));
     p.drawLine(QPoint(0, height() / 2), QPoint(width() - 1, height() / 2));
@@ -103,8 +88,6 @@ void DeltaVisualizer::mouseMoveEvent(QMouseEvent *event)
 {
     int x = event->pos().x() - width() / 2;
     int y = -event->pos().y() + height() / 2;
-
-    //emit CursorMoved(x, y);
 
     if (event->buttons() & Qt::LeftButton)
     {

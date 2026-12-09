@@ -634,7 +634,6 @@ void RobotWindow::InitVariables()
         joystick = QJoysticks::getInstance();
         joystick->setVirtualJoystickRange(ui->leJoystickRange->text().toDouble());
         joystick->setVirtualJoystickAxisSensibility(ui->leJoystickSensibility->text().toDouble());
-//        qDebug() << "joystick device: " << joystick->deviceNames();
         ui->cbJoystickDevice->addItems(joystick->deviceNames());
     #endif
 #endif
@@ -690,13 +689,6 @@ void RobotWindow::InitVariables()
     connect(&CameraOpenTimeoutTimer, &QTimer::timeout, this, &RobotWindow::HandleCameraOpenTimeout);
 
     //---------- Object Detector Init -------------
-
-//    TrackingObjectTable = new ObjectVariableTable(this);
-
-
-//    ui->gbCameraCalibration->setChecked(false);
-//    ui->gbCameraObject->setChecked(false);
-//    ui->gbCameraVariable->setChecked(false);
 
     // Initialize Point Tool Controller
     m_pointToolController = new PointToolController(this);
@@ -790,7 +782,6 @@ void RobotWindow::InitOtherThreadObjects()
     });
 
     connect(&CameraTimer, &QTimer::timeout, this, &RobotWindow::detectorCaptureTick);
-//    SelectImageProviderOption(0);
 
 
     //------- New image processing thread --------
@@ -1880,9 +1871,6 @@ void RobotWindow::InitObjectDetectingModule()
         m_detectorFault = tr("End of video");
         refreshDetectorControls();
     });
-//    connect(CameraInstance, SIGNAL(GotImage(cv::Mat)), ImageProcessingInstance, SLOT(GotImage(cv::Mat)));
-//    connect(this, SIGNAL(GotResizePara(cv::Size)), ImageProcessingInstance, SLOT(GotResizeValue(cv::Size)));
-//    connect(ImageProcessingInstance->GetNode("GetPerspectiveNode"), SIGNAL(HadOutput(cv::Mat)), ImageProcessingInstance, SLOT(GotPerspectiveMatrix(cv::Mat)));
 
 
 
@@ -2173,8 +2161,6 @@ void RobotWindow::InitObjectDetectingModule()
 
     // B?t d?u lu?ng
     thread->start();
-
-//    qDebug() << "Main Thread id: " << QThread::currentThreadId();
 
     ParameterPanel->RequestValue();
 
@@ -3294,22 +3280,16 @@ void RobotWindow::InitUIController()
     });
 
     connect(ui->leX, &QLineEdit::returnPressed, this, [=](){RobotParameters[RbID].X = ui->leX->text().toFloat();
-//        UpdateVariable("X", QString::number(RobotParameters[RbID].X));
         emit Send(DeviceManager::ROBOT, QString("G01 X") + ui->leX->text());});
     connect(ui->leY, &QLineEdit::returnPressed, this, [=](){RobotParameters[RbID].Y = ui->leY->text().toFloat();
-//        UpdateVariable("Y", QString::number(RobotParameters[RbID].Y));
         emit Send(DeviceManager::ROBOT, QString("G01 Y") + ui->leY->text());});
     connect(ui->leZ, &QLineEdit::returnPressed, this, [=](){RobotParameters[RbID].Z = ui->leZ->text().toFloat();
-//        UpdateVariable("Z", QString::number(RobotParameters[RbID].Z));
         emit Send(DeviceManager::ROBOT, QString("G01 Z") + ui->leZ->text());});
     connect(ui->leW, &QLineEdit::returnPressed, this, [=](){RobotParameters[RbID].W = ui->leW->text().toFloat();
-//        UpdateVariable("W", QString::number(RobotParameters[RbID].W));
         emit Send(DeviceManager::ROBOT, QString("G01 W") + ui->leW->text());});
     connect(ui->leU, &QLineEdit::returnPressed, this, [=](){RobotParameters[RbID].U = ui->leU->text().toFloat();
-//        UpdateVariable("U", QString::number(RobotParameters[RbID].U));
         emit Send(DeviceManager::ROBOT, QString("G01 U") + ui->leU->text());});
     connect(ui->leV, &QLineEdit::returnPressed, this, [=](){RobotParameters[RbID].V = ui->leV->text().toFloat();
-//        UpdateVariable("V", QString::number(RobotParameters[RbID].V));
         emit Send(DeviceManager::ROBOT, QString("G01 V") + ui->leV->text());});
 
     RobotJogControls::bind(*ui,
@@ -3328,7 +3308,6 @@ void RobotWindow::InitUIController()
 void RobotWindow::InitEvents()
 {
     // -------- Debug Log --------
-//    connect(ui->tbExpandLogBox, &QToolButton::toggled, this, &RobotWindow::ExpandLogBox);
 
 
     // ----------GScript----------
@@ -3342,11 +3321,11 @@ void RobotWindow::InitEvents()
     // ------------ Jogging -----------
 
     //---------- End effector -----------
-	connect(ui->hsGripperAngle, SIGNAL(valueChanged(int)), this, SLOT(AdjustGripperAngle(int)));
-	connect(ui->pbGrip, SIGNAL(clicked(bool)), this, SLOT(Grip()));
+    connect(ui->hsGripperAngle, SIGNAL(valueChanged(int)), this, SLOT(AdjustGripperAngle(int)));
+    connect(ui->pbGrip, SIGNAL(clicked(bool)), this, SLOT(Grip()));
     for (auto* button : {ui->pbPump, ui->pbPumpX3})
         connect(button, &QPushButton::clicked, this, [this](bool confirmed) { SetPump(!confirmed); });
-	connect(ui->pbLaser, SIGNAL(clicked(bool)), this, SLOT(SetLaser(bool)));
+    connect(ui->pbLaser, SIGNAL(clicked(bool)), this, SLOT(SetLaser(bool)));
 
     //----- Delta X 3 IO -----
     connect(ui->cbX3D0, SIGNAL(clicked(bool)), this, SLOT(SetOutputX3(bool)));
@@ -3395,7 +3374,6 @@ void RobotWindow::InitEvents()
     #ifdef JOY_STICK
         //------------- Joystick -----------
         connect(joystick, SIGNAL(buttonEvent (const QJoystickButtonEvent&)), SLOT(ProcessJoystickButton(const QJoystickButtonEvent&)));
-//        connect(joystick, SIGNAL(axisEvent(const QJoystickAxisEvent&)), SLOT(ProcessJoystickAxis(const QJoystickAxisEvent&)));
         connect(joystick, SIGNAL(POVEvent(const QJoystickPOVEvent&)), SLOT(ProcessJoystickPOV(const QJoystickPOVEvent&)));
     #endif
 #endif
@@ -3421,8 +3399,6 @@ void RobotWindow::InitEvents()
             this, &RobotWindow::OpenExternalVisionExample);
 
     connect(ui->cbSourceForImageProvider, SIGNAL(currentIndexChanged(int)), this, SLOT(SelectImageProviderOption(int)));
-
-//    SelectImageProviderOption(0);
 
     // -------- Point Tool -------
 
@@ -3590,18 +3566,6 @@ void RobotWindow::EnablePositionUpdatingEvents()
 }
 
 
-void RobotWindow::ExportBlocklyToGcode()
-{
-	/*QWebEnginePage* clone = new QWebEnginePage();
-	
-	ui->wevBlockly->page()->runJavaScript("document.getElementsByTagName(\"body\")[0].innerHTML = document.getElementById(\"content_javascript\").innerText");
-
-	ui->wevBlockly->page()->toPlainText([this](const QString &result)
-	{
-		ui->pteGcodeArea->setText(result);
-	});*/
-}
-
 void RobotWindow::OpenBlocklyEditor()
 {
     if (m_programModes && m_programPage && m_programModes->count() > 1) {
@@ -3612,130 +3576,6 @@ void RobotWindow::OpenBlocklyEditor()
     QMessageBox::information(
         this, tr("Block Programming"),
         tr("Block Programming is experimental and disabled. Enable it in the Plugin Manager, then restart Delta X Software."));
-}
-
-void RobotWindow::ExecuteRequestsFromExternal(QString request)
-{
-	request = request.replace("\n", "");
-	request = request.replace("\r", "");
-
-	if (request == "Execute All")
-	{
-        return;
-	}
-
-    QStringList paras = request.split(" ");
-
-    for (int i = 0; i < paras.length() - 1; i++)
-    {
-        if (paras[i] == "Move")
-        {
-            if (paras[i + 1] == "Up")
-            {
-                ui->tbStepZPlus->click();
-            }
-            if (paras[i + 1] == "Down")
-            {
-                ui->tbStepZMinus->click();
-            }
-            if (paras[i + 1] == "Left")
-            {
-                ui->tbStepXMinus->click();
-            }
-            if (paras[i + 1] == "Right")
-            {
-                ui->tbStepXPlus->click();
-            }
-            if (paras[i + 1] == "Forward")
-            {
-                ui->tbStepYPlus->click();
-            }
-            if (paras[i + 1] == "Backward")
-            {
-                ui->tbStepYMinus->click();
-            }
-            if (paras[i + 1] == "Home")
-            {
-                ui->pbHome->click();
-            }
-
-            if (paras[i + 1] == "Demo")
-            {
-
-                DoADemo();
-            }
-        }
-
-        if (paras[i] == "Change")
-        {
-            if (paras[i + 1] == "Division" && i + 2 < paras.size())
-            {
-                RobotParameters[RbID].Step = paras[i + 2].toFloat();
-                RobotJogControls::displayStep(*ui, RobotParameters[RbID].Step);
-            }
-
-            if (paras[i + 1] == "ConveyorPosition")
-            {
-                ui->leConveyorXPosition->setText(paras[i + 2]);
-                emit ui->leConveyorXPosition->returnPressed();
-            }
-        }
-
-        if (paras[i] == "Update")
-        {
-            if (paras[i + 1] == "ConveyorCalibPoint1")
-            {
-
-            }
-            if (paras[i + 1] == "ConveyorCalibPoint2")
-            {
-
-            }
-        }
-
-        if (paras[i] == "Add")
-        {
-            if (paras[i + 1] == "Gcode")
-            {
-                if (paras[i + 2] == "G01")
-                {
-                    QString gcode = QString("G01 X%1 Y%2 Z%3").arg(RobotParameters[RbID].X).arg(RobotParameters[RbID].Y).arg(RobotParameters[RbID].Z);
-
-                    AddGcodeLine(gcode);
-                }
-
-                if (paras[i + 2] == "M03")
-                {
-                    QString gcode = QString("M03 %1").arg(paras[i + 3]);
-
-                    AddGcodeLine(gcode);
-                }
-
-                if (paras[i + 2] == "M05")
-                {
-                    QString gcode = QString("M05 %1").arg(paras[i + 3]);
-
-                    AddGcodeLine(gcode);
-                }
-            }
-        }
-
-        if (paras[i] == "Send")
-        {
-            if (paras[i + 1] == "Robot")
-            {
-                QString gcode = paras[i + 2];
-                for (int j = i + 3; j < paras.count(); j++)
-                {
-                    gcode += QString(" ") + paras[j];
-                }
-
-                emit Send(DeviceManager::ROBOT, gcode);
-            }
-        }
-    }
-
-
 }
 
 void RobotWindow::AddGcodeLine(QString gcode)
@@ -5280,12 +5120,6 @@ void RobotWindow::AddScriptThread()
     
     // Connect log message
     connect(GcodeScriptThread, &GcodeScript::LogMessage, this, &RobotWindow::handleLogMessage);
-//    connect(GcodeScriptThread, SIGNAL(SaveVariable(QString, QString)), this, SLOT(UpdateVariable(QString, QString)));
-
-//    connect(GcodeScriptThread, SIGNAL(DeleteAllObjects()), this, SLOT(ClearObjectsToVariableTable()));
-//    connect(GcodeScriptThread, SIGNAL(DeleteObject1()), this, SLOT(DeleteFirstVariable()));
-//    connect(GcodeScriptThread, SIGNAL(DeleteAllObjects()), ImageProcessingInstance->GetNode("TrackingObjectsNode"), SLOT(ClearOutput()));
-//    connect(GcodeScriptThread, SIGNAL(DeleteObject(int)), ImageProcessingInstance->GetNode("TrackingObjectsNode"), SLOT(DeleteOutput(int)));
 
     connect(GcodeScriptThread, &GcodeScript::PauseCamera, this,
             [this](){ StartContinuousCapture(false); });
@@ -5644,16 +5478,10 @@ void RobotWindow::LoadTrackingThread()
 void RobotWindow::LoadSettings()
 {
     LoadGeneralSettings();
-//    LoadJoggingSettings(setting);
-//    Load2DSettings(setting);
-//    Load3DSettings(setting);
     LoadExternalDeviceSettings();
-//    LoadTerminalSettings(setting);
-//    LoadGcodeEditorSettings(setting);
     LoadObjectDetectorSetting();
     DeltaDrawingExporter->restoreParameters(
         VariableManager::instance().getVarScoped(ProjectName, "Drawing.Parameters").toMap());
-//    LoadPluginSetting(setting);
 }
 
 void RobotWindow::LoadGeneralSettings()
@@ -5883,7 +5711,6 @@ void RobotWindow::LoadObjectDetectorSetting()
 
     EditImage(ui->pbWarpTool->isChecked(), ui->pbCropTool->isChecked());
 
-//    QString imageSource = VariableManager::instance().getVar(prefix + "ImageSource", ui->cbSourceForImageProvider->currentText()).toString();
     QString imageSource = VariableManager::instance().getVar(prefix + "ImageSource", "source").toString();
 
     int index = ui->cbSourceForImageProvider->findText(imageSource);
@@ -5910,38 +5737,6 @@ void RobotWindow::LoadObjectDetectorSetting()
 
     emit GotResizePara(cv::Size(ui->leImageWidth->text().toInt(), ui->leImageHeight->text().toInt()));
 
-//    Object& obj = ImageProcessingInstance->GetNode("GetObjectsNode")->GetInputObject();
-
-//    obj.Width.Image = setting->value("ObjectWidth", obj.Width.Image).toFloat();
-//    obj.Length.Image = setting->value("ObjectLength", obj.Length.Image).toFloat();
-
-//    obj.Width.Real = setting->value("RealObjectWidth", ui->leWRec->text()).toFloat();
-//    obj.Length.Real = setting->value("RealObjectLength", ui->leLRec->text()).toFloat();
-
-
-//    obj.RangeWidth.Max.Image = setting->value("ImageMaxObjectWidth", ui->leMaxWRec->text()).toFloat();
-//    obj.RangeWidth.Min.Image = setting->value("ImageMinObjectWidth", ui->leMinWRec->text()).toFloat();
-//    obj.RangeLength.Max.Image = setting->value("ImageMaxObjectLength", ui->leMaxLRec->text()).toFloat();
-//    obj.RangeLength.Min.Image = setting->value("ImageMinObjectLength", ui->leMinLRec->text()).toFloat();
-
-//    ui->leWRec->setText(QString::number(obj.Width.Real));
-//    ui->leLRec->setText(QString::number(obj.Length.Real));
-
-
-//    obj.RangeWidth.Max.Real = setting->value("MaxObjectWidth", ui->leMaxWRec->text()).toFloat();
-//    obj.RangeWidth.Min.Real = setting->value("MinObjectWidth", ui->leMinWRec->text()).toFloat();
-//    obj.RangeLength.Max.Real = setting->value("MaxObjectLength", ui->leMaxLRec->text()).toFloat();
-//    obj.RangeLength.Min.Real = setting->value("MinObjectLength", ui->leMinLRec->text()).toFloat();
-
-//    ui->leMinWRec->setText(QString::number(obj.RangeWidth.Min.Real));
-//    ui->leMaxWRec->setText(QString::number(obj.RangeWidth.Max.Real));
-//    ui->leMinLRec->setText(QString::number(obj.RangeLength.Min.Real));
-//    ui->leMaxLRec->setText(QString::number(obj.RangeLength.Max.Real));
-
-//    emit GotOjectFilterInfo(obj);
-
-//    ui->leObjectOverlay->setText(setting->value("TrackingError", ui->leObjectOverlay->text()).toString());
-
 
     auto& variables = VariableManager::instance();
     ui->leEdgeThreshold->setText(variables.getVar(prefix + "EdgeThreshold", 100).toString());
@@ -5963,10 +5758,6 @@ void RobotWindow::LoadObjectDetectorSetting()
             .toString());
     
     // Load model path setting (for future UI field)
-    // QString savedModelPath = setting->value("ExternalScript/ModelPath", "").toString();
-    // if (!savedModelPath.isEmpty()) {
-    //     qDebug() << "Loaded model path from settings:" << savedModelPath;
-    // }
     ui->cbImageSource->setCurrentText(VariableManager::instance().getVar(prefix + "ImageSource", ui->cbImageSource->currentText()).toString());
 
     // Push thresholds from UI to current tracking instance
@@ -5983,19 +5774,6 @@ void RobotWindow::LoadObjectDetectorSetting()
         }
     }
 
-//    ui->leEdgeThreshold->setText(setting->value("EdgeThreshold", ui->leEdgeThreshold->text()).toString());
-//    ui->leCenterThreshold->setText(setting->value("CenterThreshold", ui->leCenterThreshold->text()).toString());
-//    ui->leMinRadius->setText(setting->value("MinRadius", ui->leMinRadius->text()).toString());
-//    ui->leMaxRadius->setText(setting->value("MaxRadius", ui->leMaxRadius->text()).toString());
-
-//    ParameterPanel->RequestValue();
-
-//    setting->endGroup();
-}
-
-void RobotWindow::LoadDrawingSetting(QSettings *setting)
-{
-    if (setting && DeltaDrawingExporter) DeltaDrawingExporter->LoadSettings(setting);
 }
 
 void RobotWindow::LoadPluginSetting(QSettings *setting)
@@ -6079,10 +5857,6 @@ void RobotWindow::SaveObjectDetectorSetting(QSettings *setting)
 
 
     setting->setValue("WarpEnable", ui->pbWarpTool->isChecked());
-//    setting->setValue("DisplayOutput", ui->cbImageOutput->currentText());
-
-
-//----------
     setting->setValue("ImageSource", ui->cbSourceForImageProvider->currentText());
 
     setting->setValue("WebcamInterval", ui->leCaptureInterval->text());
@@ -6721,34 +6495,6 @@ QString RobotWindow::GetRealNameWidget(QString name)
     return "";
 }
 
-QString RobotWindow::GetRedefineNameWidget(QString name)
-{
-    QMapIterator<QString, QString> i(ParseNames);
-    while (i.hasNext()) {
-        i.next();
-        if (i.key() == name)
-            return i.key();
-    }
-
-    return "";
-}
-
-QStringList RobotWindow::GetShareDisplayWidgetNames()
-{
-    QStringList list;
-    list.append("CameraWidget");
-
-    return list;
-}
-
-void RobotWindow::ActivateButtonByName(const QString &buttonName)
-{
-    QPushButton *button = findChild<QPushButton*>(buttonName);
-    if (button) {
-        button->click();
-    }
-}
-
 void RobotWindow::ActiveWidgetByName(QString type, QString name, QString action)
 {
     // An already-open Web Control page can still send the former widget IDs.
@@ -7158,8 +6904,6 @@ void RobotWindow::GetDeviceInfo(QString json)
 
 
 
-//        VariableManager::instance().updateVar(prefix + "Port", com_name);
-//        VariableManager::instance().updateVar(prefix + "State", state);
     }
 
     else if (device == "device" && id == getIDfromName(ui->cbSelectedDevice->currentText()))
@@ -7638,7 +7382,6 @@ void RobotWindow::SelectImageProviderOption(int option)
     UpdateVariable(prefix + "ImageSource", text);
     m_sceneImageSize = QSize();
     refreshSceneVision();
-//    VariableManager::instance().updateVar(prefix + "ImageSource",text);
 
     QString cameraSource = QStringLiteral("Other");
     if (text == "Webcam" || text == "Phone Camera")
@@ -7676,11 +7419,6 @@ void RobotWindow::SelectImageProviderOption(int option)
     QMetaObject::invokeMethod(CameraInstance, [camera = CameraInstance, cameraSource]() {
         camera->SetSource(cameraSource);
     }, Qt::QueuedConnection);
-}
-
-void RobotWindow::RunSmartEditor()
-{
-	
 }
 
 void RobotWindow::StandardFormatEditor()
@@ -7764,38 +7502,8 @@ void RobotWindow::StandardFormatEditor()
     ui->pteGcodeArea->setTextCursor(finalCursor);
 }
 
-void RobotWindow::CleanTextFormatting()
-{
-    // Get current text as plain text
-    QString plainText = ui->pteGcodeArea->toPlainText();
-    
-    // Clear the editor completely and set plain text to ensure clean state
-    ui->pteGcodeArea->clear();
-    ui->pteGcodeArea->setPlainText(plainText);
-
-    // Reset document formatting completely
-    QTextDocument* doc = ui->pteGcodeArea->document();
-    QTextCursor docCursor(doc);
-    docCursor.select(QTextCursor::Document);
-    QTextCharFormat defaultFormat;
-    docCursor.setCharFormat(defaultFormat);
-    docCursor.clearSelection();
-    
-    // Force syntax highlighter to re-highlight the entire document
-    if (highlighter) {
-        highlighter->rehighlight();
-    }
-    
-    // Move cursor to beginning
-    QTextCursor finalCursor = ui->pteGcodeArea->textCursor();
-    finalCursor.movePosition(QTextCursor::Start);
-    ui->pteGcodeArea->setTextCursor(finalCursor);
-}
-
 void RobotWindow::OpenGcodeReference()
 {
-//	GcodeReference* gcodeReferenceWindow = new GcodeReference();
-//	gcodeReferenceWindow->show();
     QUrl myUrl("https://docs.deltaxrobot.com/");
     QDesktopServices::openUrl(myUrl);
 }
@@ -8049,7 +7757,6 @@ bool RobotWindow::saveProgramForWorker(int workerIndex, bool choosePath, QWidget
 
 void RobotWindow::ExecuteProgram()
 {
-//    SaveProgram();
 
     int threadId = ui->cbProgramThreadID->currentIndex();
     if (threadId < 0 || threadId >= GcodeScripts.size()) {
@@ -8114,34 +7821,6 @@ void RobotWindow::ClickExecuteButton(bool val)
     const bool stopMode = ui->pbExecuteGcodes->property("stopMode").toBool();
     if (stopMode != val)
         ui->pbExecuteGcodes->click();
-}
-
-void RobotWindow::ImportGcodeFilesFromComputer()
-{
-	QStringList fileNames = QFileDialog::getOpenFileNames(this, tr("Open G-code Files"), "",	tr("G-code file (*.dtgc);;All Files (*)"));
-
-    foreach (QString fileName, fileNames)
-	{
-		QFileInfo fileInfo(fileName);
-		QString newFullName = QDir::currentPath() + "/" + fileInfo.fileName();
-
-        if (QFile::exists(newFullName) && fileName != newFullName)
-		{
-			QFile::remove(newFullName);
-		}
-
-
-		if (QFile::copy(fileName, newFullName) == false)
-		{
-            logProjectActivity(QString("Can't import ") + fileName);
-		}
-    }
-
-}
-
-void RobotWindow::ExecuteSelectPrograms()
-{
-
 }
 
 void RobotWindow::runCurrentProgramLine()
@@ -8452,11 +8131,6 @@ void RobotWindow::changeFontSize(int)
     QSettings().setValue(QStringLiteral("ProgramEditor/Zoom/") + ProjectName, percentage);
 }
 
-void RobotWindow::UpdatePositionControl(RobotPara robotPara)
-{
-    RobotParameters[RbID] = robotPara;
-}
-
 void RobotWindow::ReceiveHomePosition(float x, float y, float z, float w, float u, float v)
 {
     RobotParameters[RbID].X = RobotParameters[RbID].XHome = x;
@@ -8466,7 +8140,6 @@ void RobotWindow::ReceiveHomePosition(float x, float y, float z, float w, float 
     RobotParameters[RbID].U = RobotParameters[RbID].UHome = u;
     RobotParameters[RbID].V = RobotParameters[RbID].VHome = v;
 
-//    UpdateVariables(QString("X=%1;Y=%2;Z=%3;W=%4;U=%5;V=%6").arg(x).arg(y).arg(z).arg(w).arg(u).arg(v));
 }
 
 void RobotWindow::UpdateVelocity()
@@ -8582,7 +8255,6 @@ void RobotWindow::MoveRobot(QString axis, float step)
 
 void RobotWindow::MoveRobotFollowObject(float x, float y, float angle)
 {
-//    emit Send(DeviceManager::ROBOT, QString("G01 X%1 Y%2 W%3").arg(x).arg(y).arg(angle));
     RobotParameters[RbID].X = x;
     RobotParameters[RbID].Y = y;
 
@@ -8693,18 +8365,6 @@ void RobotWindow::Home()
 {
     emit Send(DeviceManager::ROBOT, "G28");
 
-//	ui->leX->setText(QString::number(Delta2DVisualizer->XHome));
-//	ui->leY->setText(QString::number(Delta2DVisualizer->YHome));
-//	ui->leZ->setText(QString::number(Delta2DVisualizer->ZHome));
-//	ui->leW->setText(QString::number(Delta2DVisualizer->WHome));
-
-//	Delta2DVisualizer->X = Delta2DVisualizer->XHome;
-//	Delta2DVisualizer->Y = Delta2DVisualizer->YHome;
-//	Delta2DVisualizer->Z = Delta2DVisualizer->ZHome;
-//	Delta2DVisualizer->W = Delta2DVisualizer->WHome;
-
-//	Delta2DVisualizer->ChangeXY(0, 0);
-//    ui->vsZAdjsution->setValue(0);
 }
 
 void RobotWindow::SetOnOffOutput(bool result)
@@ -8751,16 +8411,6 @@ void RobotWindow::SetOutputX3(bool state)
             sendGcode("M05", outputName, "");
         }
     }
-}
-
-void RobotWindow::SetValueOutput()
-{
-    // lePxValue, leSxValue, leP0Value, leS0Value, ...
-    QLineEdit* leValue = qobject_cast<QLineEdit*>(sender());
-    QString valueName = "W" + leValue->text();
-    QString outputName = leValue->objectName().mid(2, leValue->objectName().indexOf("Value") - 2);
-
-    sendGcode("M03", outputName, valueName);
 }
 
 void RobotWindow::RequestValueInput()
@@ -8838,48 +8488,6 @@ void RobotWindow::GetInputX3()
     }
 }
 
-void RobotWindow::GetValueInput(QString response)
-{
-    response = response.replace("\n", "");
-    response = response.replace("\r", "");
-
-    // Ix Vy, Ax Vy, ...
-    QString value = response.mid(response.indexOf("V") + 1);
-
-    QString pinName = response.mid(1, response.indexOf(" V"));
-    QString pin = response.mid(0, response.indexOf(" V"));
-    UpdateVariable(pin, value);
-    // lbI1Vlaue, lbIxValue, lbA0Value, lbAxValue
-    QLabel* lbValue;
-
-    if (response.indexOf("I") > - 1)
-    {
-        if (pinName.toInt() > 5)
-        {
-            lbValue = lbInputValues->at(6);
-        }
-        else
-        {
-            lbValue = lbInputValues->at(pinName.toInt());
-        }
-    }
-
-    if (response.indexOf("A") > - 1)
-    {
-        if (pinName.toInt() > 1)
-        {
-            lbValue = lbInputValues->at(9);
-        }
-
-        else
-        {
-            lbValue = lbInputValues->at(pinName.toInt() + 7);
-        }
-    }
-
-    lbValue->setText(value);
-}
-
 void RobotWindow::UpdateVariable(QString key, QVariant value)
 {
     // Use optimized version
@@ -8907,13 +8515,6 @@ void RobotWindow::UpdateVariables(QString cmd)
     // Batch update all variables at once
     if (!batchUpdates.isEmpty())
         updateVariablesOptimized(batchUpdates);
-}
-
-void RobotWindow::RespondVariableValue(QIODevice *s, QString name)
-{
-    QString value = VariableManager::instance().getVarScoped(ProjectName, name).toString() + '\n';
-
-    s->write(value.toStdString().c_str(), value.size());
 }
 
 void RobotWindow::UpdateGcodeValueToDeviceUI(QString deviceName, QString gcode)
@@ -9416,44 +9017,6 @@ void RobotWindow::CalculateEncoderVelocity(int id, float value)
         ui->leEncoderVelocity->setText(QString::number(velocity, 'f', 3));
 }
 
-void RobotWindow::UpdatePointPositionOnConveyor(QLineEdit *x, QLineEdit *y, float angle, float distance)
-{
-    QPointF point3;
-
-    point3.setX(x->text().toFloat());
-    point3.setY(y->text().toFloat());
-
-
-    QLineF line;
-    line.setP1(point3);
-    line.setAngle(angle);
-
-    if (distance == 0)
-        return;
-
-    line.setLength(distance);
-
-    if (point3 == QPointF(0, 0))
-    {
-        float cosa = qCos(qDegreesToRadians(360 - angle));
-        float sina = qSin(qDegreesToRadians(360 - angle));
-
-        line.setP2(QPointF(distance * cosa, distance * sina));
-    }
-
-    float p2X = ((float)((int)(line.p2().x() * 100))) / 100;
-    float p2Y = ((float)((int)(line.p2().y() * 100))) / 100;
-
-    x->setText(QString::number(p2X));
-    y->setText(QString::number(p2Y));
-}
-
-void RobotWindow::UpdateCursorPosition(float x, float y)
-{
-//	ui->lbXCursor->setText(QString::number(x));
-//	ui->lbYCursor->setText(QString::number(y));
-}
-
 void RobotWindow::StartContinuousCapture(bool isCheck)
 {
     if (m_detectorTracking)
@@ -9482,21 +9045,6 @@ void RobotWindow::StartContinuousCapture(bool isCheck)
     VariableManager::instance().updateVarScoped(ProjectName,
         ui->cbSelectedDetecting->currentText() + ".IsOpen", isCheck, VariableManager::Persistence::Runtime);
     refreshDetectorControls();
-}
-
-void RobotWindow::ChangeOutputDisplay(QString outputName)
-{
-    if (outputName == "Detecting")
-    {
-        ui->gvImageViewer->TurnOnTool(false);
-//        ui->gvImageViewer->TurnOnObjects(true);
-    }
-
-    if (outputName == "Original")
-    {
-        ui->gvImageViewer->TurnOnTool(false);
-//        ui->gvImageViewer->TurnOnObjects(false);
-    }
 }
 
 void RobotWindow::LoadWebcam()
@@ -9537,11 +9085,6 @@ bool RobotWindow::loadVisionMedia(const QStringList& imageNames)
     }
     else
     {
-//        if (imageName.isEmpty())
-//        {
-//            qDebug() << "Kh�ng ch?n ?nh";
-//            return;
-//        }
 
         // Add safety check for CameraInstance
         if (!CameraInstance) {
@@ -9579,15 +9122,6 @@ bool RobotWindow::loadVisionMedia(const QStringList& imageNames)
             return false;
         }
 
-//        QImage qImage(imageName);
-
-//        if (qImage.isNull())
-//        {
-//            qDebug() << "Kh�ng th? d?c ?nh";
-//            return;
-//        }
-
-//        CameraInstance->CaptureImage = ImageTool::QImageToCvMat(qImage, true);
         QMetaObject::invokeMethod(CameraInstance, &Camera::GeneralCapture, Qt::QueuedConnection);
         StartContinuousCapture(true);
     }
@@ -9825,36 +9359,6 @@ void RobotWindow::GetObjectSizeFromImage(QRectF rect)
     emit GotOjectFilterInfo(obj);
 }
 
-void RobotWindow::GetNewImageSize()
-{
-    QLineEdit *leSender = qobject_cast<QLineEdit*>(sender());
-
-    if (leSender == ui->leImageWidth)
-    {
-        int newW = ui->leImageWidth->text().toInt();
-
-        QSize imageSize = ImageProcessingInstance->GetNode("GetImageNode")->GetImageSize();
-
-        int newH = ImageTool::Map(newW, imageSize.width(), imageSize.height());
-
-        ui->leImageHeight->setText(QString::number(newH));
-
-        emit GotResizePara(cv::Size(newW, newH));
-    }
-    else
-    {
-        int newH = ui->leImageHeight->text().toInt();
-
-        QSize imageSize = ImageProcessingInstance->GetNode("GetImageNode")->GetImageSize();
-
-        int newW = ImageTool::Map(newH, imageSize.height(), imageSize.width());
-
-        ui->leImageWidth->setText(QString::number(newW));
-
-        emit GotResizePara(cv::Size(newW, newH));
-    }
-}
-
 void RobotWindow::UnselectToolButtons()
 {
     const QSignalBlocker blockSize(ui->pbGetSizeTool);
@@ -9862,87 +9366,6 @@ void RobotWindow::UnselectToolButtons()
     ui->pbMappingPointTool->setChecked(false);
     clearReadXYPoint();
 }
-
-//void RobotWindow::UpdateObjectsToImageViewer(QList<Object> objects)
-//{
-//    QList<QPolygonF> polys;
-//    QMap<QString, QPointF> texts;
-
-//    try
-//    {
-//        int counter = 0;
-
-//        foreach(Object obj, objects)
-//        {
-//            counter++;
-//            if (counter > 100)
-//                return;
-//            polys.append(obj.ToPolygon());
-//            texts.insert(QString::number(counter - 1), QPointF(obj.X.Image, obj.Y.Image));
-//        }
-//    }
-//    catch(const std::exception& e)
-//    {
-//        std::cerr << e.what() << '\n';
-//    }
-
-//    ui->gvImageViewer->DrawPolygons(polys);
-//    ui->gvImageViewer->DrawTexts(texts);
-//}
-
-//void RobotWindow::UpdateObjectsToImageViewer(QList<QSharedPointer<Object>> objects)
-//{
-//    QList<QPolygonF> polys;
-//    QMap<QString, QPointF> texts;
-
-//    try
-//    {
-//        int counter = 0;
-
-//        foreach(const QSharedPointer<Object>& obj, objects) {
-//            counter++;
-//            if (counter > 100)
-//                return;
-//            polys.append(obj->ToPolygon());
-//            texts.insert(QString::number(counter - 1), QPointF(obj->X.Image, obj->Y.Image));
-//        }
-//    }
-//    catch(const std::exception& e)
-//    {
-//        std::cerr << e.what() << '\n';
-//    }
-
-//    ui->gvImageViewer->DrawPolygons(polys);
-//    ui->gvImageViewer->DrawTexts(texts);
-//}
-
-//void RobotWindow::UpdateObjectsToImageViewer(QList<QPolygonF> polys)
-//{
-//    QList<QPolygonF> pls;
-//    QMap<QString, QPointF> texts;
-
-//    try
-//    {
-//        int counter = 0;
-
-//        foreach(QPolygonF poly, polys) {
-//            counter++;
-//            if (counter > 100)
-//                return;
-//            pls.append(poly);
-//            // T�m t�m c?a poly
-//            QPointF center = PointTool::GetCenterOfPolygon(poly);
-//            texts.insert(QString::number(counter - 1), QPointF(center.x(), center.y()));
-//        }
-//    }
-//    catch(const std::exception& e)
-//    {
-//        std::cerr << e.what() << '\n';
-//    }
-
-//    ui->gvImageViewer->DrawPolygons(pls);
-//    ui->gvImageViewer->DrawTexts(texts);
-//}
 
 void RobotWindow::EditImage(bool isWarp, bool isCropTool)
 {
@@ -10010,49 +9433,6 @@ void RobotWindow::EditImage(bool isWarp, bool isCropTool)
 
     if (!m_restoringCameraMapping)
         ui->pbCapture->click();
-}
-
-void RobotWindow::SendImageToExternalScript(cv::Mat input)
-{
-    if (ui->cbDetectingAlgorithm->currentText() != "External Script")
-        return;
-
-    for (QTcpSocket* client : ConnectionManager->clients) {
-        if (client->objectName() == "ImageClient") {
-
-            if (client == NULL || input.empty())
-                return;
-
-            int paras[3];
-            paras[0] = input.cols;
-            paras[1] = input.rows;
-            paras[2] = input.channels();
-
-            int len = 3 * sizeof(int);
-
-            client->write((char*)paras, len);
-
-            int colByte = input.cols*input.channels() * sizeof(uchar);
-            for (int i = 0; i < input.rows; i++)
-            {
-                char* data = (char*)input.ptr<uchar>(i); //first Socket Address of the i-th line
-                int sedNum = 0;
-                char buf[1024] = { 0 };
-
-                while (sedNum < colByte)
-                {
-                    int sed = (1024 < colByte - sedNum) ? 1024 : (colByte - sedNum);
-                    memcpy(buf, &data[sedNum], sed);
-                    int SendSize = client->write(buf, sed);
-
-                    if (SendSize == -1)
-                        return;
-                    sedNum += SendSize;
-                }
-            }
-        }
-    }
-
 }
 
 void RobotWindow::ConnectConveyor()
@@ -10468,53 +9848,6 @@ void RobotWindow::ChangeConveyorLinkToEncoder(int state)
 After software send image to external script. AI will detect objects and send info back to software
  */
 
-void RobotWindow::AddDisplayObjectFromExternalScript(QString msg)
-{
-    if (msg == "\n")
-        return;
-
-    QStringList objectInfos = msg.split(";");
-
-    QVector<Object> Objects;
-
-    foreach(QString objectInfo, objectInfos)
-    {
-        if (objectInfo.trimmed().isEmpty())
-            continue;
-
-        Object object;
-
-        QStringList paras = objectInfo.split(",");
-        if (paras.count() >= 6)
-        {
-            bool valuesValid = true;
-            const auto parseFinite = [&valuesValid](const QString& value) {
-                bool ok = false;
-                const float parsed = value.trimmed().toFloat(&ok);
-                valuesValid = valuesValid && ok && std::isfinite(parsed);
-                return parsed;
-            };
-            object.X.Image = parseFinite(paras[1]);
-            object.Y.Image = parseFinite(paras[2]);
-            object.Length.Image = parseFinite(paras[3]);
-            object.Width.Image = parseFinite(paras[4]);
-            object.Angle.Image = parseFinite(paras[5]);
-
-            if (!valuesValid)
-                continue;
-
-            object.Type = paras[0];
-
-            object.ToPoints();
-
-            Objects.append(object);
-
-        }
-    }
-
-    emit GotObjects(Objects);
-}
-
 void RobotWindow::ChangeSelectedTracking(int id)
 {
     if (ui->cbSelectedTracking->currentText() == "+")
@@ -10853,11 +10186,6 @@ void RobotWindow::ClearDetectObjects()
     QMetaObject::invokeMethod(tracking, &Tracking::ClearTrackedObjects, Qt::QueuedConnection);
 }
 
-void RobotWindow::ProcessProximitySensorValue(int value)
-{
-
-}
-
 void RobotWindow::StartScheduledEncoder()
 {
     if (ui->pbStartScheduledEncoder->text() == "Start")
@@ -11125,168 +10453,6 @@ void RobotWindow::OpenExternalVisionExample()
     QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(example).absolutePath()));
 }
 
-QString RobotWindow::boldKey(QString key, QString htmlText)
-{
-	int keyOrder = htmlText.indexOf(key);
-
-	if (keyOrder > -1)
-	{
-		htmlText = htmlText.replace(key, QString("<span style = \" font-weight:600;\">") + key + "</span>");
-	}
-
-	return htmlText;
-}
-
-QString RobotWindow::boldPlusKey(QString key, QString plus, QString htmlText)
-{
-	int keyOrder = htmlText.indexOf(key);
-
-	if (keyOrder > -1)
-	{
-		htmlText = htmlText.replace(key, QString("<span style = \" font-weight:600;") + plus + "\">" + key + "</span>");
-	}
-
-	return htmlText;
-}
-
-QString RobotWindow::italyKey(QString key, QString htmlText)
-{
-	int keyOrder = htmlText.indexOf(key);
-
-	if (keyOrder > -1)
-	{
-		htmlText = htmlText.replace(key, QString("<span style=\" font - style:italic; \">") + key + "</span>");
-	}
-
-	return htmlText;
-}
-
-QString RobotWindow::replaceHtmlSection(QString start, int offset, int maxlen, QString finish, QString beforeSection, QString afterSection, QString htmlText)
-{
-	int beginKey = -1;
-	int endKey = 0;
-
-	beginKey = htmlText.indexOf(start);
-
-	while (beginKey > -1)
-	{
-		if (finish != "&&&")
-		{
-			endKey = htmlText.indexOf(finish, beginKey);
-		}
-		else
-		{
-			endKey = beginKey + 1;
-			while (htmlText.at(endKey).isLetterOrNumber())
-			{
-				endKey++;
-			}
-		}
-
-		QString cmtSentence = htmlText.mid(beginKey + offset, endKey - beginKey - offset);
-		QString cmtSentenceAfter = beforeSection + cmtSentence + afterSection;
-		if (cmtSentence.length() < maxlen)
-			htmlText = htmlText.replace(beginKey + offset, endKey - beginKey - offset, cmtSentenceAfter);
-		int panOrder = htmlText.indexOf("</p>", beginKey + cmtSentenceAfter.length());
-		beginKey = htmlText.indexOf(start, panOrder);
-	}
-	return htmlText;
-}
-
-bool RobotWindow::openConnectionDialog(QSerialPort * comPort, QTcpSocket* socket, QPushButton* connectButton, QLabel* comNameInfo)
-{
-    if (comPort == NULL)
-        return false;
-
-	if (connectButton->text() == "Disconnect")
-	{
-		if (comPort->isOpen())
-		{
-			comPort->close();
-		}
-		if (socket->isOpen())
-		{
-			socket->close();
-		}
-
-		connectButton->setText("Connect");
-        comNameInfo->setText("");
-		return false;
-	}
-
-	QStringList connectionItems;
-	connectionItems.append("COM");
-	connectionItems.append("WIFI");
-	bool ok;
-
-	QString connectionType = QInputDialog::getItem(nullptr, tr("Connection"), tr("Type:"), connectionItems, 0, false, &ok);
-
-	if (ok)
-	{
-		if (connectionType == "Socket")
-		{
-			bool ok2;
-			QString address = QInputDialog::getText(nullptr, tr("Socket Address"), tr("IP:PORT"), QLineEdit::Normal, "192.168.1.12:80", &ok2);
-
-			if (address.indexOf(':') > -1)
-			{
-				QString ip = address.split(':').at(0);
-				QString Port = address.split(':').at(1);
-				socket->connectToHost(QHostAddress(ip), Port.toInt());
-
-				if (socket->open((QIODevice::ReadWrite)) == true)
-				{
-					connectButton->setText("Disconnect");
-					return true;
-				}
-			}
-			
-		}
-		else if (connectionType == "COM")
-		{
-			QStringList items;
-
-			Q_FOREACH(QSerialPortInfo portInfo, QSerialPortInfo::availablePorts())
-			{
-                QSerialPort serial(portInfo);
-                if(serial.open(QIODevice::ReadWrite))
-                {
-                    items << portInfo.portName() + " - " + portInfo.description();
-                    serial.close();
-                }
-			}
-
-			bool ok;
-			QString item = QInputDialog::getItem(nullptr, tr("Serial Connection"), tr("Serial Ports:"), items, 0, false, &ok);
-            QString comName = item.mid(0, item.indexOf(" - "));
-
-			if (ok && !item.isEmpty())
-			{
-				bool ok2;
-				QString baudrate = QInputDialog::getText(nullptr, tr("Select Baudrate"), tr("Baudrate:"), QLineEdit::Normal, "115200", &ok2);
-				if (ok2 && !baudrate.isEmpty())
-				{
-                    comPort->setPortName(comName);
-					comPort->setBaudRate(baudrate.toInt());
-
-					if (comPort->open((QIODevice::ReadWrite)) == true)
-					{
-						//QMessageBox::information(this, "Noti", "Connected");
-
-						connectButton->setText("Disconnect");
-
-                        comNameInfo->setText(comName);
-
-						return true;
-					}
-				}
-			}
-		}
-	}
-
-	return false;
-}
-
 void RobotWindow::UpdateTermite(QString device, QString mess, int direction)
 {
     QString selectedTermite = ui->cbDeviceSender->currentText().toLower();
@@ -11314,37 +10480,6 @@ void RobotWindow::UpdateTermite(QString mess)
     ui->teDebug->moveCursor (QTextCursor::End);
     ui->teDebug->insertPlainText(mess);
     ui->teDebug->moveCursor(QTextCursor::End);
-}
-
-void RobotWindow::interpolateCircle()
-{
-	float r = 120;
-	int resolution = 120;
-	float raMinAngle;
-	int xO = 0;
-	int yO = 0;
-	int x;
-	int y;
-	float raAngle;
-	QString gcode;
-
-	raMinAngle = qDegreesToRadians(360.0f / resolution);
-
-	for (int i = 0; i < resolution; i++)
-	{
-		raAngle = raMinAngle * i;
-		x = xO + r * qCos(raAngle);
-		y = yO + r * qSin(raAngle);
-		gcode += QString("G01 X") + QString::number(x) + " Y" + QString::number(y) + "\n";
-	}
-
-	ui->pteGcodeArea->setPlainText(gcode);
-}
-
-void RobotWindow::makeEffectExample()
-{
-	QCursor cursorTarget = QCursor(QPixmap("icon/Zoom In_16px.png"));
-    ui->lbDrawingArea->setCursor(cursorTarget);
 }
 
 QString RobotWindow::checkAndCreateDir(const QString &path)
@@ -11747,24 +10882,6 @@ void RobotWindow::insertOrUpdatePositionDeclaration(const QString &varName, cons
     }
 }
 
-void RobotWindow::plugValue(QLineEdit *le, float value)
-{
-    le->setText(QString::number(le->text().toFloat() + value));
-}
-
-bool RobotWindow::isItemExit(QListWidget *lw, QString item)
-{
-    bool itemExists = false;
-    for (int i = 0; i < lw->count(); ++i) {
-        if (lw->item(i)->text() == item) {
-            itemExists = true;
-            break;
-        }
-    }
-
-    return itemExists;
-}
-
 int RobotWindow::getIDfromName(QString fullName)
 {
     QStringList idParts = fullName.split(QRegularExpression("[^\\d]+"), Qt::SkipEmptyParts);
@@ -11922,7 +11039,6 @@ void RobotWindow::CloseLoadingPopup()
 
 void RobotWindow::ProcessJoystickButton(const QJoystickButtonEvent& event)
 {
-//    logProjectActivity(QString::number(event.button) + ": " + ((event.pressed == true)?"1":"0") + "\n");
 
     if (event.pressed == true)
     {
@@ -11962,7 +11078,6 @@ void RobotWindow::ProcessJoystickButton(const QJoystickButtonEvent& event)
                 ui->cbDivision->setCurrentIndex(index);
                 break;
             case 10:
-//                AddGcodeLine();
                 break;
         }
     }
@@ -11993,7 +11108,6 @@ void RobotWindow::ProcessJoystickAxis(const QJoystickAxisEvent &event)
 
 void RobotWindow::ProcessJoystickPOV(const QJoystickPOVEvent &event)
 {
-//    logProjectActivity(QString::number(event.pov) + ": " + QString::number(event.angle) + "\n");
 
     switch (event.angle)
     {
@@ -12012,33 +11126,6 @@ void RobotWindow::ProcessJoystickPOV(const QJoystickPOVEvent &event)
     }
 }
 
-void RobotWindow::CheckSettingsSpeed()
-{
-    QElapsedTimer elapse;
-    elapse.start();
-
-    QVector<Object> objects;
-
-    for (int counter = 0; counter < 1000; counter++)
-    {
-//        VariableManager::instance().updateVar(QString("ObjectTests.%1.X").arg(counter), 12);
-//        VariableManager::instance().updateVar(QString("ObjectTests.%1.Y").arg(counter), 143);
-//        VariableManager::instance().updateVar(QString("ObjectTests.%1.W").arg(counter), 21);
-//        VariableManager::instance().updateVar(QString("ObjectTests.%1.L").arg(counter), 33);
-//        VariableManager::instance().updateVar(QString("ObjectTests.%1.A").arg(counter), 100);
-
-        Object object;
-        object.X.Real = 34;
-        object.Y.Real =33;
-        object.Height.Real = 34;
-        object.Width.Real = 34;
-        object.Angle.Real = 21;
-
-        objects.append(object);
-    }
-
-//    qDebug() << "var" << elapse.elapsed();
-}
     #endif
 #endif
 
@@ -12067,16 +11154,6 @@ void RobotWindow::MaximizeTab(int index)
 
         MainWindowStackedWidget->setCurrentWidget(MainWindowPage);
     }
-}
-
-void RobotWindow::OpenCameraWindow()
-{
-    if (ImageViewerWindow == NULL)
-    {
-        ImageViewerWindow = new QWidget();
-    }
-    ui->fImageViewer->setParent(ImageViewerWindow);
-    ImageViewerWindow->show();
 }
 
 void RobotWindow::ProcessUIEvent()
@@ -12123,7 +11200,6 @@ void RobotWindow::paintEvent(QPaintEvent *event)
     QMainWindow::paintEvent(event); // G?i h�m co b?n
 
 //    int elapsed = performanceTimer.elapsed(); // L?y th?i gian d� tr�i qua t? l?n cu?i
-//    qDebug() << "Th?i gian gi?a hai l?n g?i paintEvent:" << elapsed << "milliseconds";
 //    performanceTimer.restart(); // Kh?i d?ng l?i timer cho l?n g?i k? ti?p
 }
 
@@ -12250,23 +11326,6 @@ void RobotWindow::connectPluginSignals(DeltaXPlugin* plugin)
     }
 }
 
-// ? Find plugin by name safely
-DeltaXPlugin* RobotWindow::findPluginByName(const QString& name)
-{
-    if (!m_pluginManager || name.isEmpty())
-        return nullptr;
-    if (DeltaXPlugin* exact = m_pluginManager->legacyPlugin(name))
-        return exact;
-    for (const QString& id : m_pluginManager->loadedPluginIds()) {
-        DeltaXPlugin* plugin = m_pluginManager->legacyPlugin(id);
-        if (plugin &&
-            plugin->GetName().compare(name, Qt::CaseInsensitive) == 0) {
-            return plugin;
-        }
-    }
-    return nullptr;
-}
-
 // ===========================================
 // OPTIMIZED VARIABLE MANAGEMENT METHODS
 // ===========================================
@@ -12339,14 +11398,6 @@ void RobotWindow::batchUpdateVariables(const QString& prefix, const QHash<QStrin
         m_pendingUpdates[fullKey] = it.value();
     }
     scheduleBatchUpdate();
-}
-
-QVariant RobotWindow::getVariableOptimized(const QString& key, const QVariant& defaultValue) const
-{
-    if (key.isEmpty())
-        return defaultValue;
-
-    return m_variableManager->getVarScoped(ProjectName, key, defaultValue);
 }
 
 void RobotWindow::scheduleBatchUpdate()
@@ -12555,7 +11606,6 @@ void RobotWindow::togglePickedStatus()
     UpdateTermite(QString("Object %1 status changed to: %2").arg(row).arg(statusText));
     
     // TODO: Implement actual status update in ObjectInfoModel
-    // ObjectModel->setData(pickedIndex, newStatus);
 }
 
 void RobotWindow::deleteObject()

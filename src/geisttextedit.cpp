@@ -464,5 +464,4 @@ void GeistTextEdit::highlightCurrentLine()
     extraSelections.append(selections);
 
     setExtraSelections(extraSelections);
-    //lwLineNumber->verticalScrollBar()->setValue(verticalScrollBar()->value());
 }

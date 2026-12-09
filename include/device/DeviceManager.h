@@ -66,7 +66,6 @@ public slots:
     void RequestDeviceInfo(int deviceType);
     void SendGcode(int deviceType, QString gcode);
     void SendGcode(QString deviceName, QString gcode);
-    void GetCommand(QString cmd);
 
 private:
     QSet<QString> m_excludedDevices;

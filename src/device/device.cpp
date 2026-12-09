@@ -269,7 +269,6 @@ void Device::WriteData(QString data)
     if (!data.endsWith("\n"))
         data.append("\n");
 
-//    qDebug() << "Write time:" << DebugTimer.elapsed();
     QIODevice* dev = activeIODevice();
     if (!dev) {
         emit transportClosed(idName, tr("Device is not connected"));
@@ -394,7 +393,6 @@ void Device::MoveToThread(QThread *thread)
 
 void Device::Run()
 {
-//    qDebug() << "Device run";
 
     feedback  = "";
 }

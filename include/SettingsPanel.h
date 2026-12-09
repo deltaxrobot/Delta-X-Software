@@ -69,10 +69,8 @@ private:
     
     // Helper methods
     QWidget* createSettingsGroup(const QString& title, QWidget* parent);
-    QHBoxLayout* createLabeledControl(const QString& label, QWidget* control, QWidget* parent);
     void addSettingsRow(QFormLayout* layout, const QString& label, QWidget* control, const QString& tooltip = "");
     void connectSettingsSignals();
-    void validateAndShowErrors();
     
     // Font and color selection
     void selectFont();

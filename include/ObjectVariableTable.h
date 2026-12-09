@@ -28,7 +28,6 @@ public:
 
         name = new QPushButton(QString("Object ") + QString::number(i) + " -");
 		name->setFont(font1);
-//        name->setFlat(true);
 
 
         xVar = new QLabel(QString(" #O") + QString::number(i) + "_X: ");

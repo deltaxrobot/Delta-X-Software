@@ -22,8 +22,6 @@ public:
     Robot(QString COM = "auto", int baudrate = 115200, bool is_open = true, QObject *parent = nullptr);
     ~Robot();
 
-    QString SetInput(int pin);
-    void SetOutput(int pin, bool state);
     void MovePoint(QVector3D point);
     void SetRobotModel(QString robot);
     void ProcessNextMove();
@@ -39,10 +37,7 @@ public slots:
     void Disconnect() override;
     QString SendGcode(QString gcode = "G28", bool is_wait = false, int time_out = 10000);
     void ProcessResponse(QString id, QString response = "");
-    void Sleep(int time_ms, bool sync);
-    void GoHome();
     void Move(float x, float y, float z, float w, float u, float v, float f, float a, float s, float e, float j, bool sync, float time_offset);
-    void MoveStep(QString direction, float step);
     QString GetInfo();
 
 private:

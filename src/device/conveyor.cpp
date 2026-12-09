@@ -10,7 +10,6 @@ Conveyor::Conveyor(QString COM, int baudrate, bool is_open, QObject *parent)
               emit SerialScanFinished(idName, error);
           }))
 {
-//    qDebug() << "Conveyor init";
 
     jsonObject["device"] = "conveyor";
 

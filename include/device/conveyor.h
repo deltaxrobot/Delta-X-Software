@@ -13,9 +13,6 @@ public:
     explicit Conveyor(QString COM = "auto", int baudrate = 115200, bool is_open = true, QObject *parent = nullptr);
     ~Conveyor();
 
-    void SetType(QString type);
-    QString GetType();    
-
     float CurrentPosition() const;
     void ScanSerialPaths(QStringList paths, const QString& preferredPath = {});
 

@@ -178,8 +178,6 @@ void MainWindow::InitVariables()
     // Set Project page as default startup page
     SetDefaultPage(PAGE_PROJECT);
 
-//    ui->tbHome->click();
-
     //-------- UX --------
 
 
@@ -255,13 +253,8 @@ void MainWindow::InitVariables()
 
     Dashboard->SoftwareAuthority = SoftwareAuthority;
 
-//    InitProjectToOperator();
-
-//    on_pbApplyOperator_clicked();
-
     SetLoadingIconRun(false);
 
-//    qDebug() << time.elapsed() - start;
 }
 
 bool MainWindow::canRestartForUpdate() const
@@ -366,17 +359,6 @@ void MainWindow::InitVisible()
     ui->tbOpenProject->setVisible(true);
 
     // ----- Load custom UI ----
-//    QSettings settings("customUI.ini", QSettings::IniFormat);
-//    QString softwareName = settings.value("SoftwareName", "Delta X Software").toString();
-
-//    softwareName = QString("%1 - %2").arg(softwareName).arg(DeltaXVersionManager->CurrentVersion);
-//    this->setWindowTitle(softwareName);
-
-//    QString systemName = settings.value("SystemName", "Delta Robot System").toString();
-//    ui->leOperatorTitle->setText(systemName);
-//    ui->lbOperatorTitile->setText(systemName);
-
-//    LoadOperatorSettings();
 }
 
 void MainWindow::InitProjectToOperator()
@@ -637,24 +619,6 @@ void MainWindow::RemoveVarFromTreeView(const QString &key)
 
 void MainWindow::SetLoadingIconRun(bool isRun)
 {
-//    QMovie* movie = ui->lbLoadingIcon->movie();
-
-//    if (movie == NULL)
-//    {
-//        movie = new QMovie(":/icon/deltax-loading.gif");
-//        ui->lbLoadingIcon->setMovie(movie);
-//    }
-
-//    if (isRun == false)
-//    {
-//        ui->lbLoadingIcon->hide();
-//        movie->stop();
-//    }
-//    else
-//    {
-//        ui->lbLoadingIcon->show();
-//        movie->start();
-//    }
 
 }
 
@@ -806,13 +770,10 @@ void MainWindow::on_cbOperatorProject_currentIndexChanged(int index)
 
     ui->cbOperatorGcodeProgram->clear();
 
-//    ui->cbOperatorGcodeProgram->addItems("");
 }
 
 void MainWindow::on_pbStartSystem_clicked()
 {
-//    if (SoftwareAuthority->robotManager == NULL)
-//        return;
 
     for(int i = 0; i < SoftwareAuthority->RobotEnableList.count(); i++)
     {
@@ -820,26 +781,11 @@ void MainWindow::on_pbStartSystem_clicked()
         if (robotEnable->isChecked() == false)
             continue;
 
-//        RobotWindow* robotWindow = SoftwareAuthority->robotManager->GetRobot(robotEnable->text());
-
-//        foreach(QString robotGcode, SoftwareAuthority->operatorGcodeProgram)
-//        {
-//            QStringList paras = robotGcode.split(':');
-//            if (robotWindow->Name == paras[0])
-//            {
-//                robotWindow->ClickExecuteButton(true);
-//            }
-//        }
-
     }
 }
 
 void MainWindow::on_pbStopSystem_clicked()
 {
-//    if (SoftwareAuthority->robotManager == NULL)
-//        return;
-
-//    SoftwareAuthority->robotManager->Stop();
 }
 
 void MainWindow::on_pbAddOperatorGcodeProgram_clicked()

@@ -583,16 +583,10 @@ void TaskNode::connectInOutNode(TaskNode* previous, TaskNode *next)
 
     }
 
-//    // ------ Previous -----
-//    if (previous->type == TaskNode::GET_OBJECTS_NODE)
-//    {
-//        next->InputConnections << connect(previous, SIGNAL(HadOutput(QList<Object>)), next, SLOT(Input(QList<Object>)));
-//    }
 }
 
 void TaskNode::doGetImageWork()
 {
-//    qDebug() << "capture: " << DebugTimer.restart();
     cv::Mat safeMat;
     
     {
@@ -735,8 +729,6 @@ void TaskNode::doFindChessboardWork()
 
         for (int i = 0; i < 4; i++)
         {
-//          outputPoints[i].x = outputPoints[i].x / inputMat.cols;
-//          outputPoints[i].y = outputPoints[i].y / inputMat.rows;
 
           outputPoly.append(QPointF(outputPoints[i].x, outputPoints[i].y));
         }
@@ -875,7 +867,6 @@ void TaskNode::doDisplayImageWork()
     QPixmap pixmap = ImageTool::cvMatToQPixmap(inputMat);
 
     emit HadOutput(pixmap);
-//    emit HadOutput(pixmap, inputObjects);
 }
 
 void TaskNode::doColorFilterWork()
