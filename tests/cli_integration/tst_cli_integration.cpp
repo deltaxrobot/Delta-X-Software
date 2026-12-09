@@ -24,6 +24,7 @@
 #include <QToolButton>
 #include "ImageViewer.h"
 #include "HomographyImageView.h"
+#include "PointToolController.h"
 #include "UpdateNotice.h"
 #include "YoloTrainingKit.h"
 #include "YoloDatasetDialog.h"
@@ -936,6 +937,26 @@ private slots:
         const QString key = "Cell.Vision.detect0.media.Perspective.";
         QCOMPARE(vars.getVarScoped(window.ProjectName, key + "Corners").value<QPolygonF>().size(), 4);
         QCOMPARE(vars.getVarScoped(window.ProjectName, key + "Aspect").toDouble(), detectBoard ? 8. / 5. : 1.5);
+    }
+
+    void pointToolFollowsCloudMappingUpdates()
+    {
+        // Every connection must exist: Qt only warns when a connect names a slot as a signal.
+        QTest::failOnWarning(QRegularExpression(QStringLiteral("signal not found")));
+        PointToolController tool;
+        auto* mapper = tool.getCloudPointController()->getMapper();
+        QVERIFY(mapper);
+        QVERIFY(!tool.cloudMappingEnabled());
+        for (const QPointF point : {QPointF(0, 0), QPointF(100, 0), QPointF(100, 100),
+                                    QPointF(0, 100), QPointF(50, 50)})
+            mapper->addCalibrationPoint(QVector3D(point.x(), point.y(), 0),
+                                        QVector3D(point.x(), point.y(), 0));
+        QVERIFY(!tool.cloudMappingEnabled()); // Not validated yet.
+        mapper->setDefaultInterpolationMethod(CloudPointMapper::LINEAR);
+        QVERIFY(mapper->validateMapping(0.2f).isValid);
+        QVERIFY(tool.cloudMappingEnabled());
+        mapper->clearMapping();
+        QVERIFY(!tool.cloudMappingEnabled());
     }
 
     void xyCalibrationReopens_data()

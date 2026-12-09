@@ -19,11 +19,8 @@ PointToolController::PointToolController(RobotWindow* parent)
 {
     // Register cv::Mat as Qt metatype
     qRegisterMetaType<cv::Mat>("cv::Mat");
-    
-    // Connect interpolated multi-point mapping controller signals.
-    connect(m_cloudPointController, &CloudPointToolController::onMappingUpdated, 
-            this, &PointToolController::onCloudMappingUpdated);
-    
+
+    // Follows CloudPointMapper::mappingUpdated.
     setupCloudMappingIntegration();
 }
 
