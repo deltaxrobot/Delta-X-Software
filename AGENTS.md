@@ -61,7 +61,10 @@ new source file needs no list edit. A new test suite must be added to
    tracking, vision or G-Script logic to them. Put new behavior in its own
    class with a test, and let `RobotWindow` only create it and connect it.
    When you fix something inside a monolith, move that piece out if you can
-   do so safely.
+   do so safely. `config/monolith-budget.json` holds their line counts and
+   the repository check fails when one grows. After you move code out, run
+   `python tools/check-monoliths.py --lower` so the lines cannot come back.
+   Never raise a budget and never squeeze code to fit it.
 5. **Threads.** Widgets live on the GUI thread. Serial and socket objects live
    on their device worker. Cross-thread calls use queued signals or
    `QMetaObject::invokeMethod`.

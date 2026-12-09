@@ -31,6 +31,14 @@ python tools/check-repository.py
 python tools/check-english.py
 ```
 
+The repository check also holds `RobotWindow` and `GcodeScript` to the line
+counts in `config/monolith-budget.json`. After you move code out of one of
+them, record its smaller size:
+
+```bash
+python tools/check-monoliths.py --lower
+```
+
 Build the application with CMake from an out-of-source directory:
 
 ```bash

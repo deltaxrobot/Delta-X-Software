@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "monoliths": [
+    {
+      "name": "RobotWindow sources",
+      "class": "RobotWindow",
+      "files": [
+        "src/RobotWindow*.cpp"
+      ],
+      "maxLines": 19040
+    },
+    {
+      "name": "RobotWindow header",
+      "files": [
+        "include/RobotWindow.h"
+      ],
+      "maxLines": 985
+    },
+    {
+      "name": "GcodeScript source",
+      "class": "GcodeScript",
+      "files": [
+        "src/GcodeScript.cpp"
+      ],
+      "maxLines": 6298
+    },
+    {
+      "name": "GcodeScript header",
+      "files": [
+        "include/GcodeScript.h"
+      ],
+      "maxLines": 817
+    }
+  ]
+}

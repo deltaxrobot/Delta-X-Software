@@ -41,7 +41,9 @@ On Windows the runner locates MSVC 2022 and Qt automatically. Override Qt with
 ## Change rules
 
 - Keep UI code in views/controllers. Do not add new device, tracking, vision, or
-  G-Script business logic directly to `RobotWindow`.
+  G-Script business logic directly to `RobotWindow`. `RobotWindow` and
+  `GcodeScript` have a line budget in `config/monolith-budget.json` that is only
+  lowered; see [`docs/architecture.md`](docs/architecture.md).
 - Send physical-device commands through `DeviceCommandBroker`; do not connect a
   new producer directly to `DeviceManager::SendGcode`.
 - Publish cross-module runtime data through `VariableManager` with an explicit
