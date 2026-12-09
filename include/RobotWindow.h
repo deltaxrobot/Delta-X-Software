@@ -2,6 +2,7 @@
 #define ROBOTWINDOW_H
 
 class YoloDetectorPanel;
+class ExternalVisionProcess;
 
 // ========== SYSTEM INCLUDES ==========
 class MouseJogPanel;
@@ -36,6 +37,7 @@ class MouseJogPanel;
 #include <QNetworkReply>
 #include <QPluginLoader>
 #include <QPointer>
+#include <QFileInfo>
 #include <QProcess>
 #include <QRandomGenerator>
 #include <QSettings>
@@ -751,14 +753,13 @@ private:
     bool tryConvertVariantToVector3D(const QVariant& value, QVector3D& out) const;
     void insertOrUpdatePositionDeclaration(const QString& varName, const QVector3D& vector);
     void runPythonFile(QString filePath);
-    QString getModelPath();
+    void createExternalVisionProcess();
 
     // ========== PLUGIN PRIVATE METHODS ==========
     
     // ✅ New safe plugin management methods
     void connectPluginSignals(DeltaXPlugin* plugin);
     void updateIndustrialCameraAvailability();
-    QString resolveExternalVisionFile(const QString& relativePath) const;
     void setExternalVisionStatus(const QString& state, const QString& detail,
                                  const QString& statusRole);
     QString selectedDeviceName(int deviceType) const;
@@ -804,8 +805,8 @@ private:
     #endif
 #endif
 
-    // Process
-    QProcess *process = nullptr;
+    ExternalVisionProcess* m_externalVision = nullptr;
+    QFileInfo m_externalVisionScript; // The script last started.
 
     // Plugin Management
     PluginManager* m_pluginManager = nullptr;

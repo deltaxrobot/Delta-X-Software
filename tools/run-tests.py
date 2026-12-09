@@ -46,6 +46,7 @@ TEST_PROJECTS = (
     TestProject("filter_worker", "tst_filter_worker", "tests/filter_worker/filter_worker.pro"),
     TestProject("calibration_core", "tst_calibration_core", "tests/calibration_core/calibration_core.pro"),
     TestProject("lens_calibration", "tst_lens_calibration", "tests/lens_calibration/lens_calibration.pro"),
+    TestProject("external_vision_process", "tst_external_vision_process", "tests/external_vision_process/external_vision_process.pro"),
     TestProject(
         "socket_vision_protocol",
         "tst_socket_vision_protocol",

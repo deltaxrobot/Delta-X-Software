@@ -14,6 +14,7 @@
 #include "ImageUnity.h"
 #include "GScriptEditorSupport.h"
 #include "GScriptFormatter.h"
+#include "ExternalVisionProcess.h"
 #include "LensCalibrationDialog.h"
 #include "GScriptVariableInspector.h"
 #include "DeviceReplies.h"
@@ -549,15 +550,8 @@ RobotWindow::~RobotWindow()
         GcodeScripts.at(i)->thread()->wait();
     }
 
-    if (process && process->state() != QProcess::NotRunning) {
-        QProcess* child = process;
-        disconnect(child, nullptr, this, nullptr);
-        child->terminate();
-        if (!child->waitForFinished(2000)) {
-            child->kill();
-            child->waitForFinished(1000);
-        }
-    }
+    if (m_externalVision)
+        m_externalVision->shutdown();
 
     // Clean up Point Tool Controller
     delete m_pointToolController;
@@ -2320,7 +2314,7 @@ void RobotWindow::InitExternalVisionUI()
     const quint16 serverPort = ConnectionManager && ConnectionManager->Server
         ? ConnectionManager->Server->serverPort() : 0;
     const QString adapterPath = QStringLiteral("script-example/yolov8_detect.py");
-    QString adapter = resolveExternalVisionFile(adapterPath);
+    QString adapter = ExternalVisionProcess::resolveFile(adapterPath);
     // Prefer the installed adapter and its adjacent runtime over the working directory.
     for (const auto& base : {QStringLiteral("../Resources/"), QStringLiteral("./")}) {
         QFileInfo packaged(QDir(QCoreApplication::applicationDirPath()).filePath(base + adapterPath));
@@ -5892,7 +5886,7 @@ void RobotWindow::SaveObjectDetectorSetting(QSettings *setting)
     setting->setValue("ExternalScriptUrl", ui->lePythonUrl->text());
     
     // Save model path setting
-    QString currentModelPath = getModelPath();
+    QString currentModelPath = ExternalVisionProcess::defaultModelPath();
     if (!currentModelPath.isEmpty()) {
         setting->setValue("ExternalScript/ModelPath", currentModelPath);
     }
@@ -10209,21 +10203,17 @@ void RobotWindow::RunExternalScript()
         runPythonFile(ui->lePythonUrl->text());
         return;
     }
-    if (!process || process->state() == QProcess::NotRunning)
+    if (!m_externalVision || !m_externalVision->isRunning())
         return;
     ui->pbRunExternalScript->setEnabled(false);
     setExternalVisionStatus(QStringLiteral("STOPPING SCRIPT"), {}, QStringLiteral("warning"));
-    process->terminate();
-    QTimer::singleShot(3000, process, [child = process]() {
-        if (child->state() != QProcess::NotRunning)
-            child->kill();
-    });
+    m_externalVision->stop();
 }
 
 void RobotWindow::OpenExternalScriptFolder()
 {
     QString current = ui->lePythonUrl->text().trimmed();
-    const QString resolved = resolveExternalVisionFile(current);
+    const QString resolved = ExternalVisionProcess::resolveFile(current);
     if (!resolved.isEmpty())
         current = resolved;
     const QString selected = QFileDialog::getOpenFileName(
@@ -10238,29 +10228,6 @@ void RobotWindow::OpenExternalScriptFolder()
         detectingKey = QStringLiteral("tracking0");
     VariableManager::instance().updateVarScoped(
         ProjectName, detectingKey + QStringLiteral(".ExternalVision.Script"), selected);
-}
-
-QString RobotWindow::resolveExternalVisionFile(const QString& relativePath) const
-{
-    const QFileInfo provided(relativePath);
-    if (provided.isAbsolute() && provided.exists())
-        return provided.absoluteFilePath();
-
-    const QString appDir = QCoreApplication::applicationDirPath();
-    const QStringList candidates = {
-        QDir::current().absoluteFilePath(relativePath),
-        QDir(appDir).absoluteFilePath(relativePath),
-        QDir(appDir).absoluteFilePath(QStringLiteral("../") + relativePath),
-        QDir(appDir).absoluteFilePath(QStringLiteral("../Resources/") + relativePath),
-        QDir(appDir).absoluteFilePath(QStringLiteral("../../") + relativePath),
-        QDir(appDir).absoluteFilePath(QStringLiteral("../../../") + relativePath)
-    };
-    for (const QString& candidate : candidates) {
-        const QFileInfo info(QDir::cleanPath(candidate));
-        if (info.exists())
-            return info.absoluteFilePath();
-    }
-    return QString();
 }
 
 void RobotWindow::OpenExternalVisionGuide()
@@ -10293,7 +10260,7 @@ void RobotWindow::OpenExternalVisionGuide()
 
 void RobotWindow::OpenExternalVisionExample()
 {
-    const QString example = resolveExternalVisionFile(
+    const QString example = ExternalVisionProcess::resolveFile(
         QStringLiteral("script-example/receive_image_json.py"));
     if (example.isEmpty()) {
         QMessageBox::warning(
@@ -10744,7 +10711,7 @@ void RobotWindow::runPythonFile(QString filePath)
 {
     filePath = filePath.trimmed();
     if (!QFileInfo(filePath).isAbsolute())
-        filePath = resolveExternalVisionFile(filePath);
+        filePath = ExternalVisionProcess::resolveFile(filePath);
     const QFileInfo fileInfo(filePath);
     if (filePath.isEmpty() || !fileInfo.isFile()) {
         ui->pbRunExternalScript->setChecked(false);
@@ -10757,20 +10724,7 @@ void RobotWindow::runPythonFile(QString filePath)
         return;
     }
 
-    const QString pythonExePath = externalVisionPythonEdit
-        ? externalVisionPythonEdit->text().trimmed()
-        : QSettings().value(QStringLiteral("ExternalVision/PythonExecutable"),
-                            QStringLiteral("python")).toString();
-    const QString host = ConnectionManager->hostAddress;
-    const QString port = QString::number(ConnectionManager->Server->serverPort());
-    const QStringList arguments = {
-        QStringLiteral("-B"),  // Bundled detector modules live inside the signed application.
-        fileInfo.absoluteFilePath(),
-        QStringLiteral("--host"), host,
-        QStringLiteral("--port"), port
-    };
-
-    if (process && process->state() != QProcess::NotRunning)
+    if (m_externalVision && m_externalVision->isRunning())
         return;
     if (!ConnectionManager->Server->isListening()) {
         ui->pbRunExternalScript->setChecked(false);
@@ -10778,99 +10732,69 @@ void RobotWindow::runPythonFile(QString filePath)
                                 QStringLiteral("danger"));
         return;
     }
-    process = new QProcess(this);
-    QProcess* launchedProcess = process;
-    launchedProcess->setWorkingDirectory(fileInfo.absolutePath());
-    QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
-    environment.insert(QStringLiteral("DELTAX_PROJECT"), ProjectName);
-    environment.insert(QStringLiteral("DELTAX_IMAGE_SOURCE"), QStringLiteral("Processed Image"));
-    const QString sdk = resolveExternalVisionFile(QStringLiteral("script-example/deltax_vision.py"));
-    if (!sdk.isEmpty()) {
-        QString modulePath = QFileInfo(sdk).absolutePath();
-        const QString existing = environment.value(QStringLiteral("PYTHONPATH"));
-        if (!existing.isEmpty())
-            modulePath += QDir::listSeparator() + existing;
-        environment.insert(QStringLiteral("PYTHONPATH"), modulePath);
-    }
-    if (environment.value(QStringLiteral("DELTAX_MODEL_PATH")).isEmpty()) {
-        const QString model = getModelPath();
-        if (!model.isEmpty())
-            environment.insert(QStringLiteral("DELTAX_MODEL_PATH"), model);
-    }
-    environment.insert(QStringLiteral("DELTAX_OBJECT_WIDTH"), ui->leWRec->text());
-    environment.insert(QStringLiteral("DELTAX_OBJECT_HEIGHT"), ui->leLRec->text());
-    launchedProcess->setProcessEnvironment(environment);
+    if (!m_externalVision)
+        createExternalVisionProcess();
 
-    connect(launchedProcess, &QProcess::started, this, [this, launchedProcess, fileInfo]() {
+    ExternalVisionProcess::Launch launch;
+    launch.script = fileInfo.absoluteFilePath();
+    launch.python = externalVisionPythonEdit
+        ? externalVisionPythonEdit->text().trimmed()
+        : QSettings().value(QStringLiteral("ExternalVision/PythonExecutable"),
+                            QStringLiteral("python")).toString();
+    launch.host = ConnectionManager->hostAddress;
+    launch.port = ConnectionManager->Server->serverPort();
+    launch.project = ProjectName;
+    const QString sdk =
+        ExternalVisionProcess::resolveFile(QStringLiteral("script-example/deltax_vision.py"));
+    if (!sdk.isEmpty())
+        launch.sdkDirectory = QFileInfo(sdk).absolutePath();
+    launch.modelPath = ExternalVisionProcess::defaultModelPath();
+    launch.objectWidth = ui->leWRec->text();
+    launch.objectHeight = ui->leLRec->text();
+    m_externalVisionScript = fileInfo;
+    setExternalVisionStatus(QStringLiteral("STARTING SCRIPT"), fileInfo.fileName(),
+                            QStringLiteral("info"));
+    m_externalVision->start(launch);
+}
+
+void RobotWindow::createExternalVisionProcess()
+{
+    m_externalVision = new ExternalVisionProcess(this);
+    connect(m_externalVision, &ExternalVisionProcess::started, this, [this]() {
         if (!ui->pbRunExternalScript->isChecked()) {
-            launchedProcess->terminate();
+            m_externalVision->terminate();
             return;
         }
-        setExternalVisionStatus(QStringLiteral("SCRIPT RUNNING"), fileInfo.fileName(),
+        setExternalVisionStatus(QStringLiteral("SCRIPT RUNNING"), m_externalVisionScript.fileName(),
                                 QStringLiteral("info"));
         logProjectActivity(QStringLiteral("External Vision script started: ") +
-                    fileInfo.absoluteFilePath());
+                           m_externalVisionScript.absoluteFilePath());
     });
-    connect(launchedProcess, &QProcess::readyReadStandardOutput, this,
-            [this, launchedProcess]() {
-        const QString output = QString::fromUtf8(launchedProcess->readAllStandardOutput()).trimmed();
-        if (!output.isEmpty())
-            logProjectActivity(QStringLiteral("External Vision: ") + output);
+    connect(m_externalVision, &ExternalVisionProcess::outputReceived, this,
+            [this](const QString& text, bool fromStandardError) {
+        logProjectActivity((fromStandardError ? QStringLiteral("External Vision stderr: ")
+                                              : QStringLiteral("External Vision: ")) + text);
     });
-    connect(launchedProcess, &QProcess::readyReadStandardError, this,
-            [this, launchedProcess]() {
-        const QString output = QString::fromUtf8(launchedProcess->readAllStandardError()).trimmed();
-        if (!output.isEmpty())
-            logProjectActivity(QStringLiteral("External Vision stderr: ") + output);
-    });
-    connect(launchedProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this, [this, launchedProcess](int exitCode, QProcess::ExitStatus exitStatus) {
-        const bool stopping = !ui->pbRunExternalScript->isEnabled();
+    connect(m_externalVision, &ExternalVisionProcess::finished, this,
+            [this](int exitCode, QProcess::ExitStatus exitStatus, bool stopRequested) {
         ui->pbRunExternalScript->setEnabled(true);
         const QString detail = tr("Exit code %1 (%2)")
             .arg(exitCode)
             .arg(exitStatus == QProcess::NormalExit ? tr("normal") : tr("crashed"));
-        setExternalVisionStatus(QStringLiteral("SCRIPT STOPPED"), stopping ? QString() : detail,
-                                stopping || exitCode == 0 ? QStringLiteral("warning")
-                                              : QStringLiteral("danger"));
+        setExternalVisionStatus(QStringLiteral("SCRIPT STOPPED"), stopRequested ? QString() : detail,
+                                stopRequested || exitCode == 0 ? QStringLiteral("warning")
+                                                               : QStringLiteral("danger"));
         ui->pbRunExternalScript->setChecked(false);
-        if (process == launchedProcess)
-            process = nullptr;
-        launchedProcess->deleteLater();
     });
-    connect(launchedProcess, &QProcess::errorOccurred, this,
-            [this, launchedProcess](QProcess::ProcessError processError) {
-        if (processError == QProcess::Crashed && !ui->pbRunExternalScript->isEnabled())
+    connect(m_externalVision, &ExternalVisionProcess::errorOccurred, this,
+            [this](QProcess::ProcessError error, const QString& message, bool stopRequested) {
+        if (error == QProcess::Crashed && stopRequested)
             return;
-        setExternalVisionStatus(QStringLiteral("SCRIPT ERROR"),
-                                launchedProcess->errorString(),
-                                QStringLiteral("danger"));
+        setExternalVisionStatus(QStringLiteral("SCRIPT ERROR"), message, QStringLiteral("danger"));
         ui->pbRunExternalScript->setChecked(false);
-        if (processError == QProcess::FailedToStart) {
+        if (error == QProcess::FailedToStart)
             ui->pbRunExternalScript->setEnabled(true);
-            if (process == launchedProcess)
-                process = nullptr;
-            launchedProcess->deleteLater();
-        }
     });
-
-    setExternalVisionStatus(QStringLiteral("STARTING SCRIPT"), fileInfo.fileName(),
-                            QStringLiteral("info"));
-    launchedProcess->start(pythonExePath, arguments);
-}
-
-QString RobotWindow::getModelPath()
-{
-    const QString saved = QSettings().value(QStringLiteral("ExternalScript/ModelPath")).toString();
-    if (QFileInfo(saved).isFile())
-        return QFileInfo(saved).absoluteFilePath();
-    for (const auto& path : {"models/best.pt", "models/yolov8n.pt", "models/model.pt",
-                             "script-example/best.pt", "script-example/yolov8n.pt", "best.pt"}) {
-        const QString model = resolveExternalVisionFile(QString::fromLatin1(path));
-        if (QFileInfo(model).isFile())
-            return model;
-    }
-    return {};
 }
 
 void RobotWindow::OpenLoadingPopup()

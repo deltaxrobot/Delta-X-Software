@@ -56,6 +56,14 @@ once views are kept, and that eight views solve the focal length and reach the
 caller. A camera change before **Calculate and apply** closes the dialog
 without applying.
 
+The `external_vision_process` suite starts a small Python script in place of an
+external vision detector. It checks the arguments and environment the detector
+receives (project, image source, model path, object size, `PYTHONPATH`), that
+that its output and exit are reported, that **Stop** ends it and reports the
+stop as requested, that a Python that cannot start is reported, and that
+closing the window waits for it without reporting. It needs `python3` on
+`PATH` and skips otherwise.
+
 The `block_programming` suite verifies the block catalog, templates, nested
 document round trips, input bounds, structural/process diagnostics, and that
 generated templates pass the real G-Script analyzer.
