@@ -17,6 +17,7 @@ SUBDIRS += \
     gscript_formatter \
     gscript_templates \
     position_variable \
+    plugin_host_bridge \
     block_programming \
     variable_manager \
     tracking_claim \
@@ -47,6 +48,7 @@ gscript_analyzer.file = $$PWD/gscript_analyzer/gscript_analyzer.pro
 gscript_formatter.file = $$PWD/gscript_formatter/gscript_formatter.pro
 gscript_templates.file = $$PWD/gscript_templates/gscript_templates.pro
 position_variable.file = $$PWD/position_variable/position_variable.pro
+plugin_host_bridge.file = $$PWD/plugin_host_bridge/plugin_host_bridge.pro
 block_programming.file = $$PWD/block_programming/block_programming.pro
 variable_manager.file = $$PWD/variable_manager/variable_manager.pro
 tracking_claim.file = $$PWD/tracking_claim/tracking_claim.pro

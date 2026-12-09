@@ -22,6 +22,7 @@
 #include "GScriptVariableInspector.h"
 #include "DeviceReplies.h"
 #include "ConveyorProtocol.h"
+#include "PluginHostBridge.h"
 #include "PluginManager.h"
 #include "PluginManagerWidget.h"
 #include "PluginExtensionRegistry.h"
@@ -4369,359 +4370,35 @@ void RobotWindow::LoadPlugin()
             });
 
     QSettings settings;
-    QSet<QString> disabledIds;
-    const QStringList configuredDisabledIds =
-        settings.value(QStringLiteral("PluginSystem/DisabledPluginIds"))
-            .toStringList();
-    for (const QString& id : configuredDisabledIds)
-        disabledIds.insert(id);
-    m_pluginManager->setDisabledPluginIds(disabledIds);
-    QSet<QString> enabledIds;
-    const QStringList configuredEnabledIds =
-        settings.value(QStringLiteral("PluginSystem/EnabledPluginIds"))
-            .toStringList();
-    for (const QString& id : configuredEnabledIds)
-        enabledIds.insert(id);
-    m_pluginManager->setEnabledPluginIds(enabledIds);
+    const PluginSystemSettings pluginSettings = PluginSystemSettings::read(
+        settings, QApplication::applicationDirPath(),
+        QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
+            .filePath(QStringLiteral("plugins")));
+    m_pluginManager->setDisabledPluginIds(pluginSettings.disabledIds);
+    m_pluginManager->setEnabledPluginIds(pluginSettings.enabledIds);
+    m_pluginManager->setGrantedPermissions(pluginSettings.grantedPermissions);
 
-    QHash<QString, QSet<QString>> grantedPermissions;
-    settings.beginGroup(QStringLiteral("PluginSystem/GrantedPermissions"));
-    for (const QString& pluginId : settings.childKeys()) {
-        QSet<QString> permissions;
-        for (const QString& permission : settings.value(pluginId).toStringList())
-            permissions.insert(permission.trimmed().toLower());
-        grantedPermissions.insert(pluginId.trimmed().toLower(), permissions);
-    }
-    settings.endGroup();
-    m_pluginManager->setGrantedPermissions(grantedPermissions);
-
-    PluginHostServices hostServices;
-    hostServices.projectScope = ProjectName;
-    hostServices.readVariable = [this](const QString& key,
-                                       const QVariant& fallback) {
-        return VariableManager::instance().getVarScoped(ProjectName, key, fallback);
-    };
-    hostServices.writeVariable = [this](const QString& key, const QVariant& value,
-                                        bool persistent, QString* error) {
-        const QString normalized = VariableManager::normalizeKey(key);
-        if (normalized.isEmpty()) {
-            if (error)
-                *error = QStringLiteral("variable key is invalid");
-            return false;
-        }
-        VariableManager::instance().updateVarScoped(
-            ProjectName, normalized, value,
-            persistent ? VariableManager::Persistence::Persistent
-                       : VariableManager::Persistence::Runtime);
-        if (persistent)
-            VariableManager::instance().scheduleSave();
-        return true;
-    };
-    hostServices.removeVariable = [this](const QString& key, QString* error) {
-        const QString normalized = VariableManager::normalizeKey(key);
-        if (normalized.isEmpty()) {
-            if (error)
-                *error = QStringLiteral("variable key is invalid");
-            return false;
-        }
-        VariableManager::instance().removeVarScoped(ProjectName, normalized);
-        return true;
-    };
-    hostServices.submitDeviceCommand =
-        [this](const QString& owner, const QString& deviceId,
-               const QString& command, bool waitForResponse, int timeoutMs,
-               QString* error) {
-        quint64 requestId = 0;
-        auto submit = [this, &requestId, owner, deviceId, command,
-                       waitForResponse, timeoutMs]() {
-            requestId = m_deviceCommandBroker->Submit(
-                owner, deviceId, command, DeviceCommandBroker::Origin::Plugin,
-                waitForResponse, timeoutMs);
-        };
-        if (QThread::currentThread() == m_deviceCommandBroker->thread())
-            submit();
-        else
-            QMetaObject::invokeMethod(m_deviceCommandBroker, submit,
-                                      Qt::BlockingQueuedConnection);
-        if (!requestId && error)
-            *error = QStringLiteral("device command was rejected by the control plane");
-        return requestId;
-    };
-    hostServices.completeDeviceCommand =
-        [this](const QString& deviceId, const QString& response, QString* error) {
-        if (deviceId.trimmed().isEmpty()) {
-            if (error)
-                *error = QStringLiteral("device id is required");
-            return false;
-        }
-        QMetaObject::invokeMethod(
-            m_deviceCommandBroker,
-            [this, deviceId, response]() {
-                m_deviceCommandBroker->HandleDeviceResponse(deviceId, response);
-            },
-            Qt::QueuedConnection);
-        return true;
-    };
-    hostServices.registerDevice = [this](const QString& deviceId) {
-        QMetaObject::invokeMethod(
-            m_deviceCommandBroker,
-            [this, deviceId]() {
-                m_deviceCommandBroker->RegisterDevice(deviceId);
-            },
-            Qt::QueuedConnection);
-    };
-    hostServices.submitDetections = [this](const QVariantMap& frame,
-                                           QString* error) {
-        const int trackingId = frame.value(QStringLiteral("trackingId"), 0).toInt();
-        if (!TrackingManagerInstance || trackingId < 0 ||
-            trackingId >= TrackingManagerInstance->Trackings.size()) {
-            if (error)
-                *error = QStringLiteral("trackingId is out of range");
-            return false;
-        }
-        VisionDetections detections;
-        detections.frameId = frame.value(QStringLiteral("frameId")).toULongLong();
-        detections.requestId = frame.value(QStringLiteral("requestId")).toULongLong();
-        detections.trackingId = trackingId;
-        detections.coordinateSpace =
-            frame.value(QStringLiteral("coordinateSpace"),
-                        QStringLiteral("conveyor")).toString().trimmed().toLower();
-        if (!detections.frameId || detections.coordinateSpace !=
-                QStringLiteral("conveyor")) {
-            if (error)
-                *error = QStringLiteral(
-                    "frameId is required and coordinateSpace must be 'conveyor'");
-            return false;
-        }
-        const QVariantList objects = frame.value(QStringLiteral("objects")).toList();
-        for (const QVariant& value : objects) {
-            const QVariantMap item = value.toMap();
-            bool xOk = false;
-            bool yOk = false;
-            const float x = item.value(QStringLiteral("x")).toFloat(&xOk);
-            const float y = item.value(QStringLiteral("y")).toFloat(&yOk);
-            if (!xOk || !yOk) {
-                if (error)
-                    *error = QStringLiteral("every detection requires numeric x and y");
-                return false;
-            }
-            ObjectInfo object(
-                item.value(QStringLiteral("uid"), 0).toInt(),
-                item.value(QStringLiteral("type"), 0).toInt(),
-                QVector3D(x, y, item.value(QStringLiteral("z"), 0.0).toFloat()),
-                item.value(QStringLiteral("width"), 0.0).toDouble(),
-                item.value(QStringLiteral("height"), 0.0).toDouble(),
-                item.value(QStringLiteral("angle"), 0.0).toDouble(), false,
-                QVector3D(), QString(), 0,
-                qBound(0.0, item.value(QStringLiteral("confidence"), 1.0).toDouble(),
-                       1.0),
-                item.value(QStringLiteral("label")).toString(),
-                item.value(QStringLiteral("externalId")).toString());
-            detections.objects.append(object);
-        }
-        QMetaObject::invokeMethod(
-            TrackingManagerInstance, "SubmitDetections", Qt::QueuedConnection,
-            Q_ARG(VisionDetections, detections));
-        return true;
-    };
-    hostServices.trackingSnapshot = [this](int trackingId, QString* error) {
-        QVariantList result;
-        if (!TrackingManagerInstance || trackingId < 0 ||
-            trackingId >= TrackingManagerInstance->Trackings.size()) {
-            if (error)
-                *error = QStringLiteral("trackingId is out of range");
-            return result;
-        }
-        Tracking* tracking = TrackingManagerInstance->Trackings.at(trackingId);
-        QVector<ObjectInfo> snapshot;
-        auto read = [tracking, &snapshot]() {
-            snapshot = tracking->getTrackedObjectsCopy();
-        };
-        if (QThread::currentThread() == tracking->thread())
-            read();
-        else
-            QMetaObject::invokeMethod(tracking, read, Qt::BlockingQueuedConnection);
-        for (const ObjectInfo& object : snapshot) {
-            result.append(QVariantMap{
-                {QStringLiteral("uid"), object.uid},
-                {QStringLiteral("type"), object.type},
-                {QStringLiteral("x"), object.center.x()},
-                {QStringLiteral("y"), object.center.y()},
-                {QStringLiteral("z"), object.center.z()},
-                {QStringLiteral("width"), object.width},
-                {QStringLiteral("height"), object.height},
-                {QStringLiteral("angle"), object.angle},
-                {QStringLiteral("confidence"), object.confidence},
-                {QStringLiteral("label"), object.label},
-                {QStringLiteral("confirmed"), object.confirmed},
-                {QStringLiteral("claimOwner"), object.claimOwner},
-            });
-        }
-        return result;
-    };
-    hostServices.claimObject = [this](int trackingId, const QVariantMap& request,
-                                      QString* error) {
-        QVariantMap result;
-        if (!TrackingManagerInstance || trackingId < 0 ||
-            trackingId >= TrackingManagerInstance->Trackings.size()) {
-            if (error)
-                *error = QStringLiteral("trackingId is out of range");
-            return result;
-        }
-        const QString owner = request.value(QStringLiteral("owner")).toString().trimmed();
-        if (owner.isEmpty()) {
-            if (error)
-                *error = QStringLiteral("claim owner is required");
-            return result;
-        }
-        Tracking* tracking = TrackingManagerInstance->Trackings.at(trackingId);
-        auto claim = [tracking, request, owner, &result]() {
-            result = tracking->ClaimObject(
-                owner,
-                request.value(QStringLiteral("minX"), -1.0e9).toFloat(),
-                request.value(QStringLiteral("maxX"), 1.0e9).toFloat(),
-                request.value(QStringLiteral("minY"), -1.0e9).toFloat(),
-                request.value(QStringLiteral("maxY"), 1.0e9).toFloat(),
-                request.value(QStringLiteral("type"), -1).toInt(),
-                request.value(QStringLiteral("leaseMs"), 30000).toInt());
-        };
-        if (QThread::currentThread() == tracking->thread())
-            claim();
-        else
-            QMetaObject::invokeMethod(tracking, claim, Qt::BlockingQueuedConnection);
-        return result;
-    };
-    hostServices.releaseObject = [this](int trackingId, int uid,
-                                        const QString& owner, QString* error) {
-        if (!TrackingManagerInstance || trackingId < 0 ||
-            trackingId >= TrackingManagerInstance->Trackings.size()) {
-            if (error)
-                *error = QStringLiteral("trackingId is out of range");
-            return false;
-        }
-        Tracking* tracking = TrackingManagerInstance->Trackings.at(trackingId);
-        bool result = false;
-        auto release = [tracking, uid, owner, &result]() {
-            result = tracking->ReleaseObject(uid, owner);
-        };
-        if (QThread::currentThread() == tracking->thread())
-            release();
-        else
-            QMetaObject::invokeMethod(tracking, release, Qt::BlockingQueuedConnection);
-        return result;
-    };
-    hostServices.completeObject = [this](int trackingId, int uid,
-                                         const QString& owner, QString* error) {
-        if (!TrackingManagerInstance || trackingId < 0 ||
-            trackingId >= TrackingManagerInstance->Trackings.size()) {
-            if (error)
-                *error = QStringLiteral("trackingId is out of range");
-            return false;
-        }
-        Tracking* tracking = TrackingManagerInstance->Trackings.at(trackingId);
-        bool result = false;
-        auto complete = [tracking, uid, owner, &result]() {
-            result = tracking->CompleteObject(uid, owner);
-        };
-        if (QThread::currentThread() == tracking->thread())
-            complete();
-        else
-            QMetaObject::invokeMethod(tracking, complete, Qt::BlockingQueuedConnection);
-        return result;
-    };
-    hostServices.gscriptWorkers = [this](QString* error) {
-        return pluginGScriptWorkers(error);
-    };
-    hostServices.validateGScript = [this](const QString& source,
-                                          QString* error) {
+    PluginHostBridge::Dependencies host;
+    host.project = ProjectName;
+    host.broker = m_deviceCommandBroker;
+    host.tracking = TrackingManagerInstance;
+    host.supervisor = m_cellSupervisor;
+    host.gscriptWorkers = [this](QString* error) { return pluginGScriptWorkers(error); };
+    host.validateGScript = [this](const QString& source, QString* error) {
         return pluginValidateGScript(source, error);
     };
-    hostServices.loadGScript = [this](int workerIndex, const QString& source,
-                                      QString* error) {
+    host.loadGScript = [this](int workerIndex, const QString& source, QString* error) {
         return pluginLoadGScript(workerIndex, source, error);
     };
-    hostServices.runGScript = [this](int workerIndex, const QString& source,
-                                     QString* error) {
+    host.runGScript = [this](int workerIndex, const QString& source, QString* error) {
         return pluginRunGScript(workerIndex, source, error);
     };
-    hostServices.stopGScript = [this](int workerIndex, QString* error) {
+    host.stopGScript = [this](int workerIndex, QString* error) {
         return pluginStopGScript(workerIndex, error);
     };
-    hostServices.reportHealth = [this](const QString& pluginId,
-                                       const QString& state,
-                                       const QString& message,
-                                       const QVariantMap& details,
-                                       QString*) {
-        VariableManager::instance().updateBatchScoped(
-            ProjectName,
-            {{QStringLiteral("PluginSystem.%1.Health.State").arg(pluginId), state},
-             {QStringLiteral("PluginSystem.%1.Health.Message").arg(pluginId), message},
-             {QStringLiteral("PluginSystem.%1.Health.Details").arg(pluginId), details},
-             {QStringLiteral("PluginSystem.%1.Health.UpdatedAt").arg(pluginId),
-              QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)}},
-            VariableManager::Persistence::Runtime);
-        return true;
-    };
-    hostServices.publishTelemetry = [this](const QString& pluginId,
-                                           const QString& metric,
-                                           const QVariant& value,
-                                           const QVariantMap& attributes,
-                                           QString* error) {
-        const QString normalized = VariableManager::normalizeKey(metric);
-        if (normalized.isEmpty()) {
-            if (error)
-                *error = QStringLiteral("telemetry metric is invalid");
-            return false;
-        }
-        VariableManager::instance().updateBatchScoped(
-            ProjectName,
-            {{QStringLiteral("PluginSystem.%1.Telemetry.%2.Value")
-                  .arg(pluginId, normalized), value},
-             {QStringLiteral("PluginSystem.%1.Telemetry.%2.Attributes")
-                  .arg(pluginId, normalized), attributes}},
-            VariableManager::Persistence::Runtime);
-        return true;
-    };
-    hostServices.requestControlledStop = [this](const QString& reason,
-                                                QString* error) {
-        if (!m_cellSupervisor) {
-            if (error)
-                *error = QStringLiteral("cell supervisor is unavailable");
-            return false;
-        }
-        QMetaObject::invokeMethod(
-            m_cellSupervisor,
-            [this, reason]() { m_cellSupervisor->ReportFault(reason); },
-            Qt::QueuedConnection);
-        return true;
-    };
-    hostServices.log = [project = ProjectName](const QString& pluginId, const QString& level,
-                          const QString& message) {
-        ActivityEntry entry{QStringLiteral("Plugin [%1] %2: %3").arg(pluginId, level.trimmed().toUpper(), message), project};
-        entry.error = level.compare("error", Qt::CaseInsensitive) == 0;
-        recordActivity(entry);
-    };
-    m_pluginManager->setHostServices(hostServices);
+    m_pluginManager->setHostServices(PluginHostBridge::services(host));
 
-    QStringList searchDirectories;
-    searchDirectories.append(
-        QDir(QApplication::applicationDirPath()).filePath(QStringLiteral("plugin")));
-#ifdef Q_OS_MACOS
-    searchDirectories.append(QDir(QApplication::applicationDirPath())
-                                 .filePath(QStringLiteral("../PlugIns/deltax")));
-#endif
-    if (settings.value(QStringLiteral("PluginSystem/EnableUserPluginDirectory"),
-                       false)
-            .toBool()) {
-        searchDirectories.append(
-            QDir(QStandardPaths::writableLocation(
-                     QStandardPaths::AppLocalDataLocation))
-                .filePath(QStringLiteral("plugins")));
-    }
-    searchDirectories.append(
-        settings.value(QStringLiteral("PluginSystem/AdditionalDirectories"))
-            .toStringList());
-
+    const QStringList& searchDirectories = pluginSettings.searchDirectories;
     m_pluginManager->loadFromDirectories(searchDirectories);
 
     // V3 settings are loaded before initialize/start so plugins never begin

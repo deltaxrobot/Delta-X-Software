@@ -74,6 +74,12 @@ The `position_variable` suite checks how a saved position becomes a
 the declaration with exactly the same name (also behind a line number), adding
 a new one below the others, and the dialog's **Use current**, **Load** and **Save** buttons.
 
+The `plugin_host_bridge` suite checks what the application gives plugins: the
+plugin settings (enabled, disabled, permissions, search folders), project
+variables, device commands sent through the broker as plugin commands,
+detection frames, claiming and completing tracked objects, health and telemetry
+variables, a controlled stop that faults the cell, and plugin log lines.
+
 The `block_programming` suite verifies the block catalog, templates, nested
 document round trips, input bounds, structural/process diagnostics, and that
 generated templates pass the real G-Script analyzer.
