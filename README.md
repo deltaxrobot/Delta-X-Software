@@ -241,7 +241,7 @@ Every package is checked automatically; rerun the audit later with
    py -3.10 -m venv %LOCALAPPDATA%\DeltaX\py
    %LOCALAPPDATA%\DeltaX\py\Scripts\pip install ultralytics==8.0.200 opencv-python==4.9.0.80 numpy==1.26.4
    ```
-2. In the application, open *Settings > General* and set `pythonPath` to the interpreter in that environment (`python.exe` on Windows, typically `/usr/bin/python3` or the virtualenv's `bin/python3` on macOS/Linux). The field now defaults to the first `python3` found on your `PATH`.
+2. In the application, select **Vision → Parts → External Script** and set **Python executable** to the interpreter in that environment (`python.exe` on Windows, typically the virtualenv's `bin/python3` on macOS/Linux). The field defaults to `python` on Windows and `python3` elsewhere, found on your `PATH`.
 3. Obtain a model from a source whose license and provenance you have verified,
    place it under `models/`, and verify that the external script can load it.
 

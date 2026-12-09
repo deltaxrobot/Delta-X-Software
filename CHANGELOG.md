@@ -37,6 +37,14 @@ semantic versioning after the first governed public release.
   before; Block Programming is still turned on there.
 - The **Setting** button is back on the left bar. Before, the settings page
   could be opened only from **Help > Update Settings...**.
+- The settings page now shows only settings that take effect: **General**
+  (theme and automatic updates) and **Plugins**. The Device, Camera, Editor,
+  Advanced and Authority tabs and the other General fields (language, startup
+  tips, auto-save, Python path, recent files) are gone. The application never
+  read them, so changing them did nothing. The admin password there did not
+  protect anything; operator mode keeps its own password. Values already in
+  `settings.ini` are left in place and ignored. The external detector's Python
+  is chosen under **Vision → Parts → External Script**, as before.
 
 ### Fixed
 

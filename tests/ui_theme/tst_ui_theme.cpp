@@ -1498,15 +1498,6 @@ class UiThemeTest : public QObject
         for (QToolButton* button : ui.wgLeftPanel->findChildren<QToolButton*>())
             QVERIFY2(button->width() >= button->fontMetrics().horizontalAdvance(button->text()) + 8,
                      qPrintable(button->objectName() + " navigation text clipped"));
-        for (QPushButton* button : ui.pSetting->findChildren<QPushButton*>())
-        {
-            if (button->property("colorSwatch").toBool())
-            {
-                button->ensurePolished();
-                QVERIFY(contrast(button->palette().color(QPalette::ButtonText),
-                                 button->palette().color(QPalette::Button)) >= 4.5);
-            }
-        }
         for (QWidget* page : {ui.pVariable, ui.pOperator, ui.pHome, ui.pSetting, ui.pProject})
         {
             ui.swPageStack->setCurrentWidget(page);
@@ -1521,6 +1512,29 @@ class UiThemeTest : public QObject
                     snapshot(window, theme + QString("-settings-%1").arg(index));
                 }
             }
+        }
+    }
+    void settingsPanelShowsSavedPreferences()
+    {
+        auto& prefs = SettingsManager::instance();
+        const auto original = prefs.getGeneralSettings();
+        const auto restore = qScopeGuard([&] { prefs.setGeneralSettings(original); });
+        for (const bool updatesOn : {true, false})
+        {
+            SettingsManager::GeneralSettings saved;
+            saved.theme = updatesOn ? "Auto" : "Light";
+            saved.checkUpdates = updatesOn;
+            prefs.setGeneralSettings(saved);
+            QMainWindow window;
+            Ui::MainWindow ui;
+            ui.setupUi(&window);
+            SettingsPanel panel(ui.twSettingsCategories);
+            QCOMPARE(ui.twSettingsCategories->count(), 1);
+            auto* theme = ui.tabGeneral->findChild<QComboBox*>("cbSettingsTheme");
+            auto* updates = ui.tabGeneral->findChild<QCheckBox*>("chkSettingsCheckUpdates");
+            QVERIFY(theme && updates);
+            QCOMPARE(theme->currentText(), saved.theme);
+            QCOMPARE(updates->isChecked(), updatesOn);
         }
     }
     void navigationThemeSwitch()

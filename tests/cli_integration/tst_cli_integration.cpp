@@ -431,6 +431,40 @@ private slots:
             QTRY_VERIFY(settingPage->isVisible());
             categories->setCurrentWidget(plugins);
             QVERIFY(plugins->managerWidget()->isVisible());
+            // Only settings the application reads are offered: the theme and
+            // the update check on General, and the plugins.
+            QStringList categoryNames;
+            for (int i = 0; i < categories->count(); ++i)
+                categoryNames << categories->tabText(i);
+            QCOMPARE(categoryNames, (QStringList{"General", "Plugins"}));
+            auto* general = categories->widget(0);
+            auto* theme = general->findChild<QComboBox*>("cbSettingsTheme");
+            auto* updates = general->findChild<QCheckBox*>("chkSettingsCheckUpdates");
+            auto* saveSettings = window.findChild<QPushButton*>("pbSaveSetting");
+            QVERIFY(theme && updates && saveSettings);
+            QCOMPARE(general->findChildren<QComboBox*>().size(), 1);
+            QCOMPARE(general->findChildren<QCheckBox*>().size(), 1);
+            QVERIFY(general->findChildren<QAbstractSpinBox*>().isEmpty());
+            QVERIFY(general->findChildren<QLineEdit*>().isEmpty());
+            QCOMPARE(theme->currentText(), QString("Dark"));
+            QVERIFY(!updates->isChecked());
+            categories->setCurrentWidget(general);
+            theme->setCurrentText("Light");
+            updates->setChecked(true);
+            saveSettings->click();
+            QCOMPARE(settings.getGeneralSettings().theme, QString("Light"));
+            QVERIFY(settings.getGeneralSettings().checkUpdates);
+            {
+                QSettings stored(vars.getSettings()->fileName(), QSettings::IniFormat);
+                QCOMPARE(stored.value("General/theme").toString(), QString("Light"));
+                QVERIFY(stored.value("General/checkUpdates").toBool());
+            }
+            // Turn the update check off again before its first run starts.
+            theme->setCurrentText("Dark");
+            updates->setChecked(false);
+            saveSettings->click();
+            QCOMPARE(settings.getGeneralSettings().theme, QString("Dark"));
+            QVERIFY(!settings.getGeneralSettings().checkUpdates);
             projectButton->click();
             QTRY_VERIFY(current()->isVisible());
             // A background worker failure must open its own project and source file.
@@ -517,15 +551,35 @@ private slots:
         live.close();
         QSettings backupFile(backup, QSettings::IniFormat);
         QVERIFY(!backupFile.contains("project1.Cell.Vision.detect0.camera0.Mapping"));
+        // The backup holds only the preferences the application reads.
+        auto backupKeys = backupFile.allKeys();
+        backupKeys.sort();
+        QCOMPARE(backupKeys, (QStringList{"General/checkUpdates", "General/theme"}));
+        // Keys of the removed settings tabs are ignored on restore.
+        const auto removedOnly = QDir(testDir).filePath("removed-tabs.ini");
+        {
+            QSettings removed(removedOnly, QSettings::IniFormat);
+            removed.setValue("Authority/adminPassword", "secret");
+            removed.setValue("Device/defaultBaudrate", 9600);
+        }
+        QVERIFY(!settings.restoreSettings(removedOnly, &error));
+        QVERIFY(live.open(QIODevice::ReadOnly));
+        QCOMPARE(live.readAll(), before);
+        live.close();
         const auto legacy = QDir(testDir).filePath("legacy.json");
         QSettings legacyFile(legacy, QSettings::IniFormat);
         legacyFile.setValue("General/theme", "Light");
+        legacyFile.setValue("General/checkUpdates", true);
         legacyFile.setValue("project1.Cell.Vision.detect0.camera0.MappingValid", false);
         legacyFile.sync();
+        // Both restores run before the event loop, so the update check that
+        // the first one turns on never starts.
         QVERIFY2(settings.restoreSettings(legacy, &error), qPrintable(error));
         QCOMPARE(settings.getGeneralSettings().theme, QString("Light"));
+        QVERIFY(settings.getGeneralSettings().checkUpdates);
         QVERIFY2(settings.restoreSettings(backup, &error), qPrintable(error));
         QCOMPARE(settings.getGeneralSettings().theme, preferences.theme);
+        QVERIFY(!settings.getGeneralSettings().checkUpdates);
 
         for (int index = 0; index < 4; ++index) {
             tabs->setCurrentIndex(names().indexOf(name(index)));
