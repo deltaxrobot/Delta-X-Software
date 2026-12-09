@@ -355,7 +355,7 @@ void MainWindow::InitProjectUX()
 
 void MainWindow::InitVisible()
 {
-    ui->tbSetting->setVisible(false);
+    ui->tbSetting->setVisible(true);
     ui->tbHome->setVisible(false);
     ui->tbCommunity->setVisible(false);
     ui->tbDocument->setVisible(false);

@@ -15,7 +15,8 @@ optional plugin is installed.
 1. Obtain a plugin compiled for the same operating system, architecture,
    compiler ABI, Qt compatibility, and build mode as the application. A Windows
    DLL cannot run on Linux or macOS.
-2. Open **Settings > Plugins**. Each project loads its own plugins, so the
+2. Open **Settings > Plugins** (the **Setting** button on the left bar, then
+   the **Plugins** tab). Each project loads its own plugins, so the
    page shows the plugins of the project selected in the project tabs. With no
    project open it asks you to open one.
 3. Select **Open Built-in Folder** and copy the plugin library into it. Typical

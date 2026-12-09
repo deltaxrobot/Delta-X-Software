@@ -420,6 +420,19 @@ private slots:
                 for (int i = 0; i < modules->count(); ++i)
                     QVERIFY(modules->tabText(i) != "Plugins");
             }
+            // The Setting button on the left bar opens the settings page.
+            auto* settingButton = window.findChild<QToolButton*>("tbSetting");
+            auto* settingPage = window.findChild<QWidget*>("pSetting");
+            auto* projectButton = window.findChild<QToolButton*>("tbProject");
+            QVERIFY(settingButton && settingPage && projectButton);
+            QVERIFY(settingButton->isVisible());
+            QVERIFY(!settingPage->isVisible());
+            settingButton->click();
+            QTRY_VERIFY(settingPage->isVisible());
+            categories->setCurrentWidget(plugins);
+            QVERIFY(plugins->managerWidget()->isVisible());
+            projectButton->click();
+            QTRY_VERIFY(current()->isVisible());
             // A background worker failure must open its own project and source file.
             auto* b = window.SoftwareProjectManager->GetProject("project1");
             auto* history = window.findChild<QWidget*>("activityHistory");

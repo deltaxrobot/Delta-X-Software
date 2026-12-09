@@ -35,6 +35,8 @@ semantic versioning after the first governed public release.
   Geometry and Drawing to **Settings > Plugins**. It shows the plugins of the
   selected project. Turning plugins on or off and granting permissions work as
   before; Block Programming is still turned on there.
+- The **Setting** button is back on the left bar. Before, the settings page
+  could be opened only from **Help > Update Settings...**.
 
 ### Fixed
 
