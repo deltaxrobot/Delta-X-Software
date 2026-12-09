@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/">
+        <file alias="script-example/robot-workshop/04-table-color-sort.gcode">../../script-example/robot-workshop/04-table-color-sort.gcode</file>
+    </qresource>
+</RCC>

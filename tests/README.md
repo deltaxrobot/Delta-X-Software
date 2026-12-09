@@ -64,6 +64,11 @@ stop as requested, that a Python that cannot start is reported, and that
 closing the window waits for it without reporting. It needs `python3` on
 `PATH` and skips otherwise.
 
+The `gscript_templates` suite checks the G-Script template dialog: only the
+chosen template's fields can be edited, each template carries its options and
+the chosen detector into the program, and every generated program passes the
+G-Script analyzer.
+
 The `block_programming` suite verifies the block catalog, templates, nested
 document round trips, input bounds, structural/process diagnostics, and that
 generated templates pass the real G-Script analyzer.

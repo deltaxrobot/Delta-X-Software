@@ -14,6 +14,7 @@
 #include "ImageUnity.h"
 #include "GScriptEditorSupport.h"
 #include "GScriptFormatter.h"
+#include "GScriptTemplateDialog.h"
 #include "ExternalVisionProcess.h"
 #include "LensCalibrationDialog.h"
 #include "GScriptVariableInspector.h"
@@ -3129,126 +3130,15 @@ void RobotWindow::ShowGScriptTemplateWizard()
     if (!ui || !ui->pteGcodeArea || !canEditSelectedProgram())
         return;
 
-    QDialog dialog(this);
-    dialog.setWindowTitle(tr("New G-Script from template"));
-    dialog.setMinimumWidth(520);
-    QVBoxLayout* root = new QVBoxLayout(&dialog);
-    QLabel* explanation = new QLabel(
-        tr("Generate a safe starting point. Calibration variables, zones, poses and limits must still be verified on the real cell."),
-        &dialog);
-    explanation->setWordWrap(true);
-    root->addWidget(explanation);
-
-    QFormLayout* form = new QFormLayout;
-    QComboBox* role = new QComboBox(&dialog);
-    role->addItems({tr("Vision / tracking worker"), tr("Robot pick worker"), tr("Tabletop color sorting")});
-    QSpinBox* trackingId = new QSpinBox(&dialog);
-    trackingId->setRange(0, 999);
-    QSpinBox* loopDelay = new QSpinBox(&dialog);
-    loopDelay->setRange(0, 60000);
-    loopDelay->setValue(10);
-    loopDelay->setSuffix(tr(" ms"));
-    QSpinBox* robotId = new QSpinBox(&dialog);
-    robotId->setRange(0, 999);
-    QSpinBox* typeFilter = new QSpinBox(&dialog);
-    typeFilter->setRange(-1, 999999);
-    typeFilter->setSpecialValueText(tr("Any type"));
-    typeFilter->setValue(-1);
-    QDoubleSpinBox* minX = new QDoubleSpinBox(&dialog);
-    QDoubleSpinBox* maxX = new QDoubleSpinBox(&dialog);
-    QDoubleSpinBox* minY = new QDoubleSpinBox(&dialog);
-    QDoubleSpinBox* maxY = new QDoubleSpinBox(&dialog);
-    for (QDoubleSpinBox* spin : {minX, maxX, minY, maxY}) {
-        spin->setRange(-1000000.0, 1000000.0);
-        spin->setDecimals(3);
-        spin->setSuffix(tr(" mm"));
-    }
-    minX->setValue(-180.0);
-    maxX->setValue(180.0);
-    minY->setValue(300.0);
-    maxY->setValue(450.0);
-    QCheckBox* vacuumFeedback = new QCheckBox(tr("Require vacuum confirmation"), &dialog);
-    QLineEdit* vacuumVariable = new QLineEdit(QStringLiteral("Vacuum.R0.OK"), &dialog);
-
-    form->addRow(tr("Template"), role);
-    form->addRow(tr("Tracking ID"), trackingId);
-    form->addRow(tr("Vision loop delay"), loopDelay);
-    form->addRow(tr("Robot ID"), robotId);
-    form->addRow(tr("Object type"), typeFilter);
-    form->addRow(tr("Claim min X"), minX);
-    form->addRow(tr("Claim max X"), maxX);
-    form->addRow(tr("Claim min Y"), minY);
-    form->addRow(tr("Claim max Y"), maxY);
-    form->addRow(QString(), vacuumFeedback);
-    form->addRow(tr("Vacuum variable"), vacuumVariable);
-    root->addLayout(form);
-
-    const QList<QWidget*> robotFields = {
-        robotId, typeFilter, minX, maxX, minY, maxY, vacuumFeedback, vacuumVariable
-    };
-    auto updateRole = [role, form, trackingId, loopDelay, robotFields, vacuumFeedback, vacuumVariable, explanation, this]() {
-        const bool robotWorker = role->currentIndex() == 1;
-        const bool tabletop = role->currentIndex() == 2;
-        auto fields = robotFields;
-        fields << trackingId << loopDelay;
-        for (auto* field : fields) {
-            field->setVisible(!tabletop);
-            if (auto* label = form->labelForField(field)) label->setVisible(!tabletop);
-        }
-        explanation->setText(tabletop
-            ? tr("Starts in camera-only mode. Set up Detector Tools and verify calibrated XY before enabling motion.")
-            : tr("Generate a safe starting point. Calibration variables, zones, poses and limits must still be verified on the real cell."));
-        loopDelay->setEnabled(!robotWorker);
-        for (QWidget* field : robotFields)
-            field->setEnabled(robotWorker);
-        vacuumVariable->setEnabled(robotWorker && vacuumFeedback->isChecked());
-    };
-    connect(role, QOverload<int>::of(&QComboBox::currentIndexChanged),
-            &dialog, [updateRole](int) { updateRole(); });
-    connect(vacuumFeedback, &QCheckBox::toggled,
-            &dialog, [updateRole](bool) { updateRole(); });
-    connect(robotId, QOverload<int>::of(&QSpinBox::valueChanged),
-            &dialog, [vacuumVariable](int id) {
-        vacuumVariable->setText(QString("Vacuum.R%1.OK").arg(id));
-    });
-    updateRole();
-
-    QDialogButtonBox* buttons = new QDialogButtonBox(
-        QDialogButtonBox::Cancel | QDialogButtonBox::Ok, &dialog);
-    buttons->button(QDialogButtonBox::Ok)->setText(tr("Generate"));
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    root->addWidget(buttons);
+    GScriptTemplateDialog dialog(this);
     if (dialog.exec() != QDialog::Accepted)
         return;
-
-    QString generated;
-    if (role->currentIndex() == 0) {
-        generated = GScriptEditorSupport::visionTemplate(
-            trackingId->value(), loopDelay->value());
-    } else if (role->currentIndex() == 2) {
-        QFile sample(QStringLiteral(":/script-example/robot-workshop/04-table-color-sort.gcode"));
-        if (!sample.open(QIODevice::ReadOnly)) {
-            QMessageBox::warning(this, tr("G-Script templates"), tr("The tabletop example is not available."));
-            return;
-        }
-        generated = QString::fromUtf8(sample.readAll());
-        generated.replace(QStringLiteral("\"detect0\""),
-                          QStringLiteral("\"%1\"").arg(ui->cbSelectedDetecting->currentText()));
-    } else {
-        GScriptRobotTemplateOptions options;
-        options.trackingId = trackingId->value();
-        options.robotId = robotId->value();
-        options.typeFilter = typeFilter->value();
-        options.minX = minX->value();
-        options.maxX = maxX->value();
-        options.minY = minY->value();
-        options.maxY = maxY->value();
-        options.useVacuumFeedback = vacuumFeedback->isChecked();
-        options.vacuumVariable = vacuumVariable->text();
-        generated = GScriptEditorSupport::robotTemplate(options);
+    QString error;
+    const QString generated = dialog.program(ui->cbSelectedDetecting->currentText(), &error);
+    if (generated.isEmpty()) {
+        QMessageBox::warning(this, tr("G-Script templates"), error);
+        return;
     }
-
     newProgramDocument(generated, tr("Untitled template"));
 }
 
