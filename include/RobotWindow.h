@@ -130,6 +130,7 @@ class QToolButton;
 class QTabBar;
 struct ActivityEntry;
 class ConveyorPage;
+class RobotPage;
 class DevicePillBar;
 class EncoderPage;
 class ExternalDevicePage;
@@ -206,8 +207,6 @@ public:
     QString GetRealNameWidget(QString name);
 
     // ========== EVENT HANDLING ==========
-    void DisablePositionUpdatingEvents();
-    void EnablePositionUpdatingEvents();
     void closeEvent(QCloseEvent *event) override;
     // An empty closeQuestion skips the yes/no question when no program is unsaved.
     static bool confirmCloseWithPrograms(QWidget* parent, const QList<RobotWindow*>& projects,
@@ -280,6 +279,7 @@ public:
     
     Ui::RobotWindow *ui;
     ProgramCodePage* m_programCodePage = nullptr;
+    RobotPage* m_robotPage = nullptr;
     ConveyorPage* m_conveyorPage = nullptr;
     EncoderPage* m_encoderPage = nullptr;
     SliderPage* m_sliderPage = nullptr;

@@ -1,6 +1,6 @@
 #include "RobotPanelLayout.h"
 #include "UiTheme.h"
-#include "ui_RobotWindow.h"
+#include "ui_RobotPage.h"
 #include <QtWidgets>
 
 namespace {
@@ -92,12 +92,12 @@ void inputBank(QGroupBox* bank, const QString& suffix)
 }
 }
 
-void RobotPanelLayout::setup(Ui::RobotWindow& ui)
+void RobotPanelLayout::setup(Ui::RobotPage& ui, QWidget* tab, QTabWidget* devices)
 {
-    if (ui.tRobot->property("robotPanelLayoutReady").toBool())
+    if (tab->property("robotPanelLayoutReady").toBool())
         return;
-    ui.tRobot->setProperty("robotPanelLayoutReady", true);
-    auto* root = resetPanel(ui.tRobot);
+    tab->setProperty("robotPanelLayoutReady", true);
+    auto* root = resetPanel(tab);
     root->setContentsMargins(6, 6, 6, 6);
 
     // Keep selection/connection reachable while scrolling or changing pages.
@@ -109,7 +109,7 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     connection->setContentsMargins(6, 2, 6, 2);
     connection->setSpacing(2);
     ui.frame_12->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    ui.lbComName->setFont(ui.tRobot->font());
+    ui.lbComName->setFont(tab->font());
     connectionRow->addWidget(ui.lbComName, 1);
     ui.cbSelectedRobot->hide(); // The project device pills select the robot.
     ui.tbAutoScanRobot->setText(text("Auto"));
@@ -120,7 +120,7 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     connection->addLayout(connectionRow);
     root->addWidget(ui.frame_12);
 
-    auto* tabs = new QTabWidget(ui.tRobot);
+    auto* tabs = new QTabWidget(tab);
     tabs->setObjectName("robotControlTabs");
     tabs->setDocumentMode(true);
     auto* control = page(tabs, "Manual control", "robotControlPage");
@@ -255,7 +255,7 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
             plus[i]->setEnabled(supported);
         }
     };
-    QObject::connect(ui.cbRobotDOF, qOverload<int>(&QComboBox::currentIndexChanged), ui.tRobot, updateAxes);
+    QObject::connect(ui.cbRobotDOF, qOverload<int>(&QComboBox::currentIndexChanged), tab, updateAxes);
     updateAxes(ui.cbRobotDOF->currentIndex());
     jogging->addWidget(ui.frame_31);
 
@@ -392,7 +392,7 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     ui.scrollArea_2->hide();
     // QStackedLayout normally uses the widest page, even when it is hidden.
     // Let Robot fit the dock instead of inheriting a wider device form's minimum.
-    const auto fitActiveDevice = [tabs = ui.twDevices](int current) {
+    const auto fitActiveDevice = [tabs = devices](int current) {
         for (int i = 0; i < tabs->count(); ++i) {
             auto* page = tabs->widget(i);
             auto policy = page->sizePolicy();
@@ -400,7 +400,7 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
             page->setSizePolicy(policy);
         }
     };
-    QObject::connect(ui.twDevices, &QTabWidget::currentChanged, ui.twDevices, fitActiveDevice);
-    fitActiveDevice(ui.twDevices->currentIndex());
-    UiTheme::polishWidgetTree(ui.tRobot);
+    QObject::connect(devices, &QTabWidget::currentChanged, devices, fitActiveDevice);
+    fitActiveDevice(devices->currentIndex());
+    UiTheme::polishWidgetTree(tab);
 }

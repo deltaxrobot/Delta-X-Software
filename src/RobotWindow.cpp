@@ -18,6 +18,8 @@
 #include "ui_EncoderPage.h"
 #include "ConveyorPage.h"
 #include "ui_ConveyorPage.h"
+#include "RobotPage.h"
+#include "ui_RobotPage.h"
 #include "WorkerThreadShutdown.h"
 #include "SoftwareManager.h"
 #include "MainWindow.h"
@@ -341,6 +343,7 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
 {
     ui->setupUi(this);
     m_programCodePage = new ProgramCodePage(ui->tGcodeEditor);
+    m_robotPage = new RobotPage(ui->tRobot);
     m_conveyorPage = new ConveyorPage(ui->ConveyorTab);
     m_encoderPage = new EncoderPage(ui->EncoderTab);
     m_sliderPage = new SliderPage(ui->SliderTab);
@@ -356,9 +359,9 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     UiTheme::prepareForm(this, preservedVisualRoots);
     // Only XYZ continuous jogging is implemented. The old rotary placeholders
     // all carried Shift+W and conflicted with the actual Y+ step shortcut.
-    for (QToolButton* unused : {ui->pbContinuous4Plus, ui->pbContinuous4Sub,
-                               ui->pbContinuous5Plus, ui->pbContinuous5Sub,
-                               ui->pbContinuous6Plus, ui->pbContinuous6Sub}) {
+    for (QToolButton* unused : {m_robotPage->ui->pbContinuous4Plus, m_robotPage->ui->pbContinuous4Sub,
+                               m_robotPage->ui->pbContinuous5Plus, m_robotPage->ui->pbContinuous5Sub,
+                               m_robotPage->ui->pbContinuous6Plus, m_robotPage->ui->pbContinuous6Sub}) {
         unused->setShortcut(QKeySequence());
         unused->hide();
     }
@@ -400,11 +403,11 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
         m_pointToolController->initializeUI(ui->tPointTool);
     }
     setupProgressiveDisclosure();
-    RobotPanelLayout::setup(*ui);
-    m_deviceRobotRecovery = new QPushButton(tr("Recover robot"), ui->frame_12);
+    RobotPanelLayout::setup(*m_robotPage->ui, ui->tRobot, ui->twDevices);
+    m_deviceRobotRecovery = new QPushButton(tr("Recover robot"), m_robotPage->ui->frame_12);
     m_deviceRobotRecovery->setObjectName("deviceRobotRecovery");
     UiTheme::setControlRole(m_deviceRobotRecovery, QStringLiteral("primary"));
-    ui->frame_12->layout()->addWidget(m_deviceRobotRecovery);
+    m_robotPage->ui->frame_12->layout()->addWidget(m_deviceRobotRecovery);
     connect(m_deviceRobotRecovery, &QPushButton::clicked, this, [this] {
         confirmRobotRecovery(m_deviceRobotRecovery->property("robot").toString());
     });
@@ -444,7 +447,7 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     connect(ui->twModule, &QTabWidget::currentChanged, m_mouseJog, &MouseJogPanel::stop);
     const QList<QWidget*> primaryActions = {
         m_programCodePage->ui->pbExecuteGcodes, m_programCodePage->ui->pbSaveGcode, m_visionPage->ui->pbRunExternalScript,
-        m_geometryPage->ui->pbSaveTrackingManager, ui->pbConnectRobot,
+        m_geometryPage->ui->pbSaveTrackingManager, m_robotPage->ui->pbConnectRobot,
         m_conveyorPage->ui->pbConveyorConnect, m_encoderPage->ui->pbConnectEncoder, m_sliderPage->ui->pbSlidingConnect
     };
     for (QWidget* action : primaryActions)
@@ -467,7 +470,7 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     for (QWidget* action : stopOrDestructiveActions)
         UiTheme::setControlRole(action, QStringLiteral("danger"));
 
-    UiTheme::setControlRole(ui->tbDisableRobot, QStringLiteral("warning"));
+    UiTheme::setControlRole(m_robotPage->ui->tbDisableRobot, QStringLiteral("warning"));
     UiTheme::setControlRole(m_encoderPage->ui->pbResetEncoder, QStringLiteral("warning"));
     UiTheme::polishWidgetTree(this);
     QTimer::singleShot(0, this, [this]() {
@@ -603,7 +606,7 @@ void RobotWindow::InitVariables()
     auto* drawingLayout = new QVBoxLayout(ui->tDrawing);
     drawingLayout->setContentsMargins(0, 0, 0, 0);
     drawingLayout->addWidget(new DrawingPage(DeltaDrawingExporter, m_programCodePage->ui->pteGcodeArea, [this] {
-        return QString("%1, %2, %3").arg(ui->leX->text()).arg(ui->leY->text()).arg(ui->leZ->text());
+        return QString("%1, %2, %3").arg(m_robotPage->ui->leX->text()).arg(m_robotPage->ui->leY->text()).arg(m_robotPage->ui->leZ->text());
     }, ui->tDrawing));
     connect(DeltaDrawingExporter, &DrawingExporter::parametersChanged, this, [this] {
         VariableManager::instance().updateVarScoped(ProjectName, "Drawing.Parameters",
@@ -734,12 +737,12 @@ void RobotWindow::InitOtherThreadObjects()
     InitObjectDetectingModule();
 
         //-------- Robot ---------
-    connect(ui->pbConnectRobot, SIGNAL(clicked(bool)), this, SLOT(ConnectRobot()));
-    connect(ui->cbSelectedRobot, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeSelectedRobot(int)));
-    connect(ui->tbDisableRobot, SIGNAL(clicked(bool)), this, SLOT(SetRobotState(bool)));
-    connect(ui->tbRequestPosition, SIGNAL(clicked(bool)), this, SLOT(RequestPosition()));
-    connect(ui->cbRobotDOF, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeRobotDOF(int)));
-    connect(ui->cbRobotModel, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeRobotModel(int)));
+    connect(m_robotPage->ui->pbConnectRobot, SIGNAL(clicked(bool)), this, SLOT(ConnectRobot()));
+    connect(m_robotPage->ui->cbSelectedRobot, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeSelectedRobot(int)));
+    connect(m_robotPage->ui->tbDisableRobot, SIGNAL(clicked(bool)), this, SLOT(SetRobotState(bool)));
+    connect(m_robotPage->ui->tbRequestPosition, SIGNAL(clicked(bool)), this, SLOT(RequestPosition()));
+    connect(m_robotPage->ui->cbRobotDOF, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeRobotDOF(int)));
+    connect(m_robotPage->ui->cbRobotModel, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeRobotModel(int)));
 
         //-------- Conveyor --------
     connect(m_conveyorPage->ui->cbSelectedConveyor, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeSelectedConveyor(int)));
@@ -918,8 +921,8 @@ void RobotWindow::InitControlPlane()
             return;
         if (command.compare("M84", Qt::CaseInsensitive) == 0 &&
             deviceId == selectedDeviceName(DeviceManager::ROBOT)) {
-            const QSignalBlocker blocker(ui->tbDisableRobot);
-            ui->tbDisableRobot->setChecked(false);
+            const QSignalBlocker blocker(m_robotPage->ui->tbDisableRobot);
+            m_robotPage->ui->tbDisableRobot->setChecked(false);
         }
         QMetaObject::invokeMethod(
             DeviceManagerInstance, "SendGcode", Qt::QueuedConnection,
@@ -1115,7 +1118,7 @@ QString RobotWindow::selectedDeviceName(int deviceType) const
     switch (deviceType) {
     case DeviceManager::ROBOT:
         prefix = QStringLiteral("robot");
-        combo = ui->cbSelectedRobot;
+        combo = m_robotPage->ui->cbSelectedRobot;
         break;
     case DeviceManager::CONVEYOR:
         prefix = QStringLiteral("conveyor");
@@ -1149,7 +1152,7 @@ QString RobotWindow::selectedDeviceName(int deviceType) const
 
 void RobotWindow::updateHomeAvailability()
 {
-    if (!ui || !ui->pbHome)
+    if (!ui || !m_robotPage->ui->pbHome)
         return;
 
     updateVacuumControls();
@@ -1161,33 +1164,33 @@ void RobotWindow::updateHomeAvailability()
         (m_deviceCommandBroker && m_deviceCommandBroker->needsReconnect(robot));
     const bool resyncing = m_deviceCommandBroker && m_deviceCommandBroker->isResyncing(robot);
     if (m_mouseJog)
-        m_mouseJog->setRobotModel(ui->cbRobotModel->currentText());
+        m_mouseJog->setRobotModel(m_robotPage->ui->cbRobotModel->currentText());
     if (m_mouseJog)
         m_mouseJog->setRobot(robot, m_selectedRobotConnected && cellReady && !recoveryRequired,
                             !m_selectedRobotConnected ? tr("Connect the robot") :
                             resyncing ? tr("Checking the robot connection…") :
                             recoveryRequired ? tr("Recover the robot connection") : tr("Cell must be Ready"));
-    ui->pbHome->setEnabled(m_selectedRobotConnected && cellReady && !recoveryRequired);
+    m_robotPage->ui->pbHome->setEnabled(m_selectedRobotConnected && cellReady && !recoveryRequired);
 
     if (resyncing) {
-        ui->pbHome->setToolTip(tr("Checking the robot connection…"));
+        m_robotPage->ui->pbHome->setToolTip(tr("Checking the robot connection…"));
     } else if (recoveryRequired) {
-        ui->pbHome->setToolTip(tr("Recover the robot connection before homing"));
+        m_robotPage->ui->pbHome->setToolTip(tr("Recover the robot connection before homing"));
     } else if (!m_selectedRobotConnected) {
-        ui->pbHome->setToolTip(tr("Connect the selected robot before homing"));
+        m_robotPage->ui->pbHome->setToolTip(tr("Connect the selected robot before homing"));
     } else if (!cellReady) {
-        ui->pbHome->setToolTip(tr("Homing is unavailable while the cell is %1")
+        m_robotPage->ui->pbHome->setToolTip(tr("Homing is unavailable while the cell is %1")
                                    .arg(m_cellSupervisor->stateName()));
     } else {
-        ui->pbHome->setToolTip(tr("Home the selected robot"));
+        m_robotPage->ui->pbHome->setToolTip(tr("Home the selected robot"));
     }
 
-    const bool deltaX2 = ui->cbRobotModel->currentText() == "Delta X 2";
-    ui->tbDisableRobot->setCheckable(!deltaX2);
+    const bool deltaX2 = m_robotPage->ui->cbRobotModel->currentText() == "Delta X 2";
+    m_robotPage->ui->tbDisableRobot->setCheckable(!deltaX2);
     const QString motorAction = deltaX2 ? tr("Release motors") : tr("Motor hold");
-    ui->tbDisableRobot->setText(motorAction);
-    ui->tbDisableRobot->setAccessibleName(motorAction);
-    ui->tbDisableRobot->setToolTip(deltaX2
+    m_robotPage->ui->tbDisableRobot->setText(motorAction);
+    m_robotPage->ui->tbDisableRobot->setAccessibleName(motorAction);
+    m_robotPage->ui->tbDisableRobot->setToolTip(deltaX2
         ? tr("Release motors. Use Home to enable them again.")
         : tr("Toggle motor holding state (M85 / M84)."));
 }
@@ -1293,7 +1296,7 @@ void RobotWindow::InitSocketConnection()
     };
     const auto displayStep = [this](const QString& device, float value) {
         if (selectedDeviceName(DeviceManager::ROBOT) == device)
-            RobotJogControls::displayStep(*ui, value);
+            RobotJogControls::displayStep(*m_robotPage->ui, value);
     };
     m_remoteControl = new RemoteControlApi(m_deviceCommandBroker, {
         [this, readStep] {
@@ -2885,40 +2888,40 @@ void RobotWindow::InitUIController()
     connect(&UpdateUITimer, &QTimer::timeout, this, &RobotWindow::UpdateRobotPositionToUI);
     UpdateUITimer.start(100);
 
-    connect(ui->pbHome, &QPushButton::clicked, this, [=](){emit Send(DeviceManager::ROBOT, "G28");});    
+    connect(m_robotPage->ui->pbHome, &QPushButton::clicked, this, [=](){emit Send(DeviceManager::ROBOT, "G28");});
 
-    connect(ui->tbCopyRobotPosition, &QPushButton::clicked, [=]()
+    connect(m_robotPage->ui->tbCopyRobotPosition, &QPushButton::clicked, [=]()
     {
         // Copy gi� tr? v�o clipboard
-        QString text = QString("%1, %2, %3, %4, %5, %6").arg(ui->leX->text()).arg(ui->leY->text()).arg(ui->leZ->text()).arg(ui->leW->text()).arg(ui->leU->text()).arg(ui->leV->text());
+        QString text = QString("%1, %2, %3, %4, %5, %6").arg(m_robotPage->ui->leX->text()).arg(m_robotPage->ui->leY->text()).arg(m_robotPage->ui->leZ->text()).arg(m_robotPage->ui->leW->text()).arg(m_robotPage->ui->leU->text()).arg(m_robotPage->ui->leV->text());
         QClipboard *clipboard = QApplication::clipboard();
         clipboard->setText(text);
         
     });
 
-    connect(ui->leX, &QLineEdit::returnPressed, this, [=](){RobotParameters[RbID].X = ui->leX->text().toFloat();
-        emit Send(DeviceManager::ROBOT, QString("G01 X") + ui->leX->text());});
-    connect(ui->leY, &QLineEdit::returnPressed, this, [=](){RobotParameters[RbID].Y = ui->leY->text().toFloat();
-        emit Send(DeviceManager::ROBOT, QString("G01 Y") + ui->leY->text());});
-    connect(ui->leZ, &QLineEdit::returnPressed, this, [=](){RobotParameters[RbID].Z = ui->leZ->text().toFloat();
-        emit Send(DeviceManager::ROBOT, QString("G01 Z") + ui->leZ->text());});
-    connect(ui->leW, &QLineEdit::returnPressed, this, [=](){RobotParameters[RbID].W = ui->leW->text().toFloat();
-        emit Send(DeviceManager::ROBOT, QString("G01 W") + ui->leW->text());});
-    connect(ui->leU, &QLineEdit::returnPressed, this, [=](){RobotParameters[RbID].U = ui->leU->text().toFloat();
-        emit Send(DeviceManager::ROBOT, QString("G01 U") + ui->leU->text());});
-    connect(ui->leV, &QLineEdit::returnPressed, this, [=](){RobotParameters[RbID].V = ui->leV->text().toFloat();
-        emit Send(DeviceManager::ROBOT, QString("G01 V") + ui->leV->text());});
+    connect(m_robotPage->ui->leX, &QLineEdit::returnPressed, this, [=](){RobotParameters[RbID].X = m_robotPage->ui->leX->text().toFloat();
+        emit Send(DeviceManager::ROBOT, QString("G01 X") + m_robotPage->ui->leX->text());});
+    connect(m_robotPage->ui->leY, &QLineEdit::returnPressed, this, [=](){RobotParameters[RbID].Y = m_robotPage->ui->leY->text().toFloat();
+        emit Send(DeviceManager::ROBOT, QString("G01 Y") + m_robotPage->ui->leY->text());});
+    connect(m_robotPage->ui->leZ, &QLineEdit::returnPressed, this, [=](){RobotParameters[RbID].Z = m_robotPage->ui->leZ->text().toFloat();
+        emit Send(DeviceManager::ROBOT, QString("G01 Z") + m_robotPage->ui->leZ->text());});
+    connect(m_robotPage->ui->leW, &QLineEdit::returnPressed, this, [=](){RobotParameters[RbID].W = m_robotPage->ui->leW->text().toFloat();
+        emit Send(DeviceManager::ROBOT, QString("G01 W") + m_robotPage->ui->leW->text());});
+    connect(m_robotPage->ui->leU, &QLineEdit::returnPressed, this, [=](){RobotParameters[RbID].U = m_robotPage->ui->leU->text().toFloat();
+        emit Send(DeviceManager::ROBOT, QString("G01 U") + m_robotPage->ui->leU->text());});
+    connect(m_robotPage->ui->leV, &QLineEdit::returnPressed, this, [=](){RobotParameters[RbID].V = m_robotPage->ui->leV->text().toFloat();
+        emit Send(DeviceManager::ROBOT, QString("G01 V") + m_robotPage->ui->leV->text());});
 
-    RobotJogControls::bind(*ui,
+    RobotJogControls::bind(*m_robotPage->ui, ui->tRobot,
         [this] { return RobotParameters[RbID].Step; },
         [this](float step) { RobotParameters[RbID].Step = step; },
         [this](QChar axis, float step) { MoveRobot(QString(axis), step); },
         [this](QChar axis, float increment) { Jogging(axis, increment); });
-    connect(ui->leVelocity, &QLineEdit::returnPressed, this, &RobotWindow::UpdateVelocity);
-    connect(ui->leAccel, &QLineEdit::returnPressed, this, &RobotWindow::UpdateAccel);
-    connect(ui->leStartSpeed, &QLineEdit::returnPressed, this, &RobotWindow::UpdateStartSpeed);
-    connect(ui->leEndSpeed, &QLineEdit::returnPressed, this, &RobotWindow::UpdateEndSpeed);
-    connect(ui->leJerk, &QLineEdit::returnPressed, this, &RobotWindow::UpdateJerk);
+    connect(m_robotPage->ui->leVelocity, &QLineEdit::returnPressed, this, &RobotWindow::UpdateVelocity);
+    connect(m_robotPage->ui->leAccel, &QLineEdit::returnPressed, this, &RobotWindow::UpdateAccel);
+    connect(m_robotPage->ui->leStartSpeed, &QLineEdit::returnPressed, this, &RobotWindow::UpdateStartSpeed);
+    connect(m_robotPage->ui->leEndSpeed, &QLineEdit::returnPressed, this, &RobotWindow::UpdateEndSpeed);
+    connect(m_robotPage->ui->leJerk, &QLineEdit::returnPressed, this, &RobotWindow::UpdateJerk);
 
 }
 
@@ -2938,47 +2941,47 @@ void RobotWindow::InitEvents()
     // ------------ Jogging -----------
 
     //---------- End effector -----------
-    connect(ui->hsGripperAngle, SIGNAL(valueChanged(int)), this, SLOT(AdjustGripperAngle(int)));
-    connect(ui->pbGrip, SIGNAL(clicked(bool)), this, SLOT(Grip()));
-    for (auto* button : {ui->pbPump, ui->pbPumpX3})
+    connect(m_robotPage->ui->hsGripperAngle, SIGNAL(valueChanged(int)), this, SLOT(AdjustGripperAngle(int)));
+    connect(m_robotPage->ui->pbGrip, SIGNAL(clicked(bool)), this, SLOT(Grip()));
+    for (auto* button : {m_robotPage->ui->pbPump, m_robotPage->ui->pbPumpX3})
         connect(button, &QPushButton::clicked, this, [this](bool confirmed) { SetPump(!confirmed); });
-    connect(ui->pbLaser, SIGNAL(clicked(bool)), this, SLOT(SetLaser(bool)));
+    connect(m_robotPage->ui->pbLaser, SIGNAL(clicked(bool)), this, SLOT(SetLaser(bool)));
 
     //----- Delta X 3 IO -----
-    connect(ui->cbX3D0, SIGNAL(clicked(bool)), this, SLOT(SetOutputX3(bool)));
-    connect(ui->cbX3D1, SIGNAL(clicked(bool)), this, SLOT(SetOutputX3(bool)));
-    connect(ui->cbX3D2, SIGNAL(clicked(bool)), this, SLOT(SetOutputX3(bool)));
-    connect(ui->cbX3D3, SIGNAL(clicked(bool)), this, SLOT(SetOutputX3(bool)));
+    connect(m_robotPage->ui->cbX3D0, SIGNAL(clicked(bool)), this, SLOT(SetOutputX3(bool)));
+    connect(m_robotPage->ui->cbX3D1, SIGNAL(clicked(bool)), this, SLOT(SetOutputX3(bool)));
+    connect(m_robotPage->ui->cbX3D2, SIGNAL(clicked(bool)), this, SLOT(SetOutputX3(bool)));
+    connect(m_robotPage->ui->cbX3D3, SIGNAL(clicked(bool)), this, SLOT(SetOutputX3(bool)));
 
-    connect(ui->pbReadI0X3, SIGNAL(clicked()), this, SLOT(GetInputX3()));
-    connect(ui->pbReadI1X3, SIGNAL(clicked()), this, SLOT(GetInputX3()));
-    connect(ui->pbReadI2X3, SIGNAL(clicked()), this, SLOT(GetInputX3()));
-    connect(ui->pbReadI3X3, SIGNAL(clicked()), this, SLOT(GetInputX3()));
-    connect(ui->pbReadA0X3, SIGNAL(clicked()), this, SLOT(GetInputX3()));
-    connect(ui->pbReadA1X3, SIGNAL(clicked()), this, SLOT(GetInputX3()));
+    connect(m_robotPage->ui->pbReadI0X3, SIGNAL(clicked()), this, SLOT(GetInputX3()));
+    connect(m_robotPage->ui->pbReadI1X3, SIGNAL(clicked()), this, SLOT(GetInputX3()));
+    connect(m_robotPage->ui->pbReadI2X3, SIGNAL(clicked()), this, SLOT(GetInputX3()));
+    connect(m_robotPage->ui->pbReadI3X3, SIGNAL(clicked()), this, SLOT(GetInputX3()));
+    connect(m_robotPage->ui->pbReadA0X3, SIGNAL(clicked()), this, SLOT(GetInputX3()));
+    connect(m_robotPage->ui->pbReadA1X3, SIGNAL(clicked()), this, SLOT(GetInputX3()));
 
     //----- Delta X S IO -----
-    connect(ui->cbD0, SIGNAL(clicked(bool)), this, SLOT(SetOnOffOutput(bool)));
-    connect(ui->cbD1, SIGNAL(clicked(bool)), this, SLOT(SetOnOffOutput(bool)));
-    connect(ui->cbD2, SIGNAL(clicked(bool)), this, SLOT(SetOnOffOutput(bool)));
-    connect(ui->cbD3, SIGNAL(clicked(bool)), this, SLOT(SetOnOffOutput(bool)));
-    connect(ui->cbD4, SIGNAL(clicked(bool)), this, SLOT(SetOnOffOutput(bool)));
-    connect(ui->cbD5, SIGNAL(clicked(bool)), this, SLOT(SetOnOffOutput(bool)));
-    connect(ui->cbD6, SIGNAL(clicked(bool)), this, SLOT(SetOnOffOutput(bool)));
-    connect(ui->cbD7, SIGNAL(clicked(bool)), this, SLOT(SetOnOffOutput(bool)));
+    connect(m_robotPage->ui->cbD0, SIGNAL(clicked(bool)), this, SLOT(SetOnOffOutput(bool)));
+    connect(m_robotPage->ui->cbD1, SIGNAL(clicked(bool)), this, SLOT(SetOnOffOutput(bool)));
+    connect(m_robotPage->ui->cbD2, SIGNAL(clicked(bool)), this, SLOT(SetOnOffOutput(bool)));
+    connect(m_robotPage->ui->cbD3, SIGNAL(clicked(bool)), this, SLOT(SetOnOffOutput(bool)));
+    connect(m_robotPage->ui->cbD4, SIGNAL(clicked(bool)), this, SLOT(SetOnOffOutput(bool)));
+    connect(m_robotPage->ui->cbD5, SIGNAL(clicked(bool)), this, SLOT(SetOnOffOutput(bool)));
+    connect(m_robotPage->ui->cbD6, SIGNAL(clicked(bool)), this, SLOT(SetOnOffOutput(bool)));
+    connect(m_robotPage->ui->cbD7, SIGNAL(clicked(bool)), this, SLOT(SetOnOffOutput(bool)));
 
-    connect(ui->cbDx, SIGNAL(clicked(bool)), this, SLOT(SetOnOffOutput(bool)));
-    connect(ui->cbRx, SIGNAL(clicked(bool)), this, SLOT(SetOnOffOutput(bool)));
+    connect(m_robotPage->ui->cbDx, SIGNAL(clicked(bool)), this, SLOT(SetOnOffOutput(bool)));
+    connect(m_robotPage->ui->cbRx, SIGNAL(clicked(bool)), this, SLOT(SetOnOffOutput(bool)));
 
-    connect(ui->pbReadI0, SIGNAL(clicked()), this, SLOT(RequestValueInput()));
-    connect(ui->pbReadI1, SIGNAL(clicked()), this, SLOT(RequestValueInput()));
-    connect(ui->pbReadI2, SIGNAL(clicked()), this, SLOT(RequestValueInput()));
-    connect(ui->pbReadI3, SIGNAL(clicked()), this, SLOT(RequestValueInput()));
-    connect(ui->pbReadIx, SIGNAL(clicked()), this, SLOT(RequestValueInput()));
+    connect(m_robotPage->ui->pbReadI0, SIGNAL(clicked()), this, SLOT(RequestValueInput()));
+    connect(m_robotPage->ui->pbReadI1, SIGNAL(clicked()), this, SLOT(RequestValueInput()));
+    connect(m_robotPage->ui->pbReadI2, SIGNAL(clicked()), this, SLOT(RequestValueInput()));
+    connect(m_robotPage->ui->pbReadI3, SIGNAL(clicked()), this, SLOT(RequestValueInput()));
+    connect(m_robotPage->ui->pbReadIx, SIGNAL(clicked()), this, SLOT(RequestValueInput()));
 
-    connect(ui->pbReadA0, SIGNAL(clicked()), this, SLOT(RequestValueInput()));
-    connect(ui->pbReadA1, SIGNAL(clicked()), this, SLOT(RequestValueInput()));
-    connect(ui->pbReadAx, SIGNAL(clicked()), this, SLOT(RequestValueInput()));
+    connect(m_robotPage->ui->pbReadA0, SIGNAL(clicked()), this, SLOT(RequestValueInput()));
+    connect(m_robotPage->ui->pbReadA1, SIGNAL(clicked()), this, SLOT(RequestValueInput()));
+    connect(m_robotPage->ui->pbReadAx, SIGNAL(clicked()), this, SLOT(RequestValueInput()));
 
 
 
@@ -3122,36 +3125,6 @@ void RobotWindow::InitEvents()
 
 
 
-}
-
-void RobotWindow::DisablePositionUpdatingEvents()
-{
-    ui->leX->blockSignals(true);
-    ui->leY->blockSignals(true);
-    ui->leZ->blockSignals(true);
-    ui->leW->blockSignals(true);
-    ui->leU->blockSignals(true);
-    ui->leV->blockSignals(true);
-
-    ui->leVelocity->blockSignals(true);
-    ui->leAccel->blockSignals(true);
-    ui->leStartSpeed->blockSignals(true);
-    ui->leEndSpeed->blockSignals(true);
-}
-
-void RobotWindow::EnablePositionUpdatingEvents()
-{
-    ui->leX->blockSignals(false);
-    ui->leY->blockSignals(false);
-    ui->leZ->blockSignals(false);
-    ui->leW->blockSignals(false);
-    ui->leU->blockSignals(false);
-    ui->leV->blockSignals(false);  
-
-    ui->leVelocity->blockSignals(false);
-    ui->leAccel->blockSignals(false);
-    ui->leStartSpeed->blockSignals(false);
-    ui->leEndSpeed->blockSignals(false);
 }
 
 
@@ -3570,9 +3543,9 @@ void RobotWindow::ChangeSelectedEditorThread(int id)
 
 void RobotWindow::SetRobotState(bool isHold)
 {
-    if (isHold && ui->cbRobotModel->currentText() == "Delta X 2") {
-        const QSignalBlocker blocker(ui->tbDisableRobot);
-        ui->tbDisableRobot->setChecked(false);
+    if (isHold && m_robotPage->ui->cbRobotModel->currentText() == "Delta X 2") {
+        const QSignalBlocker blocker(m_robotPage->ui->tbDisableRobot);
+        m_robotPage->ui->tbDisableRobot->setChecked(false);
         statusBar()->showMessage(tr("Use Home to enable the motors on this Delta X 2 firmware."), 8000);
         return;
     }
@@ -3740,14 +3713,14 @@ bool RobotWindow::requestRobotAutoConnect(QString* error)
             *error = invoked ? nestedError : QStringLiteral("could not access the robot connection UI");
         return invoked && result;
     }
-    if (!ui || !ui->pbConnectRobot || !ui->cbSelectedRobot) {
+    if (!ui || !m_robotPage->ui->pbConnectRobot || !m_robotPage->ui->cbSelectedRobot) {
         if (error)
             *error = QStringLiteral("robot connection controls are unavailable");
         return false;
     }
     if (robotConnected())
         return true;
-    const QString robotId = ui->cbSelectedRobot->currentText().trimmed();
+    const QString robotId = m_robotPage->ui->cbSelectedRobot->currentText().trimmed();
     if (robotId.isEmpty() || m_removedSerialDevices.contains(robotId)) {
         if (error)
             *error = QStringLiteral("no robot is selected");
@@ -3875,12 +3848,12 @@ bool RobotWindow::startGScript(int workerIndex, const QString& source,
         if (!queued) m_pendingGScriptStarts.remove(index);
     });
 
-    const QString selectedRobot = ui->cbSelectedRobot->currentText();
+    const QString selectedRobot = m_robotPage->ui->cbSelectedRobot->currentText();
     const QString targetRobot = m_programTarget
         ? m_programTarget->currentData().toString() : selectedRobot;
     const auto height = VariableManager::instance().getVarScoped(ProjectName, targetRobot + ".Position.Z");
     const bool needsHomeWarning = targetRobot == selectedRobot
-        ? robotConnected() && ui->leZ->text().toFloat() > -200
+        ? robotConnected() && m_robotPage->ui->leZ->text().toFloat() > -200
         : m_onlineDevices.contains(targetRobot) && height.isValid() && height.toFloat() > -200;
     if (!allowUnhomed && needsHomeWarning) {
         if (!interactive) {
@@ -4725,24 +4698,24 @@ void RobotWindow::LoadRobotSettings()
     isLoadingSettings = true;
     
     // Load robot model and DOF settings for the currently selected robot
-    int currentRobotId = ui->cbSelectedRobot->currentIndex();
+    int currentRobotId = m_robotPage->ui->cbSelectedRobot->currentIndex();
     QString robotPrefix = ProjectName + ".robot" + QString::number(currentRobotId);
     
     // Load robot model
     int savedModelIndex = VariableManager::instance().getVar(robotPrefix + ".Model", 0).toInt();
-    if (savedModelIndex >= 0 && savedModelIndex < ui->cbRobotModel->count())
+    if (savedModelIndex >= 0 && savedModelIndex < m_robotPage->ui->cbRobotModel->count())
     {
-        const QSignalBlocker blocker(ui->cbRobotModel);
-        ui->cbRobotModel->setCurrentIndex(savedModelIndex);
+        const QSignalBlocker blocker(m_robotPage->ui->cbRobotModel);
+        m_robotPage->ui->cbRobotModel->setCurrentIndex(savedModelIndex);
         // Apply model changes without saving again
         ChangeRobotModel(savedModelIndex);
     }
     
     // Load robot DOF
     int savedDOFIndex = VariableManager::instance().getVar(robotPrefix + ".DOF", 0).toInt();
-    if (savedDOFIndex >= 0 && savedDOFIndex < ui->cbRobotDOF->count())
+    if (savedDOFIndex >= 0 && savedDOFIndex < m_robotPage->ui->cbRobotDOF->count())
     {
-        ui->cbRobotDOF->setCurrentIndex(savedDOFIndex);
+        m_robotPage->ui->cbRobotDOF->setCurrentIndex(savedDOFIndex);
     }
     
     // Reset flag after loading
@@ -4954,7 +4927,7 @@ void RobotWindow::SaveGeneralSettings(QSettings *setting)
     {
         setting->setValue("ComName", DeviceManagerInstance->Robots.at(i)->GetSerialPortName());
         setting->setValue("DefaultBaudrate", DeviceManagerInstance->Robots.at(i)->GetSerialPortBaudrate());
-        setting->setValue("RobotModel", ui->cbRobotModel->currentText());
+        setting->setValue("RobotModel", m_robotPage->ui->cbRobotModel->currentText());
         setting->setValue("RobotState", DeviceManagerInstance->Robots.at(i)->IsOpen());
     }
 
@@ -5098,7 +5071,7 @@ void RobotWindow::InitDefaultValue()
     changeFontSize(m_programCodePage->ui->cbGScriptEditorZoom->currentIndex());
     markGcodeEditorClean();
 
-    ChangeRobotModel(ui->cbRobotModel->currentIndex());
+    ChangeRobotModel(m_robotPage->ui->cbRobotModel->currentIndex());
     //------ Hide UI ----
     m_visionPage->ui->fCapturingImages->setVisible(false);
     m_visionPage->ui->lwImageList->setVisible(false);
@@ -5729,10 +5702,10 @@ void RobotWindow::ActiveWidgetByName(QString type, QString name, QString action)
         {
             qDebug() << "Checking QRadioButton:" << name;
             logProjectActivity(QString("Successfully checked QRadioButton: %1").arg(name));
-            if (RobotJogControls::isPreset(*ui, button)) {
+            if (RobotJogControls::isPreset(*m_robotPage->ui, button)) {
                 // A displayed hold preset may not be the stored step. Honor
                 // an explicit browser selection even when it looks selected.
-                RobotJogControls::displayStep(*ui, RobotParameters[RbID].Step);
+                RobotJogControls::displayStep(*m_robotPage->ui, RobotParameters[RbID].Step);
             }
             button->setChecked(true);
             buttonFound = true;
@@ -6005,7 +5978,7 @@ void RobotWindow::GetDeviceInfo(QString json)
         updateConnectionSummary(transportDevice, com_name);
     QString prefix = devicePrefix;
 
-    if (device == "robot" && id == ui->cbSelectedRobot->currentIndex())
+    if (device == "robot" && id == m_robotPage->ui->cbSelectedRobot->currentIndex())
     {
         m_selectedRobotConnected = state == QStringLiteral("open");
         updateHomeAvailability();
@@ -6035,13 +6008,13 @@ void RobotWindow::GetDeviceInfo(QString json)
 
         if (state == "open")
         {
-            ui->pbConnectRobot->setText("Disconnect");
-            ui->pbConnectRobot->setEnabled(true);
+            m_robotPage->ui->pbConnectRobot->setText("Disconnect");
+            m_robotPage->ui->pbConnectRobot->setEnabled(true);
         }
         else
         {
-            ui->pbConnectRobot->setText("Connect");
-            ui->pbConnectRobot->setEnabled(true);
+            m_robotPage->ui->pbConnectRobot->setText("Connect");
+            m_robotPage->ui->pbConnectRobot->setEnabled(true);
         }
 
 
@@ -6435,17 +6408,17 @@ void RobotWindow::ConnectRobot()
     if (m_reconnectingRobot == selectedDeviceName(DeviceManager::ROBOT))
         return;
     try {
-    if (ui->tbAutoScanRobot->isChecked() == true)
+    if (m_robotPage->ui->tbAutoScanRobot->isChecked() == true)
     {
         OpenLoadingPopup();
-            const auto robot = ui->cbSelectedRobot->currentText();
-            emit ChangeDeviceState(robot, ui->pbConnectRobot->text() == "Connect", "auto", savedSerialBaudrate(robot));
+            const auto robot = m_robotPage->ui->cbSelectedRobot->currentText();
+            emit ChangeDeviceState(robot, m_robotPage->ui->pbConnectRobot->text() == "Connect", "auto", savedSerialBaudrate(robot));
         return;
     }
 
-        if (ui->pbConnectRobot->text() != "Connect")
+        if (m_robotPage->ui->pbConnectRobot->text() != "Connect")
     {
-        emit ChangeDeviceState(ui->cbSelectedRobot->currentText(), false, "");
+        emit ChangeDeviceState(m_robotPage->ui->cbSelectedRobot->currentText(), false, "");
         return;
     }
 
@@ -6461,13 +6434,13 @@ void RobotWindow::ConnectRobot()
             QString address = QInputDialog::getText(nullptr, tr("Socket Address"), tr("IP:PORT"), QLineEdit::Normal, "127.0.0.1:8855", &ok2, Qt::Dialog | Qt::MSWindowsFixedSizeDialogHint);
             if (ok2 && !address.isEmpty())
             {
-                emit ChangeDeviceState(ui->cbSelectedRobot->currentText(), true, address);
+                emit ChangeDeviceState(m_robotPage->ui->cbSelectedRobot->currentText(), true, address);
             }
             return;
         }
     }
 
-        const QString robot = ui->cbSelectedRobot->currentText();
+        const QString robot = m_robotPage->ui->cbSelectedRobot->currentText();
         const QString comName = promptSerialPortPath(tr("Serial Connection"), robot);
         if (comName.isEmpty())
         {
@@ -6479,17 +6452,17 @@ void RobotWindow::ConnectRobot()
             return;
 
         // Disable button during connection attempt
-        ui->pbConnectRobot->setEnabled(false);
-        ui->pbConnectRobot->setText("Connecting...");
+        m_robotPage->ui->pbConnectRobot->setEnabled(false);
+        m_robotPage->ui->pbConnectRobot->setText("Connecting...");
 
         emit ChangeDeviceState(robot, true, comName, baudrateValue);
 
         // Re-enable button after a timeout (will be updated by device response)
         QTimer::singleShot(5000, this, [this]() {
-            if (ui->pbConnectRobot->text() == "Connecting...")
+            if (m_robotPage->ui->pbConnectRobot->text() == "Connecting...")
             {
-                ui->pbConnectRobot->setEnabled(true);
-                ui->pbConnectRobot->setText("Connect");
+                m_robotPage->ui->pbConnectRobot->setEnabled(true);
+                m_robotPage->ui->pbConnectRobot->setText("Connect");
                 QMessageBox::warning(this, tr("Connection Timeout"), 
                                     tr("Connection attempt timed out. Please try again."));
         }
@@ -6499,15 +6472,15 @@ void RobotWindow::ConnectRobot()
     {
         QMessageBox::critical(this, tr("Connection Error"), 
                              tr("An error occurred while connecting: %1").arg(e.what()));
-        ui->pbConnectRobot->setEnabled(true);
-        ui->pbConnectRobot->setText("Connect");
+        m_robotPage->ui->pbConnectRobot->setEnabled(true);
+        m_robotPage->ui->pbConnectRobot->setText("Connect");
     }
     catch (...)
     {
         QMessageBox::critical(this, tr("Connection Error"), 
                              tr("An unknown error occurred while connecting."));
-        ui->pbConnectRobot->setEnabled(true);
-        ui->pbConnectRobot->setText("Connect");
+        m_robotPage->ui->pbConnectRobot->setEnabled(true);
+        m_robotPage->ui->pbConnectRobot->setText("Connect");
     }
 }
 
@@ -6667,7 +6640,7 @@ void RobotWindow::ChangeSelectedRobot(int id)
                               Q_ARG(int, DeviceManager::ROBOT), Q_ARG(int, id));
     RbID = id;
     if (isRobotParametersValid())
-        RobotJogControls::displayStep(*ui, RobotParameters[RbID].Step);
+        RobotJogControls::displayStep(*m_robotPage->ui, RobotParameters[RbID].Step);
     m_selectedRobotConnected = false;
     updateHomeAvailability();
     updateRobotRecoveryControls();
@@ -6685,7 +6658,7 @@ void RobotWindow::ChangeRobotDOF(int id)
     // commands must never be emitted when the displayed axis count changes.
     if (!isLoadingSettings)
     {
-        int currentRobotId = ui->cbSelectedRobot->currentIndex();
+        int currentRobotId = m_robotPage->ui->cbSelectedRobot->currentIndex();
         QString robotPrefix = ProjectName + ".robot" + QString::number(currentRobotId);
         VariableManager::instance().updateVar(robotPrefix + ".DOF", id);
     }
@@ -6694,47 +6667,47 @@ void RobotWindow::ChangeRobotDOF(int id)
 void RobotWindow::ChangeRobotModel(int id)
 {
     updateHomeAvailability();
-    if (m_deviceCommandBroker && ui->cbSelectedRobot->currentIndex() >= 0)
+    if (m_deviceCommandBroker && m_robotPage->ui->cbSelectedRobot->currentIndex() >= 0)
     {
         const QString robot = selectedDeviceName(DeviceManager::ROBOT);
-        const QString model = ui->cbRobotModel->currentText();
+        const QString model = m_robotPage->ui->cbRobotModel->currentText();
         m_deviceCommandBroker->setDeltaX2Robot(robot, model == "Delta X 2");
         m_deviceCommandBroker->setRobotStateQuery(robot, model == "Delta X 2" || model == "Delta X 3");
     }
     QMetaObject::invokeMethod(DeviceManagerInstance, "SetRobotModel",
                               Qt::QueuedConnection,
-                              Q_ARG(int, ui->cbSelectedRobot->currentIndex()),
-                              Q_ARG(QString, ui->cbRobotModel->currentText()));
+                              Q_ARG(int, m_robotPage->ui->cbSelectedRobot->currentIndex()),
+                              Q_ARG(QString, m_robotPage->ui->cbRobotModel->currentText()));
 
     if (id == 0 || id == 1)
     {
-        ui->gbX1->setVisible(true);
-        ui->gbOutputXS->setVisible(false);
-        ui->gbInputXS->setVisible(false);
-        ui->gbOutputX3->setVisible(false);
-        ui->gbInputX3->setVisible(false);
+        m_robotPage->ui->gbX1->setVisible(true);
+        m_robotPage->ui->gbOutputXS->setVisible(false);
+        m_robotPage->ui->gbInputXS->setVisible(false);
+        m_robotPage->ui->gbOutputX3->setVisible(false);
+        m_robotPage->ui->gbInputX3->setVisible(false);
     }
     else if (id == 2)
     {
-        ui->gbX1->setVisible(false);
-        ui->gbOutputXS->setVisible(false);
-        ui->gbInputXS->setVisible(false);
-        ui->gbOutputX3->setVisible(true);
-        ui->gbInputX3->setVisible(true);
+        m_robotPage->ui->gbX1->setVisible(false);
+        m_robotPage->ui->gbOutputXS->setVisible(false);
+        m_robotPage->ui->gbInputXS->setVisible(false);
+        m_robotPage->ui->gbOutputX3->setVisible(true);
+        m_robotPage->ui->gbInputX3->setVisible(true);
     }
     else if (id == 3)
     {
-        ui->gbX1->setVisible(false);
-        ui->gbOutputXS->setVisible(true);
-        ui->gbInputXS->setVisible(true);
-        ui->gbOutputX3->setVisible(false);
-        ui->gbInputX3->setVisible(false);
+        m_robotPage->ui->gbX1->setVisible(false);
+        m_robotPage->ui->gbOutputXS->setVisible(true);
+        m_robotPage->ui->gbInputXS->setVisible(true);
+        m_robotPage->ui->gbOutputX3->setVisible(false);
+        m_robotPage->ui->gbInputX3->setVisible(false);
     }
     
     // Save robot model setting to VariableManager (only if not loading)
     if (!isLoadingSettings)
     {
-        int currentRobotId = ui->cbSelectedRobot->currentIndex();
+        int currentRobotId = m_robotPage->ui->cbSelectedRobot->currentIndex();
         QString robotPrefix = ProjectName + ".robot" + QString::number(currentRobotId);
         VariableManager::instance().updateVar(robotPrefix + ".Model", id);
     }
@@ -7286,7 +7259,7 @@ void RobotWindow::ReceiveHomePosition(float x, float y, float z, float w, float 
 
 void RobotWindow::UpdateVelocity()
 {
-    QString value = ui->leVelocity->text();
+    QString value = m_robotPage->ui->leVelocity->text();
     RobotParameters[RbID].Set("F", value.toFloat());
     UpdateVariable("F", value);
     emit Send(DeviceManager::ROBOT, QString("G01 F") + value);
@@ -7294,34 +7267,34 @@ void RobotWindow::UpdateVelocity()
 
 void RobotWindow::UpdateAccel()
 {
-    QString value = ui->leAccel->text();
+    QString value = m_robotPage->ui->leAccel->text();
     RobotParameters[RbID].Set("A", value.toFloat());
     UpdateVariable("A", value);
-    emit Send(DeviceManager::ROBOT, QString("M204 A") + ui->leAccel->text());
+    emit Send(DeviceManager::ROBOT, QString("M204 A") + m_robotPage->ui->leAccel->text());
 }
 
 void RobotWindow::UpdateStartSpeed()
 {
-    QString value = ui->leStartSpeed->text();
+    QString value = m_robotPage->ui->leStartSpeed->text();
     RobotParameters[RbID].Set("S", value.toFloat());
     UpdateVariable("S", value);
-    emit Send(DeviceManager::ROBOT, QString("M205 S") + ui->leStartSpeed->text());
+    emit Send(DeviceManager::ROBOT, QString("M205 S") + m_robotPage->ui->leStartSpeed->text());
 }
 
 void RobotWindow::UpdateEndSpeed()
 {
-    QString value = ui->leEndSpeed->text();
+    QString value = m_robotPage->ui->leEndSpeed->text();
     RobotParameters[RbID].Set("E", value.toFloat());
     UpdateVariable("E", value);
-    emit Send(DeviceManager::ROBOT, QString("G01 E") + ui->leEndSpeed->text());
+    emit Send(DeviceManager::ROBOT, QString("G01 E") + m_robotPage->ui->leEndSpeed->text());
 }
 
 void RobotWindow::UpdateJerk()
 {
-    QString value = ui->leJerk->text();
+    QString value = m_robotPage->ui->leJerk->text();
     RobotParameters[RbID].Set("J", value.toFloat());
     UpdateVariable("J", value);
-    emit Send(DeviceManager::ROBOT, QString("G01 J") + ui->leJerk->text());
+    emit Send(DeviceManager::ROBOT, QString("G01 J") + m_robotPage->ui->leJerk->text());
 }
 
 void RobotWindow::AdjustGripperAngle(int angle)
@@ -7329,34 +7302,34 @@ void RobotWindow::AdjustGripperAngle(int angle)
     emit Send(DeviceManager::ROBOT, QString("M360 E1"));
     emit Send(DeviceManager::ROBOT, QString("M03 S") + QString::number(angle * 5));
 
-	ui->lbGripperValue->setText(QString::number(angle * 5));
+	m_robotPage->ui->lbGripperValue->setText(QString::number(angle * 5));
 }
 
 void RobotWindow::Grip()
 {
     emit Send(DeviceManager::ROBOT, QString("M360 E1"));
-	if (ui->pbGrip->text() == "Grip")
+	if (m_robotPage->ui->pbGrip->text() == "Grip")
 	{
-		ui->pbGrip->setText("Release");
-        emit Send(DeviceManager::ROBOT, QString("M03 S") + ui->leGripperMax->text());
+		m_robotPage->ui->pbGrip->setText("Release");
+        emit Send(DeviceManager::ROBOT, QString("M03 S") + m_robotPage->ui->leGripperMax->text());
 
-		ui->hsGripperAngle->blockSignals(true);
-		ui->hsGripperAngle->setValue(ui->leGripperMax->text().toInt() / 5);
-		ui->hsGripperAngle->blockSignals(false);
+		m_robotPage->ui->hsGripperAngle->blockSignals(true);
+		m_robotPage->ui->hsGripperAngle->setValue(m_robotPage->ui->leGripperMax->text().toInt() / 5);
+		m_robotPage->ui->hsGripperAngle->blockSignals(false);
 		
-		ui->lbGripperValue->setText(ui->leGripperMax->text());
+		m_robotPage->ui->lbGripperValue->setText(m_robotPage->ui->leGripperMax->text());
 	}
 	else
 	{
-		ui->pbGrip->setText("Grip");
-        emit Send(DeviceManager::ROBOT, QString("M03 S") + ui->leGripperMin->text());
+		m_robotPage->ui->pbGrip->setText("Grip");
+        emit Send(DeviceManager::ROBOT, QString("M03 S") + m_robotPage->ui->leGripperMin->text());
 
-		ui->hsGripperAngle->blockSignals(true);
-		int vl = ui->leGripperMin->text().toInt() / 5;
-		ui->hsGripperAngle->setValue(vl);
-		ui->hsGripperAngle->blockSignals(false);
+		m_robotPage->ui->hsGripperAngle->blockSignals(true);
+		int vl = m_robotPage->ui->leGripperMin->text().toInt() / 5;
+		m_robotPage->ui->hsGripperAngle->setValue(vl);
+		m_robotPage->ui->hsGripperAngle->blockSignals(false);
 
-		ui->lbGripperValue->setText(ui->leGripperMin->text());
+		m_robotPage->ui->lbGripperValue->setText(m_robotPage->ui->leGripperMin->text());
 		
     }
 }
@@ -7412,56 +7385,7 @@ void RobotWindow::UpdateRobotPositionToUI()
         return; // Skip update if not ready
     }
     
-    RobotPara currentParams = getSafeRobotParameters();
-
-    DisablePositionUpdatingEvents();
-
-    if (!ui->leX->hasFocus())
-    {
-        ui->leX->setText(QString::number(currentParams.X));
-    }
-    if (!ui->leY->hasFocus())
-    {
-        ui->leY->setText(QString::number(currentParams.Y));
-    }
-    if (!ui->leZ->hasFocus())
-    {
-        ui->leZ->setText(QString::number(currentParams.Z));
-    }
-    if (!ui->leW->hasFocus())
-    {
-        ui->leW->setText(QString::number(currentParams.W));
-    }
-    if (!ui->leU->hasFocus())
-    {
-        ui->leU->setText(QString::number(currentParams.U));
-    }
-    if (!ui->leV->hasFocus())
-    {
-        ui->leV->setText(QString::number(currentParams.V));
-    }
-    if (!ui->leVelocity->hasFocus())
-    {
-        ui->leVelocity->setText(QString::number(currentParams.F));
-    }
-    if (!ui->leAccel->hasFocus())
-    {
-        ui->leAccel->setText(QString::number(currentParams.A));
-    }
-    if (!ui->leJerk->hasFocus())
-    {
-        ui->leJerk->setText(QString::number(currentParams.J));
-    }
-    if (!ui->leStartSpeed->hasFocus())
-    {
-        ui->leStartSpeed->setText(QString::number(currentParams.S));
-    }
-    if (!ui->leEndSpeed->hasFocus())
-    {
-        ui->leEndSpeed->setText(QString::number(currentParams.E));
-    }
-
-    EnablePositionUpdatingEvents();
+    m_robotPage->showMotion(getSafeRobotParameters());
 }
 
 void RobotWindow::updateVacuumControls()
@@ -7471,7 +7395,7 @@ void RobotWindow::updateVacuumControls()
         m_deviceCommandBroker->cellState() == "Ready" && m_reconnectingRobot != robot &&
         !m_deviceCommandBroker->needsReconnect(robot) && !m_deviceCommandBroker->pendingCommandCount(robot);
     const bool on = m_confirmedVacuum.value(robot);
-    for (auto* button : {ui->pbPump, ui->pbPumpX3}) {
+    for (auto* button : {m_robotPage->ui->pbPump, m_robotPage->ui->pbPumpX3}) {
         button->setChecked(on);
         button->setEnabled(available);
         button->setToolTip(!m_confirmedVacuum.contains(robot) ? tr("Vacuum: no confirmed command") :
@@ -7514,11 +7438,11 @@ void RobotWindow::SetOnOffOutput(bool result)
         QString outputName = widgetName.mid(2);
         if (outputName.indexOf("Dx") > -1)
         {
-            outputName = ui->leDx->text();
+            outputName = m_robotPage->ui->leDx->text();
         }
         if (outputName.indexOf("Rx") > -1)
         {
-            outputName = ui->leRx->text();
+            outputName = m_robotPage->ui->leRx->text();
         }
 
         if (result == true)
@@ -9395,15 +9319,15 @@ void RobotWindow::initInputValueLabels()
 {
     lbInputValues = new QList<QLabel*>();
 
-    lbInputValues->append(ui->lbI0Value);
-    lbInputValues->append(ui->lbI1Value);
-    lbInputValues->append(ui->lbI2Value);
-    lbInputValues->append(ui->lbI3Value);
-    lbInputValues->append(ui->lbIxValue);
+    lbInputValues->append(m_robotPage->ui->lbI0Value);
+    lbInputValues->append(m_robotPage->ui->lbI1Value);
+    lbInputValues->append(m_robotPage->ui->lbI2Value);
+    lbInputValues->append(m_robotPage->ui->lbI3Value);
+    lbInputValues->append(m_robotPage->ui->lbIxValue);
 
-    lbInputValues->append(ui->lbA0Value);
-    lbInputValues->append(ui->lbA1Value);
-    lbInputValues->append(ui->lbAxValue);
+    lbInputValues->append(m_robotPage->ui->lbA0Value);
+    lbInputValues->append(m_robotPage->ui->lbA1Value);
+    lbInputValues->append(m_robotPage->ui->lbAxValue);
 }
 
 void RobotWindow::openPositionVariableDialog()
@@ -9584,16 +9508,16 @@ void RobotWindow::ProcessJoystickButton(const QJoystickButtonEvent& event)
         switch (event.button)
         {
             case 1:
-                ui->cbD0->click();
+                m_robotPage->ui->cbD0->click();
                 break;
             case 2:
-                ui->cbDx->click();
+                m_robotPage->ui->cbDx->click();
                 break;
             case 9:
-                ui->pbHome->click();
+                m_robotPage->ui->pbHome->click();
                 break;
             case 4:
-                ui->tbStepZPlus->click();
+                m_robotPage->ui->tbStepZPlus->click();
                 break;
 
             case 5:
@@ -9604,7 +9528,7 @@ void RobotWindow::ProcessJoystickButton(const QJoystickButtonEvent& event)
                 break;
 
             case 6:
-                ui->tbStepZMinus->click();
+                m_robotPage->ui->tbStepZMinus->click();
                 break;
 
             case 7:
@@ -9626,16 +9550,16 @@ void RobotWindow::ProcessJoystickPOV(const QJoystickPOVEvent &event)
     switch (event.angle)
     {
         case 0:
-            ui->tbStepYPlus->click();
+            m_robotPage->ui->tbStepYPlus->click();
             break;
         case 90:
-            ui->tbStepXPlus->click();
+            m_robotPage->ui->tbStepXPlus->click();
             break;
         case 180:
-            ui->tbStepYMinus->click();
+            m_robotPage->ui->tbStepYMinus->click();
             break;
         case 270:
-            ui->tbStepXMinus->click();
+            m_robotPage->ui->tbStepXMinus->click();
             break;
     }
 }

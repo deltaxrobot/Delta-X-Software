@@ -1,9 +1,11 @@
 #include "ConveyorPage.h"
 #include "EncoderPage.h"
+#include "RobotPage.h"
 #include "ExternalDevicePage.h"
 #include "SliderPage.h"
 #include "ui_ConveyorPage.h"
 #include "ui_EncoderPage.h"
+#include "ui_RobotPage.h"
 #include "ui_ExternalDevicePage.h"
 #include "ui_SliderPage.h"
 
@@ -16,6 +18,7 @@
 #include <QSignalSpy>
 #include <QTest>
 #include <QTextEdit>
+#include <QVBoxLayout>
 
 class DevicePagesTest : public QObject
 {
@@ -35,6 +38,9 @@ class DevicePagesTest : public QObject
     void conveyorCustomCommandsAreRequested();
     void conveyorJogSpeedFollowsTheDirection_data();
     void conveyorJogSpeedFollowsTheDirection();
+    void robotFormKeepsNamesAndMargins();
+    void robotShowsMotion();
+    void robotKeepsTheFieldBeingTyped();
 };
 
 void DevicePagesTest::sliderFormKeepsNamesAndDefaults()
@@ -276,6 +282,101 @@ void DevicePagesTest::conveyorJogSpeedFollowsTheDirection()
     page.ui->leConveyorXSpeed->setText(field);
     QCOMPARE(page.setJogSpeed(direction), accepted);
     QCOMPARE(page.ui->leConveyorXSpeed->text(), result);
+}
+
+void DevicePagesTest::robotFormKeepsNamesAndMargins()
+{
+    QWidget window;
+    QWidget& tab = *new QWidget(&window);
+    tab.setObjectName("tRobot");
+    RobotPage page(&tab);
+    // RobotWindow, the panel layout, the jog controls and the tests find these by name.
+    for (const char* name : {"frame_12", "cbSelectedRobot", "pbConnectRobot", "pbHome", "tbDisableRobot",
+                             "tbStepXMinus", "tbStepXPlus", "tbStepYMinus", "tbStepYPlus", "tbStepZMinus",
+                             "tbStepZPlus", "rb01", "rb100", "rb1000", "leX", "leY", "leZ", "leJerk",
+                             "cbRobotDOF", "cbRobotModel", "wgJoggingScrollWidget", "frame_22", "scrollArea_2"})
+        QVERIFY2(tab.findChild<QWidget*>(name), name);
+    QCOMPARE(tab.objectName(), QString("tRobot"));
+    QCOMPARE(tab.layout(), page.ui->verticalLayout_4);
+    QCOMPARE(tab.layout()->contentsMargins(), QMargins(0, 0, 0, 0));
+    // A layout with no margins of its own takes the form default.
+    QCOMPARE(page.ui->gridLayout_56->contentsMargins(), QMargins(11, 11, 11, 11));
+    QCOMPARE(page.ui->gridLayout_56->spacing(), 6);
+}
+
+namespace
+{
+QList<QLineEdit*> motionFields(const Ui::RobotPage& ui)
+{
+    return {ui.leX,        ui.leY,     ui.leZ,  ui.leW,          ui.leU,        ui.leV,
+            ui.leVelocity, ui.leAccel, ui.leJerk, ui.leStartSpeed, ui.leEndSpeed};
+}
+} // namespace
+
+void DevicePagesTest::robotShowsMotion()
+{
+    QWidget tab;
+    RobotPage page(&tab);
+    QList<QLineEdit*> fields = motionFields(*page.ui);
+    fields.removeOne(page.ui->leJerk); // Jerk was never quiet while written; it has no listener.
+    QList<QSharedPointer<QSignalSpy>> spies;
+    for (auto* field : fields)
+        spies << QSharedPointer<QSignalSpy>::create(field, &QLineEdit::textChanged);
+
+    RobotPara robot;
+    robot.X = 12.5f;
+    robot.Y = -40;
+    robot.Z = -310.25f;
+    robot.W = 1;
+    robot.U = 2;
+    robot.V = 3;
+    robot.F = 250;
+    robot.A = 1500;
+    robot.J = 300000;
+    robot.S = 20;
+    robot.E = 30;
+    page.showMotion(robot);
+
+    const QStringList expected{"12.5", "-40", "-310.25", "1", "2", "3", "250", "1500", "300000", "20", "30"};
+    const QList<QLineEdit*> all = motionFields(*page.ui);
+    for (int i = 0; i < all.size(); ++i)
+        QCOMPARE(all[i]->text(), expected[i]);
+    for (const auto& spy : spies)
+        QCOMPARE(spy->count(), 0);
+    // The fields send again once the readout is written.
+    for (auto* field : all) {
+        QVERIFY2(!field->signalsBlocked(), qPrintable(field->objectName()));
+        QSignalSpy typed(field, &QLineEdit::textChanged);
+        field->setText("7");
+        QCOMPARE(typed.count(), 1);
+    }
+}
+
+void DevicePagesTest::robotKeepsTheFieldBeingTyped()
+{
+    QWidget window;
+    auto* tab = new QWidget(&window);
+    auto* layout = new QVBoxLayout(&window);
+    layout->addWidget(tab);
+    RobotPage page(tab);
+    window.show();
+    window.activateWindow();
+    QVERIFY(QTest::qWaitForWindowActive(&window));
+    const QList<QLineEdit*> all = motionFields(*page.ui);
+    for (auto* typing : all) {
+        for (auto* field : all)
+            field->setText("typed");
+        typing->setFocus();
+        QTRY_VERIFY(typing->hasFocus());
+        RobotPara robot;
+        page.showMotion(robot);
+        for (auto* field : all) {
+            if (field == typing)
+                QCOMPARE(field->text(), QString("typed"));
+            else
+                QVERIFY2(field->text() != "typed", qPrintable(field->objectName()));
+        }
+    }
 }
 
 QTEST_MAIN(DevicePagesTest)

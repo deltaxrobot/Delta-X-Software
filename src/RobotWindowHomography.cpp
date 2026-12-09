@@ -7,6 +7,8 @@
 #include "ui_RobotWindow.h"
 #include "VisionPage.h"
 #include "ui_VisionPage.h"
+#include "RobotPage.h"
+#include "ui_RobotPage.h"
 
 #include <utility>
 
@@ -93,7 +95,7 @@ void RobotWindow::openDetectorXYCalibration()
     host.close = [this] { closeDetectorXYCalibration(); };
     auto* editor = m_detectorXYEditor = new XYCalibrationEditor(pane, method, host);
     connect(m_cellSupervisor, &CellSupervisor::ActiveOwnersChanged, editor, &XYCalibrationEditor::refresh);
-    connect(ui->cbSelectedRobot, &QComboBox::currentIndexChanged, editor,
+    connect(m_robotPage->ui->cbSelectedRobot, &QComboBox::currentIndexChanged, editor,
             &XYCalibrationEditor::robotSelectionChanged);
     connect(m_deviceCommandBroker, &DeviceCommandBroker::QueueDepthChanged, editor,
             [editor](const QString& device) { if (device == "robot0") editor->refresh(); });

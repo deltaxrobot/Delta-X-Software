@@ -1,5 +1,5 @@
 #include "RobotJogControls.h"
-#include "ui_RobotWindow.h"
+#include "ui_RobotPage.h"
 
 #include <QApplication>
 #include <QAbstractSpinBox>
@@ -20,8 +20,8 @@ constexpr int holdDelayMs = 300;
 class JogGesture final : public QObject
 {
 public:
-    JogGesture(Ui::RobotWindow& ui, RobotJogControls::Move step, RobotJogControls::Move hold)
-        : QObject(ui.tRobot), stepMove(std::move(step)), holdMove(std::move(hold)),
+    JogGesture(Ui::RobotPage& ui, QWidget* tab, RobotJogControls::Move step, RobotJogControls::Move hold)
+        : QObject(tab), stepMove(std::move(step)), holdMove(std::move(hold)),
           directions{{ui.tbStepXMinus, ui.tbStepXPlus, ui.tbStepYMinus,
                       ui.tbStepYPlus, ui.tbStepZMinus, ui.tbStepZPlus}}
     {
@@ -155,21 +155,21 @@ private:
 
 struct Preset { QRadioButton* button; float step; };
 
-std::array<Preset, 7> presets(const Ui::RobotWindow& ui)
+std::array<Preset, 7> presets(const Ui::RobotPage& ui)
 {
     return {{{ui.rb01, 0.1f}, {ui.rb05, 0.5f}, {ui.rb10, 1.0f}, {ui.rb50, 5.0f},
              {ui.rb100, 10.0f}, {ui.rb500, 50.0f}, {ui.rb1000, 100.0f}}};
 }
 }
 
-bool RobotJogControls::isPreset(const Ui::RobotWindow& ui, const QAbstractButton* button)
+bool RobotJogControls::isPreset(const Ui::RobotPage& ui, const QAbstractButton* button)
 {
     for (auto preset : presets(ui))
         if (preset.button == button) return true;
     return false;
 }
 
-void RobotJogControls::displayStep(Ui::RobotWindow& ui, float step)
+void RobotJogControls::displayStep(Ui::RobotPage& ui, float step)
 {
     for (auto preset : presets(ui)) {
         if (preset.step == step) {
@@ -189,11 +189,11 @@ void RobotJogControls::displayStep(Ui::RobotWindow& ui, float step)
     }
 }
 
-void RobotJogControls::bind(Ui::RobotWindow& ui, std::function<float()> readStep,
+void RobotJogControls::bind(Ui::RobotPage& ui, QWidget* tab, std::function<float()> readStep,
                             std::function<void(float)> writeStep, Move stepMove, Move holdMove)
 {
     for (auto preset : presets(ui)) {
-        QObject::connect(preset.button, &QAbstractButton::toggled, ui.tRobot,
+        QObject::connect(preset.button, &QAbstractButton::toggled, tab,
                          [writeStep, preset](bool checked) { if (checked) writeStep(preset.step); });
     }
     struct Axis { char name; QToolButton* minus; QToolButton* plus; };
@@ -207,11 +207,11 @@ void RobotJogControls::bind(Ui::RobotWindow& ui, std::function<float()> readStep
         displayStep(ui, distance);
         stepMove(axis, sign * distance);
     };
-    auto* gesture = new JogGesture(ui, step, std::move(holdMove));
+    auto* gesture = new JogGesture(ui, tab, step, std::move(holdMove));
     // Native shortcuts, accessibility actions and programmatic clicks are discrete steps.
     for (const auto& axis : stepAxes) {
         const QChar name = QLatin1Char(axis.name);
-        QObject::connect(axis.minus, &QAbstractButton::clicked, ui.tRobot, [gesture, step, name] { if (!gesture->busy()) step(name, -1.f); });
-        QObject::connect(axis.plus, &QAbstractButton::clicked, ui.tRobot, [gesture, step, name] { if (!gesture->busy()) step(name, 1.f); });
+        QObject::connect(axis.minus, &QAbstractButton::clicked, tab, [gesture, step, name] { if (!gesture->busy()) step(name, -1.f); });
+        QObject::connect(axis.plus, &QAbstractButton::clicked, tab, [gesture, step, name] { if (!gesture->busy()) step(name, 1.f); });
     }
 }

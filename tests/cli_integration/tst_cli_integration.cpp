@@ -44,6 +44,8 @@
 #include "ui_EncoderPage.h"
 #include "ConveyorPage.h"
 #include "ui_ConveyorPage.h"
+#include "RobotPage.h"
+#include "ui_RobotPage.h"
 #include "PluginExtensionRegistry.h"
 #include "DeltaXGScriptProvider.h"
 #include "VariableManager.h"
@@ -91,7 +93,7 @@ static void verifyProjectRunStop(QTabWidget* tabs, RobotWindow* a, RobotWindow* 
     QVERIFY(controllerA.listen(QHostAddress::LocalHost));
     QVERIFY(controllerB.listen(QHostAddress::LocalHost));
     const auto connectRobot = [](RobotWindow* project, int id, QTcpServer& controller, QTcpSocket*& peer) {
-        project->ui->cbSelectedRobot->setCurrentIndex(id);
+        project->m_robotPage->ui->cbSelectedRobot->setCurrentIndex(id);
         const QString device = QString("robot%1").arg(id);
         emit project->ChangeDeviceState(device, true, QString("127.0.0.1:%1").arg(controller.serverPort()), 115200);
         QTRY_VERIFY(controller.hasPendingConnections());
@@ -99,13 +101,13 @@ static void verifyProjectRunStop(QTabWidget* tabs, RobotWindow* a, RobotWindow* 
         QTRY_VERIFY(peer->canReadLine());
         QCOMPARE(peer->readLine().trimmed(), QByteArray("Position"));
         peer->write("0,0,-300\n");
-        QTRY_COMPARE(project->ui->leZ->text().toDouble(), -300.0);
+        QTRY_COMPARE(project->m_robotPage->ui->leZ->text().toDouble(), -300.0);
     };
     QTcpSocket *peerA = nullptr, *peerB = nullptr;
     connectRobot(a, 0, controllerA, peerA);
     connectRobot(b, 1, controllerB, peerB);
     QVERIFY(!QTest::currentTestFailed());
-    b->ui->cbSelectedRobot->setCurrentIndex(0); // Inspect a different device from B's saved target.
+    b->m_robotPage->ui->cbSelectedRobot->setCurrentIndex(0); // Inspect a different device from B's saved target.
     b->m_programCodePage->ui->cbProgramThreadID->setCurrentIndex(0);
     auto* runA = a->m_programCodePage->ui->pbExecuteGcodes;
     auto* runB = b->m_programCodePage->ui->pbExecuteGcodes;
@@ -794,6 +796,7 @@ private slots:
         RobotWindow window(nullptr, project);
         closeTestNetworkListeners(window);
         auto& ui = *window.ui;
+        auto& robotPageUi = *window.m_robotPage->ui;
         auto& conveyorUi = *window.m_conveyorPage->ui;
         auto& encoderUi = *window.m_encoderPage->ui;
         auto* dock = ui.DeviceTabManagerWidget;
@@ -846,7 +849,7 @@ private slots:
                 const auto typeIndex = devices.indexOf(id);
                 if (typeIndex >= 0) {
                     QCoreApplication::processEvents();
-                    const QList<QWidget*> headers{ui.frame_12, conveyorUi.frame_38, encoderUi.frame_40,
+                    const QList<QWidget*> headers{robotPageUi.frame_12, conveyorUi.frame_38, encoderUi.frame_40,
                                                    window.findChild<QWidget*>("frame_45"),
                                                    window.findChild<QWidget*>("frame_49")};
                     const auto* header = headers.at(typeIndex);
@@ -1167,7 +1170,7 @@ private slots:
             QTRY_VERIFY(peer->canReadLine());
             QCOMPARE(peer->readLine().trimmed(), QByteArray("Position"));
             peer->write("2,3,-300\n");
-            QTRY_COMPARE(window.ui->leZ->text().toDouble(), -300.);
+            QTRY_COMPARE(window.m_robotPage->ui->leZ->text().toDouble(), -300.);
         }
         const QVector<QPointF> marks{{10,10}, {80,10}, {80,70}, {10,70}};
         auto& vars = VariableManager::instance();
@@ -1186,7 +1189,7 @@ private slots:
                 auto* dialog = window.ui->tObjectDetecting->findChild<QWidget*>("detectorXYCalibration");
                 QVERIFY(dialog && dialog->isVisible() && !dialog->isWindow());
                 QVERIFY(!QApplication::activeModalWidget());
-                QVERIFY(window.ui->tbStepXPlus->isVisible());
+                QVERIFY(window.m_robotPage->ui->tbStepXPlus->isVisible());
                 const auto close = qScopeGuard([&] {
                     if (dialog->isVisible())
                         dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Cancel)->click();
@@ -1229,7 +1232,7 @@ private slots:
                         const auto yy = QString::number(marks[i].y() + 5);
                         if (peer) {
                             if (i == 0) {
-                                window.ui->tbStepXPlus->click();
+                                window.m_robotPage->ui->tbStepXPlus->click();
                                 QTRY_VERIFY(peer->canReadLine());
                                 QVERIFY(peer->readLine().startsWith("G01 X"));
                                 peer->write("Ok\n");
@@ -1566,7 +1569,7 @@ private slots:
         QVERIFY(broker->needsReconnect("robot0"));
         QTRY_VERIFY(!deviceRecover->isHidden());
         QCOMPARE(programRecover->text(), QString("Recover robot"));
-        QVERIFY(!window.ui->pbHome->isEnabled());
+        QVERIFY(!window.m_robotPage->ui->pbHome->isEnabled());
 
         const auto confirm = [&](QPushButton* button) {
             QTimer::singleShot(0, &window, [] {
@@ -1594,11 +1597,11 @@ private slots:
         QCOMPARE(recovered->readLine().trimmed(), QByteArray("Position"));
         recovered->write("Ok\n");
         QTest::qWait(50);
-        QVERIFY(!window.ui->pbHome->isEnabled());
+        QVERIFY(!window.m_robotPage->ui->pbHome->isEnabled());
         QCOMPARE(window.cellStateName(), QString("Faulted"));
         recovered->write("10,20,-300\n");
         QTRY_COMPARE(window.cellStateName(), QString("Ready"));
-        QTRY_VERIFY(window.ui->pbHome->isEnabled());
+        QTRY_VERIFY(window.m_robotPage->ui->pbHome->isEnabled());
         QVERIFY(!broker->needsReconnect("robot0"));
         QVERIFY(deviceRecover->isHidden());
         QCOMPARE(dispatched.size(), 2);
@@ -1635,7 +1638,7 @@ private slots:
         QCOMPARE(robot->readLine().trimmed(), QByteArray("Position"));
         robot->write("0,0,-300\n");
         QTRY_VERIFY(!broker->hasActiveCommand("robot0"));
-        QTRY_VERIFY(window.ui->pbHome->isEnabled());
+        QTRY_VERIFY(window.m_robotPage->ui->pbHome->isEnabled());
 
         QByteArrayList lines;
         const auto received = [robot, &lines](const QByteArray& line) {
@@ -1652,14 +1655,14 @@ private slots:
             return line.startsWith("G01 X10");
         }), lines.join(" | ").constData());
         QVERIFY(broker->needsReconnect("robot0"));
-        QVERIFY(!window.ui->pbHome->isEnabled());
+        QVERIFY(!window.m_robotPage->ui->pbHome->isEnabled());
         QVERIFY(deviceRecover->isHidden()); // being checked, not offered yet
 
         robot->write("Ok\n"); // the stopped move's late reply
         QTRY_VERIFY(received("DeltaState"));
         robot->write("Free\n");
         QTRY_VERIFY(!broker->needsReconnect("robot0"));
-        QTRY_VERIFY(window.ui->pbHome->isEnabled());
+        QTRY_VERIFY(window.m_robotPage->ui->pbHome->isEnabled());
         QVERIFY(deviceRecover->isHidden());
         QCOMPARE(window.cellStateName(), QString("Ready"));
         QVERIFY(!simulator.hasPendingConnections()); // never reconnected

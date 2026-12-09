@@ -10,6 +10,8 @@
 #include "ui_EncoderPage.h"
 #include "ConveyorPage.h"
 #include "ui_ConveyorPage.h"
+#include "RobotPage.h"
+#include "ui_RobotPage.h"
 #include "DevicePillBar.h"
 #include "CellScene.h"
 #include "SerialPortIdentity.h"
@@ -158,7 +160,7 @@ QString RobotWindow::promptSerialPortPath(const QString& dialogTitle, const QStr
 QComboBox* RobotWindow::deviceSelector(int type) const
 {
     switch (type) {
-    case DeviceManager::ROBOT: return ui->cbSelectedRobot;
+    case DeviceManager::ROBOT: return m_robotPage->ui->cbSelectedRobot;
     case DeviceManager::CONVEYOR: return m_conveyorPage->ui->cbSelectedConveyor;
     case DeviceManager::ENCODER: return m_encoderPage->ui->cbSelectedEncoder;
     case DeviceManager::SLIDER: return m_sliderPage->ui->cbSelectedSlider;
@@ -434,7 +436,7 @@ void RobotWindow::setupDeviceInventory()
         actions->popup(m_devicePills->mapToGlobal(position));
     });
     applyRemovedSerialDevicesToSelectors();
-    for (auto* combo : {ui->cbRobotModel, m_encoderPage->ui->cbEncoderType, m_encoderPage->ui->cbConveyorLinkToEncoder, m_conveyorPage->ui->cbConveyorType})
+    for (auto* combo : {m_robotPage->ui->cbRobotModel, m_encoderPage->ui->cbEncoderType, m_encoderPage->ui->cbConveyorLinkToEncoder, m_conveyorPage->ui->cbConveyorType})
         connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { refreshDeviceInventory(); });
     connect(m_encoderPage->ui->cbLinkToConveyorX, &QCheckBox::toggled, this, [this] { refreshDeviceInventory(); });
     refreshDeviceInventory();
@@ -461,7 +463,7 @@ void RobotWindow::selectInventoryDevice(const QString& id)
     updateConnectionSummary(id, port);
     switch (t) {
     case DeviceManager::ROBOT:
-        ui->pbConnectRobot->setText(action); break;
+        m_robotPage->ui->pbConnectRobot->setText(action); break;
     case DeviceManager::CONVEYOR:
         updateConveyorConnectionButton(); break;
     case DeviceManager::ENCODER:
@@ -479,7 +481,7 @@ void RobotWindow::updateConnectionSummary(const QString& id, const QString& port
 {
     const int type = typeFor(id);
     if (type < 0 || deviceSelector(type)->currentText() != id) return;
-    QLabel* const labels[] = {ui->lbComName, m_conveyorPage->ui->lbConveyorCOMName, m_encoderPage->ui->lbEncoderCOMname,
+    QLabel* const labels[] = {m_robotPage->ui->lbComName, m_conveyorPage->ui->lbConveyorCOMName, m_encoderPage->ui->lbEncoderCOMname,
                               m_sliderPage->ui->lbSliderCOMName, m_externalDevicePage->ui->lbExternalCOMName};
     auto* label = labels[type];
     const bool tcp = Device::IsTcpAddress(port);
@@ -508,8 +510,8 @@ void RobotWindow::refreshDeviceInventory()
             bool virtualDevice = false;
             if (t == DeviceManager::ROBOT) {
                 const auto model = vars.getVarScoped(ProjectName, id + ".Model");
-                if (model.isValid() && !ui->cbRobotModel->itemText(model.toInt()).isEmpty())
-                    modelName = ui->cbRobotModel->itemText(model.toInt());
+                if (model.isValid() && !m_robotPage->ui->cbRobotModel->itemText(model.toInt()).isEmpty())
+                    modelName = m_robotPage->ui->cbRobotModel->itemText(model.toInt());
             } else if (t == DeviceManager::CONVEYOR && vars.getVarScoped(ProjectName, id + ".ConveyorType").toInt() == 3) {
                 // Custom commands can address different devices. Only claim a
                 // single upstream transport when all configured commands agree.

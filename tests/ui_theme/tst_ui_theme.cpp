@@ -43,6 +43,7 @@
 #include "ui_MainWindow.h"
 #include "ui_RobotWindow.h"
 #include "ui_ConveyorPage.h"
+#include "ui_RobotPage.h"
 #include "ui_EncoderPage.h"
 #include "ui_ProgramCodePage.h"
 #include "ui_VisionPage.h"
@@ -279,7 +280,9 @@ class UiThemeTest : public QObject
         QMainWindow robot;
         Ui::RobotWindow robotUi;
         robotUi.setupUi(&robot);
-        RobotPanelLayout::setup(robotUi);
+        Ui::RobotPage robotForm;
+        robotForm.setupUi(robotUi.tRobot);
+        RobotPanelLayout::setup(robotForm, robotUi.tRobot, robotUi.twDevices);
         auto* tabs = robotUi.tRobot->findChild<QTabWidget*>("robotControlTabs");
         QVERIFY(tabs);
         QVERIFY(!tabs->cornerWidget()); // Phone access belongs to the project, not to one robot.
@@ -1094,6 +1097,8 @@ class UiThemeTest : public QObject
         QMainWindow window;
         Ui::RobotWindow ui;
         ui.setupUi(&window);
+        Ui::RobotPage robotForm;
+        robotForm.setupUi(ui.tRobot);
         new SliderPage(ui.SliderTab);
         new ExternalDevicePage(ui.MCUTab);
         new GeometryPage(ui.tPointTool);
@@ -1126,19 +1131,19 @@ class UiThemeTest : public QObject
                          button->property("preserveIconColors").toBool(),
                      qPrintable(button->objectName() + " has an unmanaged fixed-color icon"));
         }
-        QCOMPARE(ui.tbStepYMinus->maximumSize(), QSize(48, 48));
+        QCOMPARE(robotForm.tbStepYMinus->maximumSize(), QSize(48, 48));
         drawingCanvas->replacePaths({{{-20, -20}, {20, -20}, {20, 20}, {-20, 20}, {-20, -20}}});
         QCOMPARE(visionUi.wObjectDetecting->minimumHeight(), 0);
-        QCOMPARE(ui.wgJoggingScrollWidget->minimumHeight(), 0);
+        QCOMPARE(robotForm.wgJoggingScrollWidget->minimumHeight(), 0);
         QVERIFY(code.pbSaveGcode->maximumWidth() >= 30);
         QVERIFY(encoderUi.pbReadEncoder->maximumHeight() >= encoderUi.pbReadEncoder->sizeHint().height());
         window.resize(1600, 950);
         window.show();
         QCoreApplication::processEvents();
-        for (QToolButton* button : ui.frame_31->findChildren<QToolButton*>())
+        for (QToolButton* button : robotForm.frame_31->findChildren<QToolButton*>())
         {
-            QVERIFY2(ui.frame_31->rect().contains(
-                         QRect(button->mapTo(ui.frame_31, QPoint()), button->size())),
+            QVERIFY2(robotForm.frame_31->rect().contains(
+                         QRect(button->mapTo(robotForm.frame_31, QPoint()), button->size())),
                      qPrintable(button->objectName() + " clipped by jogging panel"));
             if (button->property("jogStep").toBool())
                 QCOMPARE(button->size(), QSize(48, 48));
@@ -1172,14 +1177,16 @@ class UiThemeTest : public QObject
         QMainWindow form;
         Ui::RobotWindow ui;
         ui.setupUi(&form);
-        RobotPanelLayout::setup(ui);
+        Ui::RobotPage robotForm;
+        robotForm.setupUi(ui.tRobot);
+        RobotPanelLayout::setup(robotForm, ui.tRobot, ui.twDevices);
         float configured = 10.0f;
         QList<QPair<QChar, float>> holds, steps;
         bool restoredAtStepDispatch = false;
-        RobotJogControls::bind(ui, [&] { return configured; },
+        RobotJogControls::bind(robotForm, ui.tRobot, [&] { return configured; },
             [&](float step) { configured = step; },
             [&](QChar axis, float step) {
-                restoredAtStepDispatch = ui.rb100->isChecked();
+                restoredAtStepDispatch = robotForm.rb100->isChecked();
                 steps.append({axis, step});
             },
             [&](QChar axis, float step) { holds.append({axis, step}); });
@@ -1190,11 +1197,11 @@ class UiThemeTest : public QObject
         panel->show();
         panel->activateWindow();
         QCoreApplication::processEvents();
-        QToolButton* const stepButtons[] = {ui.tbStepXMinus, ui.tbStepXPlus, ui.tbStepYMinus,
-            ui.tbStepYPlus, ui.tbStepZMinus, ui.tbStepZPlus};
+        QToolButton* const stepButtons[] = {robotForm.tbStepXMinus, robotForm.tbStepXPlus, robotForm.tbStepYMinus,
+            robotForm.tbStepYPlus, robotForm.tbStepZMinus, robotForm.tbStepZPlus};
         const QStringList names = {"tbStepXMinus", "tbStepXPlus", "tbStepYMinus", "tbStepYPlus",
                                    "tbStepZMinus", "tbStepZPlus"};
-        ui.rb100->click();
+        robotForm.rb100->click();
         for (int i = 0; i < 6; ++i) {
             auto* button = stepButtons[i];
             QCOMPARE(button->objectName(), names[i]);
@@ -1212,61 +1219,61 @@ class UiThemeTest : public QObject
             QCOMPARE(holds.size(), starts);
             QTRY_COMPARE(holds.size(), starts + 1);
             QCOMPARE(holds.last(), qMakePair(axis, i % 2 ? 1.f : -1.f));
-            QVERIFY(ui.rb100->isChecked());
+            QVERIFY(robotForm.rb100->isChecked());
             QCOMPARE(configured, 10.f);
             QTest::mouseRelease(button, Qt::LeftButton);
             QCOMPARE(holds.last(), qMakePair(axis, 0.f));
             QCOMPARE(steps.size(), before + 1);
         }
 
-        QTest::mousePress(ui.tbStepZPlus, Qt::LeftButton);
+        QTest::mousePress(robotForm.tbStepZPlus, Qt::LeftButton);
         QEvent cancel(QEvent::Leave);
-        QApplication::sendEvent(ui.tbStepZPlus, &cancel);
+        QApplication::sendEvent(robotForm.tbStepZPlus, &cancel);
         QTest::qWait(350);
-        QTest::mouseRelease(ui.tbStepZPlus, Qt::LeftButton);
+        QTest::mouseRelease(robotForm.tbStepZPlus, Qt::LeftButton);
         QCOMPARE(holds.size(), 12);
         QCOMPARE(steps.size(), 6);
-        QTest::mousePress(ui.tbStepXPlus, Qt::LeftButton);
+        QTest::mousePress(robotForm.tbStepXPlus, Qt::LeftButton);
         QTRY_COMPARE(holds.size(), 13);
         QEvent hide(QEvent::Hide);
-        QApplication::sendEvent(ui.tbStepXPlus, &hide);
+        QApplication::sendEvent(robotForm.tbStepXPlus, &hide);
         QCOMPARE(holds.last(), qMakePair(QChar('X'), 0.f));
-        QTest::mouseRelease(ui.tbStepXPlus, Qt::LeftButton);
+        QTest::mouseRelease(robotForm.tbStepXPlus, Qt::LeftButton);
         QCOMPARE(steps.size(), 6);
-        ui.tbStepXPlus->setFocus();
-        QTRY_COMPARE(QApplication::focusWidget(), ui.tbStepXPlus);
-        QTest::keyPress(ui.tbStepXPlus, Qt::Key_Space);
+        robotForm.tbStepXPlus->setFocus();
+        QTRY_COMPARE(QApplication::focusWidget(), robotForm.tbStepXPlus);
+        QTest::keyPress(robotForm.tbStepXPlus, Qt::Key_Space);
         QTRY_COMPARE(holds.size(), 15);
-        QTest::keyRelease(ui.tbStepXPlus, Qt::Key_Space);
+        QTest::keyRelease(robotForm.tbStepXPlus, Qt::Key_Space);
         QCOMPARE(holds.last(), qMakePair(QChar('X'), 0.f));
         QCOMPARE(steps.size(), 6);
-        QTest::keyClick(ui.tbStepXPlus, Qt::Key_PageDown);
+        QTest::keyClick(robotForm.tbStepXPlus, Qt::Key_PageDown);
         QCOMPARE(steps.last(), qMakePair(QChar('Z'), -10.f));
         // A real click reaches the window before the button; it must still step.
         {
             const int before = steps.size();
             const int holdsBefore = holds.size();
-            auto* window = ui.tbStepYPlus->window()->windowHandle();
+            auto* window = robotForm.tbStepYPlus->window()->windowHandle();
             QVERIFY(window);
-            const QPoint centre = ui.tbStepYPlus->mapTo(ui.tbStepYPlus->window(), ui.tbStepYPlus->rect().center());
+            const QPoint centre = robotForm.tbStepYPlus->mapTo(robotForm.tbStepYPlus->window(), robotForm.tbStepYPlus->rect().center());
             QTest::mousePress(window, Qt::LeftButton, {}, centre);
             QTest::mouseRelease(window, Qt::LeftButton, {}, centre);
             QCOMPARE(steps.size(), before + 1);
             QCOMPARE(steps.last(), qMakePair(QChar('Y'), 10.f));
             QCOMPARE(holds.size(), holdsBefore);
             // Releasing over another control cancels without a step.
-            const QPoint elsewhere = ui.tbStepZPlus->mapTo(ui.tbStepZPlus->window(), ui.tbStepZPlus->rect().center());
+            const QPoint elsewhere = robotForm.tbStepZPlus->mapTo(robotForm.tbStepZPlus->window(), robotForm.tbStepZPlus->rect().center());
             QTest::mousePress(window, Qt::LeftButton, {}, centre);
             QTest::mouseRelease(window, Qt::LeftButton, {}, elsewhere);
             QCOMPARE(steps.size(), before + 1);
         }
         configured = 2.5f;
-        ui.tbStepXPlus->click();
+        robotForm.tbStepXPlus->click();
         QCOMPARE(steps.last().second, 2.5f);
-        QToolButton* const rotaryMinus[] = {ui.pbSubRoll, ui.pbSubYaw, ui.pbSubPitch};
-        QToolButton* const rotaryPlus[] = {ui.pbPlusRoll, ui.pbPlusYaw, ui.pbPlusPitch};
+        QToolButton* const rotaryMinus[] = {robotForm.pbSubRoll, robotForm.pbSubYaw, robotForm.pbSubPitch};
+        QToolButton* const rotaryPlus[] = {robotForm.pbPlusRoll, robotForm.pbPlusYaw, robotForm.pbPlusPitch};
         for (int rotaryAxes : {0, 1, 2, 3}) {
-            ui.cbRobotDOF->setCurrentIndex(rotaryAxes);
+            robotForm.cbRobotDOF->setCurrentIndex(rotaryAxes);
             for (int i = 0; i < 3; ++i) {
                 const auto before = steps.size();
                 rotaryMinus[i]->click();
@@ -1293,31 +1300,37 @@ class UiThemeTest : public QObject
         QMainWindow form;
         Ui::RobotWindow ui;
         ui.setupUi(&form);
+        Ui::RobotPage robotForm;
+        robotForm.setupUi(ui.tRobot);
         UiTheme::prepareForm(&form);
-        QObject* inputParent = ui.pbReadI0X3->parent();
-        QObject* inputOptionParent = ui.cbToggle0X3->parent();
-        QSignalSpy homeCommands(ui.pbHome, &QToolButton::clicked);
-        QSignalSpy jogCommands(ui.tbStepYPlus, &QToolButton::pressed);
-        QSignalSpy outputCommands(ui.pbPumpX3, &QPushButton::clicked);
-        QSignalSpy dofCommands(ui.cbRobotDOF, qOverload<int>(&QComboBox::currentIndexChanged));
-        RobotPanelLayout::setup(ui);
-        RobotPanelLayout::setup(ui); // Idempotent; no duplicated pages/bindings.
-        QCOMPARE(ui.tbDisableRobot->toolButtonStyle(), Qt::ToolButtonIconOnly);
-        QCOMPARE(ui.tbDisableRobot->accessibleName(), QStringLiteral("Motor hold"));
-        const QIcon motorIcon = ui.tbDisableRobot->icon();
+        QObject* inputParent = robotForm.pbReadI0X3->parent();
+        QObject* inputOptionParent = robotForm.cbToggle0X3->parent();
+        QSignalSpy homeCommands(robotForm.pbHome, &QToolButton::clicked);
+        QSignalSpy jogCommands(robotForm.tbStepYPlus, &QToolButton::pressed);
+        QSignalSpy outputCommands(robotForm.pbPumpX3, &QPushButton::clicked);
+        QSignalSpy dofCommands(robotForm.cbRobotDOF, qOverload<int>(&QComboBox::currentIndexChanged));
+        RobotPanelLayout::setup(robotForm, ui.tRobot, ui.twDevices);
+        RobotPanelLayout::setup(robotForm, ui.tRobot, ui.twDevices); // Idempotent; no duplicated pages/bindings.
+        // Only the device page on show sets the dock width.
+        for (int index = 0; index < ui.twDevices->count(); ++index)
+            QCOMPARE(ui.twDevices->widget(index)->sizePolicy().horizontalPolicy(),
+                     index == ui.twDevices->currentIndex() ? QSizePolicy::Preferred : QSizePolicy::Ignored);
+        QCOMPARE(robotForm.tbDisableRobot->toolButtonStyle(), Qt::ToolButtonIconOnly);
+        QCOMPARE(robotForm.tbDisableRobot->accessibleName(), QStringLiteral("Motor hold"));
+        const QIcon motorIcon = robotForm.tbDisableRobot->icon();
         const auto released = motorIcon.pixmap(20, 20, QIcon::Normal, QIcon::Off);
         const auto held = motorIcon.pixmap(20, 20, QIcon::Normal, QIcon::On);
         QVERIFY(!released.isNull() && !held.isNull());
         QVERIFY(released.toImage() != held.toImage());
-        for (auto* button : {ui.tbStepXMinus, ui.tbStepXPlus, ui.tbStepYMinus,
-                             ui.tbStepYPlus, ui.tbStepZMinus, ui.tbStepZPlus}) {
+        for (auto* button : {robotForm.tbStepXMinus, robotForm.tbStepXPlus, robotForm.tbStepYMinus,
+                             robotForm.tbStepYPlus, robotForm.tbStepZMinus, robotForm.tbStepZPlus}) {
             QVERIFY(button->toolTip().contains("0.3 s"));
             QCOMPARE(button->accessibleDescription(), button->toolTip());
         }
         QCOMPARE(homeCommands.count(), 0);
         QCOMPARE(jogCommands.count(), 0);
         QCOMPARE(outputCommands.count(), 0);
-        for (auto* button : {ui.pbPump, ui.pbPumpX3}) {
+        for (auto* button : {robotForm.pbPump, robotForm.pbPumpX3}) {
             QSignalSpy transitions(button, &QPushButton::toggled);
             button->click();
             QVERIFY(!button->isChecked());
@@ -1329,9 +1342,9 @@ class UiThemeTest : public QObject
         }
         outputCommands.clear();
         QCOMPARE(dofCommands.count(), 0);
-        QCOMPARE(ui.pbReadI0X3->parent(), inputParent);
-        QCOMPARE(ui.cbToggle0X3->parent(), inputOptionParent);
-        QVERIFY(!ui.leW->isEnabled());
+        QCOMPARE(robotForm.pbReadI0X3->parent(), inputParent);
+        QCOMPARE(robotForm.cbToggle0X3->parent(), inputOptionParent);
+        QVERIFY(!robotForm.leW->isEnabled());
         auto* tabs = ui.tRobot->findChild<QTabWidget*>("robotControlTabs");
         QVERIFY(tabs);
         QCOMPARE(tabs->count(), 3);
@@ -1344,25 +1357,25 @@ class UiThemeTest : public QObject
         dock->show();
         QCoreApplication::processEvents();
         QCOMPARE(dock->width(), 420);
-        for (QWidget* control : QList<QWidget*>{ui.pbConnectRobot, ui.tbStepZPlus, ui.tbStepXPlus, ui.leZ}) {
+        for (QWidget* control : QList<QWidget*>{robotForm.pbConnectRobot, robotForm.tbStepZPlus, robotForm.tbStepXPlus, robotForm.leZ}) {
             QVERIFY2(dock->rect().contains(QRect(control->mapTo(dock.data(), QPoint()), control->size())),
                      qPrintable(control->objectName() + " clipped in the full device dock"));
         }
         ui.tRobot->setParent(nullptr);
         QScopedPointer<QWidget> panel(ui.tRobot);
-        ui.pbConnectRobot->setText("Disconnect");
-        ui.lbComName->setText("COM123");
+        robotForm.pbConnectRobot->setText("Disconnect");
+        robotForm.lbComName->setText("COM123");
         panel->show();
-        const QList<QLineEdit*> axes = {ui.leX, ui.leY, ui.leZ, ui.leW, ui.leU, ui.leV};
+        const QList<QLineEdit*> axes = {robotForm.leX, robotForm.leY, robotForm.leZ, robotForm.leW, robotForm.leU, robotForm.leV};
         for (int dof : {0, 1, 2, 3})
         {
-            ui.cbRobotDOF->setCurrentIndex(dof); // Isolated form: no device/controller.
+            robotForm.cbRobotDOF->setCurrentIndex(dof); // Isolated form: no device/controller.
             for (int width : {380, 420, 480, 720})
             {
                 panel->resize(width, 650);
                 QTest::qWait(20);
                 QCOMPARE(panel->width(), width);
-                QVERIFY(ui.cbSelectedRobot->isHidden());
+                QVERIFY(robotForm.cbSelectedRobot->isHidden());
                 for (int index = 0; index < tabs->count(); ++index)
                 {
                     tabs->setCurrentIndex(index);
@@ -1377,16 +1390,16 @@ class UiThemeTest : public QObject
                                             .arg(scroll->horizontalScrollBar()->maximum())));
                     if (index == 0)
                     {
-                        QVERIFY(ui.leW->geometry().top() > ui.leX->geometry().bottom());
+                        QVERIFY(robotForm.leW->geometry().top() > robotForm.leX->geometry().bottom());
                         for (int i = 0; i < axes.size(); ++i) {
                             auto* field = axes[i];
                             QVERIFY(field->isVisible());
                             QCOMPARE(field->isEnabled(), i < 3 + dof);
                             QCOMPARE(field->y(), axes[(i / 3) * 3]->y());
-                            QVERIFY(ui.frame_28->rect().contains(field->geometry()));
-                            QVERIFY(field->geometry().bottom() < ui.tbDisableRobot->geometry().top());
+                            QVERIFY(robotForm.frame_28->rect().contains(field->geometry()));
+                            QVERIFY(field->geometry().bottom() < robotForm.tbDisableRobot->geometry().top());
                         }
-                        for (QLabel* label : ui.frame_28->findChildren<QLabel*>()) {
+                        for (QLabel* label : robotForm.frame_28->findChildren<QLabel*>()) {
                             if (!axes.contains(qobject_cast<QLineEdit*>(label->buddy())))
                                 continue;
                             auto* field = label->buddy();
@@ -1394,39 +1407,39 @@ class UiThemeTest : public QObject
                             QCOMPARE(label->isEnabled(), field->isEnabled());
                             QVERIFY(qAbs(label->geometry().center().y() - field->geometry().center().y()) <= 1);
                         }
-                        for (QToolButton* button : ui.frame_31->findChildren<QToolButton*>())
+                        for (QToolButton* button : robotForm.frame_31->findChildren<QToolButton*>())
                         {
                             if (!button->isVisible())
                                 continue;
                             if (button->property("jogStep").toBool())
                                 QCOMPARE(button->size(), QSize(48, 48));
-                            QVERIFY2(ui.frame_31->rect().contains(QRect(
-                                         button->mapTo(ui.frame_31, QPoint()), button->size())),
+                            QVERIFY2(robotForm.frame_31->rect().contains(QRect(
+                                         button->mapTo(robotForm.frame_31, QPoint()), button->size())),
                                      qPrintable(button->objectName() + " escapes jogging panel"));
                         }
-                        const QList<QToolButton*> rotary = {ui.pbSubRoll, ui.pbPlusRoll,
-                            ui.pbSubYaw, ui.pbPlusYaw, ui.pbSubPitch, ui.pbPlusPitch};
+                        const QList<QToolButton*> rotary = {robotForm.pbSubRoll, robotForm.pbPlusRoll,
+                            robotForm.pbSubYaw, robotForm.pbPlusYaw, robotForm.pbSubPitch, robotForm.pbPlusPitch};
                         for (int i = 0; i < rotary.size(); ++i) {
                             QVERIFY(rotary[i]->isVisible());
                             QCOMPARE(rotary[i]->isEnabled(), i / 2 < dof);
                             QCOMPARE(rotary[i]->size(), QSize(48, 48));
                         }
-                        for (QRadioButton* preset : ui.frame_32->findChildren<QRadioButton*>()) {
+                        for (QRadioButton* preset : robotForm.frame_32->findChildren<QRadioButton*>()) {
                             QVERIFY(preset->isVisible());
-                            QCOMPARE(preset->y(), ui.rb01->y());
+                            QCOMPARE(preset->y(), robotForm.rb01->y());
                         }
                         QVERIFY(scroll->viewport()->rect().contains(QRect(
-                            ui.leVelocity->mapTo(scroll->viewport(), QPoint()), ui.leVelocity->size())));
-                        QVERIFY(!ui.frame_31->geometry().intersects(ui.frame_32->geometry()));
+                            robotForm.leVelocity->mapTo(scroll->viewport(), QPoint()), robotForm.leVelocity->size())));
+                        QVERIFY(!robotForm.frame_31->geometry().intersects(robotForm.frame_32->geometry()));
                     }
                     snapshot(*panel,
                              theme + QString("-robot-%1-%2-%3").arg(dof).arg(width).arg(index));
                 }
             }
         }
-        QCOMPARE(ui.tbStepYPlus->size(), QSize(48, 48));
-        QVERIFY(ui.leW->isEnabled());
-        QVERIFY(ui.pbPlusPitch->isEnabled());
+        QCOMPARE(robotForm.tbStepYPlus->size(), QSize(48, 48));
+        QVERIFY(robotForm.leW->isEnabled());
+        QVERIFY(robotForm.pbPlusPitch->isEnabled());
         QCOMPARE(homeCommands.count(), 0);
         QCOMPARE(jogCommands.count(), 0);
         QCOMPARE(outputCommands.count(), 0);
@@ -1442,26 +1455,28 @@ class UiThemeTest : public QObject
         QMainWindow window;
         Ui::RobotWindow ui;
         ui.setupUi(&window);
+        Ui::RobotPage robotForm;
+        robotForm.setupUi(ui.tRobot);
         Ui::ProgramCodePage code;
         code.setupUi(ui.tGcodeEditor);
         UiTheme::prepareForm(&window);
         code.cbEditGcodeLock->setText("Safe line run");
         // Exercise the actual Designer connection card at a narrow dock width.
-        ui.frame_12->setParent(nullptr);
-        QScopedPointer<QFrame> connectionCard(ui.frame_12);
+        robotForm.frame_12->setParent(nullptr);
+        QScopedPointer<QFrame> connectionCard(robotForm.frame_12);
         connectionCard->resize(500, connectionCard->sizeHint().height());
         connectionCard->show();
         window.resize(1600, 950);
         window.show();
         QCoreApplication::processEvents();
         QVERIFY(code.cbEditGcodeLock->width() >= code.cbEditGcodeLock->sizeHint().width());
-        for (QComboBox* combo : {ui.cbRobotModel, ui.cbRobotDOF})
+        for (QComboBox* combo : {robotForm.cbRobotModel, robotForm.cbRobotDOF})
         {
             QVERIFY2(combo->width() >= combo->sizeHint().width(), qPrintable(combo->objectName()));
             QVERIFY(connectionCard->rect().contains(
                 QRect(combo->mapTo(connectionCard.data(), QPoint()), combo->size())));
         }
-        QVERIFY(ui.groupBox_3->y() > ui.groupBox->y());
+        QVERIFY(robotForm.groupBox_3->y() > robotForm.groupBox->y());
         snapshot(*connectionCard, theme + "-robot-connection");
     }
     void mainFormLayout()
@@ -1638,17 +1653,19 @@ int main(int argc, char** argv)
         QMainWindow form;
         Ui::RobotWindow ui;
         ui.setupUi(&form);
+        Ui::RobotPage robotForm;
+        robotForm.setupUi(ui.tRobot);
         UiTheme::prepareForm(&form);
-        ui.cbRobotModel->setCurrentIndex(2);
-        ui.gbX1->hide();
-        ui.gbOutputXS->hide();
-        ui.gbInputXS->hide();
-        for (QLineEdit* field : {ui.leX, ui.leY, ui.leZ, ui.leW, ui.leU, ui.leV})
+        robotForm.cbRobotModel->setCurrentIndex(2);
+        robotForm.gbX1->hide();
+        robotForm.gbOutputXS->hide();
+        robotForm.gbInputXS->hide();
+        for (QLineEdit* field : {robotForm.leX, robotForm.leY, robotForm.leZ, robotForm.leW, robotForm.leU, robotForm.leV})
             field->setText("0");
-        ui.leVelocity->setText("200");
-        RobotPanelLayout::setup(ui);
-        UiTheme::setControlRole(ui.pbConnectRobot, "primary");
-        UiTheme::setControlRole(ui.tbDisableRobot, "warning");
+        robotForm.leVelocity->setText("200");
+        RobotPanelLayout::setup(robotForm, ui.tRobot, ui.twDevices);
+        UiTheme::setControlRole(robotForm.pbConnectRobot, "primary");
+        UiTheme::setControlRole(robotForm.tbDisableRobot, "warning");
         ui.tRobot->setParent(nullptr);
         QScopedPointer<QWidget> panel(ui.tRobot);
         panel->setWindowTitle("Robot panel preview - no hardware commands");
