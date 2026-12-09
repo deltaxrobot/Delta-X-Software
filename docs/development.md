@@ -31,9 +31,11 @@ python tools/check-repository.py
 python tools/check-english.py
 ```
 
-The repository check also holds `RobotWindow` and `GcodeScript` to the line
-counts in `config/monolith-budget.json`. After you move code out of one of
-them, record its smaller size:
+The repository check also holds `RobotWindow` (its sources, header and
+`ui/RobotWindow.ui` form) and `GcodeScript` to the line counts in
+`config/monolith-budget.json`. Give a new page its own form and class instead
+of adding widgets to `RobotWindow.ui`. After you move code or widgets out of
+one of them, record its smaller size:
 
 ```bash
 python tools/check-monoliths.py --lower

@@ -17,6 +17,13 @@
       "maxLines": 919
     },
     {
+      "name": "RobotWindow form",
+      "files": [
+        "ui/RobotWindow.ui"
+      ],
+      "maxLines": 16813
+    },
+    {
       "name": "GcodeScript source",
       "class": "GcodeScript",
       "files": [
