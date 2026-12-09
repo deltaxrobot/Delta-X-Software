@@ -749,8 +749,6 @@ private:
     void onImageItemClicked(QListWidgetItem* item);
     void pastePointValues(QLineEdit* leX, QLineEdit* leY, QLineEdit* leZ);
     void pastePointValues(QLineEdit* lePoint);
-    QString normalizePositionVariableName(const QString& rawName) const;
-    bool tryConvertVariantToVector3D(const QVariant& value, QVector3D& out) const;
     void insertOrUpdatePositionDeclaration(const QString& varName, const QVector3D& vector);
     void runPythonFile(QString filePath);
     void createExternalVisionProcess();

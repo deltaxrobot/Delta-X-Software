@@ -69,6 +69,11 @@ chosen template's fields can be edited, each template carries its options and
 the chosen detector into the program, and every generated program passes the
 G-Script analyzer.
 
+The `position_variable` suite checks how a saved position becomes a
+`#Name = (x, y, z)` line: name clean-up, reading a stored point, replacing only
+the declaration with exactly the same name (also behind a line number), adding
+a new one below the others, and the dialog's **Use current**, **Load** and **Save** buttons.
+
 The `block_programming` suite verifies the block catalog, templates, nested
 document round trips, input bounds, structural/process diagnostics, and that
 generated templates pass the real G-Script analyzer.

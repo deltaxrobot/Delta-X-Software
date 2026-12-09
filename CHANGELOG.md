@@ -48,6 +48,11 @@ semantic versioning after the first governed public release.
   Explorer and on the taskbar.
 - The G-Script help no longer lists `#cloudPointGetLabel` and
   `#cloudPointGetStats`. Programs could never call them.
+- Saving a position variable no longer overwrites another declaration whose
+  name starts with the same letters: saving `#Pick` used to replace the line
+  `#PickPoint = (...)`.
+- A position variable name typed without `#` now gets one in the program, so
+  the declaration matches the variable the program reads.
 
 ## [2.3.2] - 2026-12-05
 

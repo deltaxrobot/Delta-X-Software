@@ -15,6 +15,8 @@
 #include "GScriptEditorSupport.h"
 #include "GScriptFormatter.h"
 #include "GScriptTemplateDialog.h"
+#include "PositionVariable.h"
+#include "PositionVariableDialog.h"
 #include "ExternalVisionProcess.h"
 #include "LensCalibrationDialog.h"
 #include "GScriptVariableInspector.h"
@@ -10374,151 +10376,32 @@ void RobotWindow::openPositionVariableDialog()
         return;
     }
 
-    QDialog dialog;
-    dialog.setWindowTitle(tr("Position Variable"));
-    dialog.setModal(true);
-    dialog.setWindowModality(Qt::ApplicationModal);
+    PositionVariableDialog dialog(
+        m_lastPositionVariableName,
+        [this]() -> std::optional<QVector3D> {
+            if (!isRobotParametersValid())
+                return std::nullopt;
+            const RobotPara params = getSafeRobotParameters();
+            return QVector3D(params.X, params.Y, params.Z);
+        },
+        [this](const QString& name) {
+            return VariableManager::instance().getVarScoped(ProjectName, name, QVariant());
+        },
+        this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
 
-    QVBoxLayout* mainLayout = new QVBoxLayout(&dialog);
-
-    QLineEdit* nameEdit = new QLineEdit(&dialog);
-    nameEdit->setPlaceholderText("#PickPoint");
-    if (!m_lastPositionVariableName.isEmpty()) {
-        nameEdit->setText(m_lastPositionVariableName);
-    }
-    mainLayout->addWidget(nameEdit);
-
-    auto createSpinBox = [&dialog]() {
-        QDoubleSpinBox* sb = new QDoubleSpinBox(&dialog);
-        sb->setDecimals(3);
-        sb->setRange(-10000.0, 10000.0);
-        sb->setSingleStep(1.0);
-        return sb;
-    };
-
-    QDoubleSpinBox* xSpin = createSpinBox();
-    QDoubleSpinBox* ySpin = createSpinBox();
-    QDoubleSpinBox* zSpin = createSpinBox();
-
-    QGridLayout* coordsLayout = new QGridLayout();
-    coordsLayout->addWidget(new QLabel("X", &dialog), 0, 0);
-    coordsLayout->addWidget(xSpin, 0, 1);
-    coordsLayout->addWidget(new QLabel("Y", &dialog), 1, 0);
-    coordsLayout->addWidget(ySpin, 1, 1);
-    coordsLayout->addWidget(new QLabel("Z", &dialog), 2, 0);
-    coordsLayout->addWidget(zSpin, 2, 1);
-    mainLayout->addLayout(coordsLayout);
-
-    QHBoxLayout* buttonLayout = new QHBoxLayout();
-    QPushButton* useCurrentButton = new QPushButton(tr("Use Current"), &dialog);
-    QPushButton* loadButton = new QPushButton(tr("Load"), &dialog);
-    QPushButton* saveButton = new QPushButton(tr("Save"), &dialog);
-    QPushButton* cancelButton = new QPushButton(tr("Cancel"), &dialog);
-    buttonLayout->addWidget(useCurrentButton);
-    buttonLayout->addWidget(loadButton);
-    buttonLayout->addStretch();
-    buttonLayout->addWidget(saveButton);
-    buttonLayout->addWidget(cancelButton);
-    mainLayout->addLayout(buttonLayout);
-
-    auto captureRobotPosition = [this, xSpin, ySpin, zSpin]() {
-        if (!isRobotParametersValid()) {
-            QMessageBox::warning(this, tr("Robot Position"),
-                                 tr("Robot position is not available yet."));
-            return;
-        }
-        RobotPara params = getSafeRobotParameters();
-        xSpin->setValue(params.X);
-        ySpin->setValue(params.Y);
-        zSpin->setValue(params.Z);
-    };
-
-    auto loadVariable = [this, nameEdit, xSpin, ySpin, zSpin]() {
-        const QString varName = normalizePositionVariableName(nameEdit->text());
-        if (varName.isEmpty()) {
-            QMessageBox::warning(this, tr("Position Variable"),
-                                 tr("Please enter a variable name."));
-            return;
-        }
-        QVariant value = VariableManager::instance().getVarScoped(ProjectName, varName, QVariant());
-        QVector3D vector;
-        if (!tryConvertVariantToVector3D(value, vector)) {
-            QMessageBox::warning(this, tr("Position Variable"),
-                                 tr("Variable \"%1\" is missing or is not a 3D position.").arg(varName));
-            return;
-        }
-        xSpin->setValue(vector.x());
-        ySpin->setValue(vector.y());
-        zSpin->setValue(vector.z());
-    };
-
-    auto saveVariable = [this, &dialog, nameEdit, xSpin, ySpin, zSpin]() {
-        const QString varName = normalizePositionVariableName(nameEdit->text());
-        if (varName.isEmpty()) {
-            QMessageBox::warning(&dialog, tr("Position Variable"),
-                                 tr("Please enter a variable name."));
-            return;
-        }
-        QVector3D vector(xSpin->value(), ySpin->value(), zSpin->value());
-        VariableManager::instance().updateVarScoped(ProjectName, varName, QVariant::fromValue(vector));
-        VariableManager::instance().scheduleSave();
-        insertOrUpdatePositionDeclaration(varName, vector);
-        m_lastPositionVariableName = varName;
-        logProjectActivity(QString("Saved %1 = (%2, %3, %4)")
-                        .arg(varName)
-                        .arg(vector.x(), 0, 'f', 3)
-                        .arg(vector.y(), 0, 'f', 3)
-                        .arg(vector.z(), 0, 'f', 3));
-        dialog.accept();
-    };
-
-    connect(useCurrentButton, &QPushButton::clicked, this, captureRobotPosition);
-    connect(loadButton, &QPushButton::clicked, this, loadVariable);
-    connect(saveButton, &QPushButton::clicked, this, saveVariable);
-    connect(cancelButton, &QPushButton::clicked, &dialog, &QDialog::reject);
-
-    dialog.exec();
-}
-
-QString RobotWindow::normalizePositionVariableName(const QString &rawName) const
-{
-    QString name = rawName;
-    name.replace(" ", "");
-    return name.trimmed();
-}
-
-bool RobotWindow::tryConvertVariantToVector3D(const QVariant &value, QVector3D &out) const
-{
-    if (!value.isValid()) {
-        return false;
-    }
-
-    if (value.canConvert<QVector3D>()) {
-        out = value.value<QVector3D>();
-        return true;
-    }
-
-    if (value.canConvert<QString>()) {
-        QString text = value.toString().trimmed();
-        if (text.isEmpty()) {
-            return false;
-        }
-        const QStringList parts = text.split(QRegularExpression("[,\\s]+"), Qt::SkipEmptyParts);
-        if (parts.size() < 3) {
-            return false;
-        }
-
-        bool okX = false, okY = false, okZ = false;
-        double x = parts[0].toDouble(&okX);
-        double y = parts[1].toDouble(&okY);
-        double z = parts[2].toDouble(&okZ);
-        if (okX && okY && okZ) {
-            out = QVector3D(x, y, z);
-            return true;
-        }
-    }
-
-    return false;
+    const QString varName = dialog.name();
+    const QVector3D vector = dialog.position();
+    VariableManager::instance().updateVarScoped(ProjectName, varName, QVariant::fromValue(vector));
+    VariableManager::instance().scheduleSave();
+    insertOrUpdatePositionDeclaration(varName, vector);
+    m_lastPositionVariableName = varName;
+    logProjectActivity(QString("Saved %1 = (%2, %3, %4)")
+                    .arg(varName)
+                    .arg(vector.x(), 0, 'f', 3)
+                    .arg(vector.y(), 0, 'f', 3)
+                    .arg(vector.z(), 0, 'f', 3));
 }
 
 void RobotWindow::insertOrUpdatePositionDeclaration(const QString &varName, const QVector3D &vector)
@@ -10527,55 +10410,8 @@ void RobotWindow::insertOrUpdatePositionDeclaration(const QString &varName, cons
         return;
     }
 
-    QString text = ui->pteGcodeArea->toPlainText();
-    QStringList lines = text.split('\n');
-    QString declaration = QString("%1 = (%2, %3, %4)")
-        .arg(varName)
-        .arg(vector.x(), 0, 'f', 3)
-        .arg(vector.y(), 0, 'f', 3)
-        .arg(vector.z(), 0, 'f', 3);
-
-    bool found = false;
-    int insertIndex = 0;
-
-    static const QRegularExpression lineNumberRegex("^N\\d+\\s*",
-                                                    QRegularExpression::CaseInsensitiveOption);
-
-    for (int i = 0; i < lines.size(); ++i) {
-        QString trimmed = lines[i].trimmed();
-        if (trimmed.isEmpty()) {
-            if (insertIndex == i) {
-                insertIndex = i + 1;
-            }
-            continue;
-        }
-        QString numberPrefix;
-        QString content = trimmed;
-        QRegularExpressionMatch match = lineNumberRegex.match(content);
-        if (match.hasMatch()) {
-            int prefixLen = match.capturedLength();
-            numberPrefix = content.left(prefixLen).trimmed();
-            content.remove(0, prefixLen);
-            content = content.trimmed();
-        }
-        if (content.startsWith("#")) {
-            insertIndex = i + 1;
-            if (content.startsWith(varName)) {
-                QString linePrefix = numberPrefix.isEmpty() ? QString() : numberPrefix + " ";
-                lines[i] = linePrefix + declaration;
-                found = true;
-                break;
-            }
-            continue;
-        }
-        break;
-    }
-
-    if (!found) {
-        lines.insert(insertIndex, declaration);
-    }
-
-    QString newText = lines.join("\n");
+    const QString text = ui->pteGcodeArea->toPlainText();
+    const QString newText = PositionVariable::withDeclaration(text, varName, vector);
     if (newText == text) {
         return;
     }
