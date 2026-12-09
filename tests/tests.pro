@@ -17,6 +17,7 @@ SUBDIRS += \
     gscript_formatter \
     gscript_functions \
     gscript_expression \
+    gscript_program_index \
     gscript_templates \
     position_variable \
     plugin_host_bridge \
@@ -54,6 +55,7 @@ gscript_analyzer.file = $$PWD/gscript_analyzer/gscript_analyzer.pro
 gscript_formatter.file = $$PWD/gscript_formatter/gscript_formatter.pro
 gscript_functions.file = $$PWD/gscript_functions/gscript_functions.pro
 gscript_expression.file = $$PWD/gscript_expression/gscript_expression.pro
+gscript_program_index.file = $$PWD/gscript_program_index/gscript_program_index.pro
 gscript_templates.file = $$PWD/gscript_templates/gscript_templates.pro
 position_variable.file = $$PWD/position_variable/position_variable.pro
 plugin_host_bridge.file = $$PWD/plugin_host_bridge/plugin_host_bridge.pro

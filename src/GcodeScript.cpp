@@ -4,6 +4,7 @@
 
 #include "GcodeScript.h"
 #include "GScriptExpression.h"
+#include "GScriptProgramIndex.h"
 #include "GScriptSyntax.h"
 #include "DeviceReplies.h"
 #include <atomic>
@@ -3359,109 +3360,9 @@ bool GcodeScript::parseVectorString(const QString& text, QVector3D& outVec) cons
 // Preprocess entire gcode script: collect all FUNCTION definitions for later lookup
 void GcodeScript::preprocessGcodeScript()
 {
-    functionDefinitions.clear();
-    labelDefinitions.clear();
-
-    for (int order = 0; order < gcodeList.size(); order++)
-    {
-        QString line = gcodeList[order].trimmed();
-        if (line.isEmpty() || line.startsWith(';'))
-            continue;
-
-        line = stripInlineComment(line).trimmed();
-
-        QStringList tokens = line.split(' ', Qt::SkipEmptyParts);
-        if (tokens.isEmpty())
-            continue;
-
-        QString firstToken = tokens[0].toUpper();
-        // Skip line numbers like N10
-        if (firstToken.startsWith("N") && firstToken.length() > 1)
-        {
-            if (tokens.size() > 1)
-                firstToken = tokens[1].toUpper();
-            else
-                continue;
-        }
-
-        if (firstToken == "FUNCTION")
-        {
-            // Derive function name and parameters similarly to handleFUNCTION
-            QString functionName;
-            QStringList parameters;
-
-            // Case 1: FUNCTION functionName or FUNCTION functionName(params)
-            if (tokens.size() >= 2)
-            {
-                functionName = tokens[1];
-                // Trim any parameter tail if present in the same token
-                int parIdx = functionName.indexOf('(');
-                if (parIdx != -1)
-                    functionName = functionName.left(parIdx).trimmed();
-            }
-
-            // Case 2: Parameters located elsewhere in the line
-            if (line.contains('('))
-            {
-                int openParen = line.indexOf('(');
-                int closeParen = line.lastIndexOf(')');
-                if (openParen != -1 && closeParen != -1 && closeParen > openParen)
-                {
-                    // If functionName not yet set with parentheses part, extract before '('
-                    if (functionName.isEmpty())
-                    {
-                        // Find token immediately before '('
-                        int nameEnd = openParen;
-                        int nameStart = line.lastIndexOf(' ', nameEnd - 1);
-                        if (nameStart == -1) nameStart = 0; else nameStart += 1;
-                        functionName = line.mid(nameStart, nameEnd - nameStart).trimmed();
-                    }
-
-                    QString paramStr = line.mid(openParen + 1, closeParen - openParen - 1).trimmed();
-                    if (!paramStr.isEmpty())
-                    {
-                        const QStringList paramTokens = splitArgsRespectingParens(paramStr);
-                        for (QString p : paramTokens)
-                        {
-                            p = p.trimmed();
-                            if (p.startsWith('#')) p = p.mid(1);
-                            if (!p.isEmpty()) parameters.append(p);
-                        }
-                    }
-                }
-            }
-
-            if (functionName.startsWith('#')) functionName = functionName.mid(1);
-            functionName = functionName.toUpper();
-
-            if (!functionName.isEmpty())
-            {
-                // find matching ENDFUNCTION line
-                int endLine = -1;
-                for (int i = order + 1; i < gcodeList.size(); ++i) {
-                    QString l = gcodeList[i].trimmed();
-                    if (l.startsWith(';')) continue;
-                    if (GScriptSyntax::command(GScriptSyntax::stripComment(l)) == "ENDFUNCTION") { endLine = i; break; }
-                }
-                SimpleFunctionDef newFunction(functionName, parameters, order, endLine);
-                functionDefinitions[functionName] = newFunction;
-            }
-        }
-        else if (firstToken == "LABEL")
-        {
-            // LABEL name
-            if (tokens.size() >= 2)
-            {
-                QString name = tokens[1].trimmed();
-                if (name.startsWith('#')) name = name.mid(1);
-                name = name.toUpper();
-                if (!name.isEmpty())
-                {
-                    labelDefinitions[name] = order;
-                }
-            }
-        }
-    }
+    auto index = GScriptProgramIndex::scan(gcodeList);
+    functionDefinitions = std::move(index.functions);
+    labelDefinitions = std::move(index.labels);
 }
 
 // Evaluate built-in math functions and supported helpers with full expression args

@@ -91,6 +91,12 @@ string literals that keep operators inside, `OR`/`AND` that skip an unreachable
 right-hand side, names and calls handed to the resolver, and the exact error for
 each malformed or non-finite expression.
 
+The `gscript_program_index` suite covers the scan that finds FUNCTION blocks
+and LABEL lines before a program runs: names in upper case without `#`,
+parameters, the matching ENDFUNCTION, comments and blank lines. It also pins a
+known issue: after a line number such as `N40 LABEL end` the scan records the
+command word instead of the name.
+
 The `external_vision_process` suite starts a small Python script in place of an
 external vision detector. It checks the arguments and environment the detector
 receives (project, image source, model path, object size, `PYTHONPATH`), that

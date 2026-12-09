@@ -23,6 +23,7 @@ SOURCES += \
     $$PWD/../../src/GScriptCloudPoint.cpp \
     $$PWD/../../src/GScriptExpression.cpp \
     $$PWD/../../src/GScriptFunctions.cpp \
+    $$PWD/../../src/GScriptProgramIndex.cpp \
     $$PWD/../../src/PluginExtensionRegistry.cpp \
     $$PWD/../../src/CloudPointMapper.cpp \
     $$PWD/../../src/CameraMotionEstimator.cpp \

@@ -22,14 +22,14 @@
       "files": [
         "src/GcodeScript.cpp"
       ],
-      "maxLines": 4798
+      "maxLines": 4699
     },
     {
       "name": "GcodeScript header",
       "files": [
         "include/GcodeScript.h"
       ],
-      "maxLines": 575
+      "maxLines": 567
     }
   ]
 }

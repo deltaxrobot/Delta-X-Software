@@ -5,6 +5,7 @@
 #ifndef GCODE_SCRIPT
 #define GCODE_SCRIPT
 
+#include "GScriptProgramIndex.h"
 #include <QObject>
 #include "UnityTool.h"
 #include <QMap>
@@ -458,16 +459,7 @@ private:
     QElapsedTimer pendingConditionTimer;
     
     // Simple function definition struct
-    struct SimpleFunctionDef {
-        QString name;
-        QStringList parameters;  // Parameter names (without #)
-        int startLine;
-        int endLine;             // Inclusive ENDFUNCTION line
-        
-        SimpleFunctionDef() : startLine(-1), endLine(-1) {}
-        SimpleFunctionDef(QString n, QStringList params, int line, int end = -1) 
-            : name(n), parameters(params), startLine(line), endLine(end) {}
-    };
+    using SimpleFunctionDef = GScriptFunctionDefinition;
     
     QMap<QString, SimpleFunctionDef> functionDefinitions; // function name -> definition
     QMap<QString, int> labelDefinitions; // LABEL name -> line index (start of label line)
