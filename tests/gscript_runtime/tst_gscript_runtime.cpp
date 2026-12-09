@@ -1874,7 +1874,7 @@ void GScriptRuntimeTest::pickRoiBatch()
 {
     QFETCH(int, parts);
     QFETCH(bool, missFirst);
-    QFile file(QFINDTESTDATA("../../output/tabletop-four-color-sort.gcode"));
+    QFile file(QFINDTESTDATA("fixture/pick-roi-batch.gcode"));
     QVERIFY(file.open(QIODevice::ReadOnly));
     auto source = QString::fromUtf8(file.readAll());
     source.replace("#Table.Mode = 0", "#Table.Mode = 1");
