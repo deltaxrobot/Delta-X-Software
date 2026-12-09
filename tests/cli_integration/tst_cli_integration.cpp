@@ -1537,6 +1537,48 @@ private slots:
         QVERIFY(!editor->document()->isUndoAvailable());
     }
 
+    void formatCodeRenumbersTheEditorAndKeepsJumps()
+    {
+        QTemporaryDir settings;
+        QVERIFY(settings.isValid());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        const auto originalDirectory = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(settings.path()));
+        QTextEdit log;
+        teSoftwareLog = &log;
+        const auto restore = qScopeGuard([&] {
+            teSoftwareLog = nullptr;
+            QDir::setCurrent(originalDirectory);
+        });
+        RobotWindow window(nullptr, "format_code_test");
+        closeTestNetworkListeners(window);
+        auto* editor = window.ui->pteGcodeArea;
+        auto* workspace = window.findChild<QWidget*>("programEditorWorkspace");
+        QVERIFY(workspace);
+        auto* pages = qobject_cast<QStackedWidget*>(workspace->parentWidget());
+        QVERIFY(pages);
+        pages->setCurrentWidget(workspace);
+        for (int index = 0; index < window.ui->twModule->count(); ++index)
+            if (window.ui->twModule->tabText(index) == "Program")
+                window.ui->twModule->setCurrentIndex(index);
+        window.resize(1400, 780);
+        window.show();
+        QTRY_VERIFY(editor->isVisible());
+        const QFont font = editor->font();
+        editor->setPlainText("N100 #count = #count + 1\n"
+                             "IF [#count < 9] THEN GOTO 100\n"
+                             "   M98   Pcheck(#count)");
+        window.ui->pbFormat->click();
+        QCOMPARE(editor->toPlainText(), QString("N0 #count = #count + 1\n"
+                                                "IF [#count < 9] THEN GOTO 0\n"
+                                                "N5 M98 Pcheck(#count)\n"));
+        // The line numbers beside the text are drawn with the editor font.
+        QCOMPARE(editor->font(), font);
+        QCOMPARE(editor->document()->defaultFont().pointSizeF(), font.pointSizeF());
+        QCOMPARE(editor->textCursor().position(), 0);
+    }
+
     void updateNoticeStaysUntilInstalledOrHidden()
     {
         UpdateNotice notice;

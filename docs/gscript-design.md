@@ -30,6 +30,8 @@ Editor / file / remote API
 
 `GScriptAnalyzer` never controls hardware. It validates line numbers, delimiters, strings, `IF/FOR/WHILE/SWITCH/FUNCTION` structure, labels, `GOTO` targets, `SELECT`, `M98` targets, device names, and canonical primitive argument counts. The UI and runtime invoke the same analyzer, so a socket or API command cannot bypass preflight.
 
+`GScriptFormatter` is the editor's **Format code** command. It works on text only: it renumbers statements, retargets `GOTO`, and reads a line number with the same rule as the analyzer (`GScriptSyntax::withoutLineNumber`). `tests/gscript_formatter` checks that every bundled example still passes the analyzer after formatting and that each `GOTO` lands on the same statement.
+
 The runtime has an explicit state model:
 
 ```text

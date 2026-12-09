@@ -13,6 +13,7 @@
 #include "CameraCalibration.h"
 #include "ImageUnity.h"
 #include "GScriptEditorSupport.h"
+#include "GScriptFormatter.h"
 #include "GScriptVariableInspector.h"
 #include "DeviceReplies.h"
 #include "ConveyorProtocol.h"
@@ -7690,22 +7691,9 @@ void RobotWindow::StandardFormatEditor()
         return;
     }
     
-    auto captureCurrentFont = [this]() {
-        QTextCharFormat fmt = ui->pteGcodeArea->currentCharFormat();
-        QFont font = fmt.font();
-        if (font.pointSizeF() <= 0) {
-            font = ui->pteGcodeArea->font();
-        }
-        if (font.pointSizeF() <= 0) {
-            font = ui->pteGcodeArea->document()->defaultFont();
-        }
-        if (font.pointSizeF() <= 0) {
-            font.setPointSizeF(baseFontSize);
-        }
-        return font;
-    };
-    
-    const QFont preservedFont = captureCurrentFont();
+    // The zoom control owns the editor font. Keep it: the gutter and the tab
+    // width are measured with it.
+    const QFont preservedFont = ui->pteGcodeArea->font();
     QTextCharFormat preservedFormat;
     
     // ---- Clean Rich Text First -----
@@ -7728,199 +7716,26 @@ void RobotWindow::StandardFormatEditor()
     ui->pteGcodeArea->setTextCursor(cursor);
 
     // ---- Number -----
-    editorText = ui->pteGcodeArea->toPlainText();
-
-    // X�a c�c d�ng tr?ng kh�ng c� k� t?
-    editorText.replace(QRegularExpression("(\\n[ \\t]*){3,}"), "\n\n");
-
-    // G?p c�c k� t? tr?ng li�n ti?p th�nh m?t k� t? tr?ng
-    editorText.replace(QRegularExpression("[\\t ]+"), " ");
-
-    QList<QString> lines = editorText.split('\n');
-    QList<QString> oldGcodes;
-    QMap<int,int> lineRemap;  // old N -> new N
-
-    QString oldNumber = "";
-
-    if (lines.size() > 4000)
+    const GScriptFormatResult formatted = GScriptFormatter::format(ui->pteGcodeArea->toPlainText());
+    if (formatted.status == GScriptFormatResult::Status::TooManyLines)
     {
         QMessageBox::information(this, "Warning", "Too many g-code lines ( > 4000 ) will take time to format. You should divide the program into multiple files and use M98 F[filename] to execute each files.");
         return;
     }
-    
-    // Additional safety check for extremely large content
-    if (editorText.length() > 1000000) { // 1MB limit
+    if (formatted.status == GScriptFormatResult::Status::TooLarge)
+    {
         QMessageBox::warning(this, "Error", "G-code content is too large to format safely. Please reduce file size.");
         return;
     }
+    editorText = formatted.text;
 
-    editorText = "";
-
-    int i = 0;
-    const int lineIncrement = 5;  // Make increment configurable
-    int actualGcodeLines = 0;     // Track actual G-code lines
-    int controlStructureLines = 0; // Track control structure lines (FOR, IF, WHILE, etc.)
-
-    foreach(QString line, lines)
-    {
-        line = line.trimmed();
-        
-        // Safety check for empty lines
-        if (line.isEmpty()) {
-            editorText += "\n";
-            continue;
-        }
-//        line = line.replace("  ", " ");
-//        oldNumber = "";
-//        while (1)
-//        {
-//            if (line[0] == ' ')
-//            {
-//                line.replace(" ", "");
-//            }
-//            else
-//            {
-//                break;
-//            }
-//        }
-
-        // Safe bounds checking before accessing line[0]
-        if (!line.isEmpty() && line[0] == 'N')
-        {
-            int spacePos = line.indexOf(' ');
-            if (spacePos > 0 && spacePos < line.length()) {
-                // Pattern: N<number> <rest>
-                QString mS = line.mid(0, spacePos + 1);
-                oldNumber = line.mid(1, spacePos - 1);
-                line.replace(mS, "");
-                line = line.trimmed();
-            } else {
-                // Pattern: label-only line like "N123"
-                // Extract digits after 'N' and clear content so we re-number cleanly
-                bool ok = false;
-                int lbl = line.mid(1).toInt(&ok);
-                if (ok) {
-                    oldNumber = QString::number(lbl);
-                    line = ""; // no content after label
-                } else {
-                    oldNumber.clear();
-                }
-            }
-        }
-
-//        while (1)
-//        {
-//            if (line[0] == ' ')
-//            {
-//                line.replace(" ", "");
-//            }
-//            else
-//            {
-//                break;
-//            }
-//        }
-
-        if (!line.isEmpty())
-        {
-            // Safe bounds checking before accessing line[0]
-            if (!line.isEmpty() && line[0] != ';')
-            {
-                // Skip lines that are only whitespace or special characters
-                QString trimmedCheck = line.trimmed().toUpper();
-                // Detect subprogram declaration like O2000
-                bool isSubprogramLine = QRegularExpression("^O\\d+\\b").match(trimmedCheck).hasMatch();
-                if (!trimmedCheck.isEmpty() && 
-                    !trimmedCheck.startsWith("(") &&    // Skip parentheses comments
-                    !trimmedCheck.startsWith("%") &&    // Skip program markers
-                    !trimmedCheck.startsWith("FOR") &&    // Skip FOR loops
-                    !trimmedCheck.startsWith("ENDFOR") && // Skip ENDFOR statements
-                    !trimmedCheck.startsWith("IF") &&     // Skip IF statements
-                    !trimmedCheck.startsWith("ELSE") &&   // Skip ELSE statements  
-                    !trimmedCheck.startsWith("ENDIF") &&  // Skip ENDIF statements
-                    !trimmedCheck.startsWith("WHILE") &&  // Skip WHILE loops
-                    !trimmedCheck.startsWith("ENDWHILE") && // Skip ENDWHILE statements
-                    !trimmedCheck.startsWith("FUNCTION") && // Skip FUNCTION declarations
-                    !trimmedCheck.startsWith("ENDFUNCTION") &&
-                    !trimmedCheck.startsWith("RETURN") &&   // Skip RETURN statements
-                    !trimmedCheck.startsWith("LABEL") &&    // Skip LABEL lines from numbering
-                    !isSubprogramLine)
-                {
-                    QString numberS = QString("N") + QString::number(i);
-                    // Record mapping only if original had a number
-                    if (!oldNumber.isEmpty()) {
-                        bool ok = false;
-                        int oldN = oldNumber.toInt(&ok);
-                        if (ok) lineRemap.insert(oldN, i);
-                    }
-                    line = numberS + " " + line;
-                    
-                    // Only increment counter for actual G-code lines (not comments)
-                    i += lineIncrement;
-                    actualGcodeLines++;
-                }
-                else
-                {
-                    // Check if this is a control structure line that we're intentionally skipping
-                    if (trimmedCheck.startsWith("FOR") || trimmedCheck.startsWith("ENDFOR") ||
-                        trimmedCheck.startsWith("IF") || trimmedCheck.startsWith("ELSE") || 
-                        trimmedCheck.startsWith("ENDIF") || trimmedCheck.startsWith("WHILE") || 
-                        trimmedCheck.startsWith("ENDWHILE") || trimmedCheck.startsWith("FUNCTION") ||
-                        trimmedCheck.startsWith("ENDFUNCTION") || trimmedCheck.startsWith("RETURN") ||
-                        isSubprogramLine)
-                    {
-                        controlStructureLines++;
-                    }
-                }
-            }
-        }
-        else
-        {
-            // Handle empty lines - don't increment counter
-        }
-
-        editorText += line + "\n";
-    }
-
-    // Replace GOTO targets using boundary-aware regex
-    QRegularExpression gotoRe("\\bGOTO\\s+(\\d+)");
-    QRegularExpressionMatchIterator it = gotoRe.globalMatch(editorText);
-    QString rebuilt;
-    int lastPos = 0;
-    int gotoReplacements = 0;
-    while (it.hasNext()) {
-        QRegularExpressionMatch m = it.next();
-        int start = m.capturedStart();
-        int end = m.capturedEnd();
-        rebuilt += editorText.mid(lastPos, start - lastPos);
-        QString numStr = m.captured(1);
-        bool ok = false;
-        int oldN = numStr.toInt(&ok);
-        if (ok && lineRemap.contains(oldN)) {
-            rebuilt += QString("GOTO %1").arg(lineRemap.value(oldN));
-            gotoReplacements++;
-        } else {
-            rebuilt += m.captured(0);
-        }
-        lastPos = end;
-    }
-    rebuilt += editorText.mid(lastPos);
-    editorText = rebuilt;
-    
-    // Provide user feedback about formatting results
-    QString formatSummary = QString("G-code formatting completed:\n")
-                          + QString("� Total lines processed: %1\n").arg(lines.size())
-                          + QString("� G-code lines numbered: %1\n").arg(actualGcodeLines)
-                          + QString("� Control structures skipped: %1\n").arg(controlStructureLines)
-                          + QString("� Line increment: %1\n").arg(lineIncrement)
-                          + QString("� GOTO targets updated: %1").arg(gotoReplacements);
-    
     // Show summary in status bar or as tooltip (non-blocking)
     if (this->statusBar()) {
         this->statusBar()->showMessage(
             QString("Formatted %1 G-code lines (skipped %2 control structures) with increment %3")
-            .arg(actualGcodeLines)
-            .arg(controlStructureLines)
-            .arg(lineIncrement), 
+            .arg(formatted.numberedLines)
+            .arg(formatted.controlLines)
+            .arg(GScriptFormatter::LineStep),
             3000); // Show for 3 seconds
     }
 

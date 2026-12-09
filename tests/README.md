@@ -43,6 +43,12 @@ status reads never create or touch a serial/socket object from the wrong thread.
 The `plugin_contract` suite validates the versioned SDK metadata independently
 of any vendor camera runtime.
 
+The `gscript_formatter` suite covers the editor's **Format code** command:
+numbering, the lines that stay without a number, whitespace, the size limits
+and `GOTO` retargeting. It formats every bundled example and checks that each
+`GOTO` still lands on the same statement and that the analyzer still accepts
+the program.
+
 The `block_programming` suite verifies the block catalog, templates, nested
 document round trips, input bounds, structural/process diagnostics, and that
 generated templates pass the real G-Script analyzer.

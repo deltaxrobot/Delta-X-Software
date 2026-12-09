@@ -36,6 +36,12 @@ semantic versioning after the first governed public release.
 
 - With **Wheel Z** on, moving the pointer no longer makes Z drift further on
   each move: the wheel offset now counts from the Z where the hold started.
+- **Format code** keeps every `GOTO` on its statement. When a numbered line
+  was followed by lines without a number, the jump moved to one of those
+  lines. It also no longer removes the first word of a line that starts with
+  a capital `N`, such as `Notify("door open")`.
+- **Format code** no longer switches the line numbers beside the program to
+  the smaller interface font.
 
 ## [2.3.2] - 2026-12-05
 
