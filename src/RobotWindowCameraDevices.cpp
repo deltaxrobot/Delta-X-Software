@@ -10,6 +10,8 @@
 #include "ui_RobotWindow.h"
 #include "GeometryPage.h"
 #include "ui_GeometryPage.h"
+#include "VisionPage.h"
+#include "ui_VisionPage.h"
 
 #include <QDoubleSpinBox>
 #include <QFormLayout>
@@ -93,7 +95,7 @@ bool RobotWindow::selectDetectorSource(const QString& id)
         (!id.isEmpty() && id != images && CellScene::cameraIdentity(ProjectName,id).isEmpty()))
         return false;
     auto& vars = VariableManager::instance();
-    vars.updateVarScoped(ProjectName,ui->cbSelectedDetecting->currentText() + ".CameraSourceId",id);
+    vars.updateVarScoped(ProjectName,m_visionPage->ui->cbSelectedDetecting->currentText() + ".CameraSourceId",id);
     vars.scheduleSave();
     refreshCameraDevices();
     refreshDetectorCameraRouting();
@@ -112,7 +114,7 @@ void RobotWindow::selectFirstCameraIfUnset(const QString& id)
 int RobotWindow::detectorTrackingTarget() const
 {
     bool valid = false;
-    const int id = ui->cbTrackingThreadForCamera->currentData().toInt(&valid);
+    const int id = m_visionPage->ui->cbTrackingThreadForCamera->currentData().toInt(&valid);
     return valid && TrackingManagerInstance && id >= 0 &&
                    id < TrackingManagerInstance->Trackings.size() ? id : -1;
 }
@@ -127,10 +129,10 @@ void RobotWindow::refreshDetectorTrackingTargets()
 {
     if (!m_detectorStatus || !TrackingManagerInstance)
         return;
-    auto* target = ui->cbTrackingThreadForCamera;
+    auto* target = m_visionPage->ui->cbTrackingThreadForCamera;
     const QSignalBlocker blocker(target);
     const int saved = VariableManager::instance().getVarScoped(ProjectName,
-        ui->cbSelectedDetecting->currentText() + ".TrackingTarget", 0).toInt();
+        m_visionPage->ui->cbSelectedDetecting->currentText() + ".TrackingTarget", 0).toInt();
     target->clear();
     target->addItem(tr("None"), -1);
     for (auto* tracking : TrackingManagerInstance->Trackings)
@@ -138,14 +140,14 @@ void RobotWindow::refreshDetectorTrackingTargets()
     target->setCurrentIndex(qMax(0, target->findData(saved)));
     if (const int id = detectorTrackingTarget(); id >= 0) {
         const auto* tracking = TrackingManagerInstance->Trackings.at(id);
-        ui->leDetectingObjectListName->setText(tracking->GetListName());
+        m_visionPage->ui->leDetectingObjectListName->setText(tracking->GetListName());
         const auto bounds = tracking->TrackingBounds();
-        ui->leLimitMinX->setText(QString::number(bounds.left()));
-        ui->leLimitMaxX->setText(QString::number(bounds.right()));
-        ui->leLimitMinY->setText(QString::number(bounds.top()));
-        ui->leLimitMaxY->setText(QString::number(bounds.bottom()));
+        m_visionPage->ui->leLimitMinX->setText(QString::number(bounds.left()));
+        m_visionPage->ui->leLimitMaxX->setText(QString::number(bounds.right()));
+        m_visionPage->ui->leLimitMinY->setText(QString::number(bounds.top()));
+        m_visionPage->ui->leLimitMaxY->setText(QString::number(bounds.bottom()));
     } else {
-        ui->leDetectingObjectListName->clear();
+        m_visionPage->ui->leDetectingObjectListName->clear();
     }
     UpdateObjectsToView();
     refreshDetectorControls();
@@ -173,29 +175,29 @@ void RobotWindow::refreshDetectorControls()
         opensSetup ? tr("Open %1").arg(VisionWorkflow::title(fix)) : tr("Start tracking"));
     UiTheme::setControlRole(m_detectorTrackingButton, m_detectorTracking ? QStringLiteral("danger") :
         opensSetup ? QStringLiteral("primary") : QStringLiteral("success"));
-    ui->cbTrackingThreadForCamera->setEnabled(!m_detectorTracking && cameraEditsAllowed());
-    ui->pbClearDetectObjects->setEnabled(target >= 0 && ObjectModel->rowCount() > 0 &&
+    m_visionPage->ui->cbTrackingThreadForCamera->setEnabled(!m_detectorTracking && cameraEditsAllowed());
+    m_visionPage->ui->pbClearDetectObjects->setEnabled(target >= 0 && ObjectModel->rowCount() > 0 &&
                                          !m_detectorTracking && cameraEditsAllowed());
-    ui->cbDetectingAlgorithm->setEnabled(!m_detectorTracking && cameraEditsAllowed());
-    for (auto* widget : {static_cast<QWidget*>(ui->tbAutoResizeImage), static_cast<QWidget*>(ui->leImageWidth),
-         static_cast<QWidget*>(ui->leImageHeight), static_cast<QWidget*>(ui->pbWarpTool),
-         static_cast<QWidget*>(ui->pbCropTool)})
+    m_visionPage->ui->cbDetectingAlgorithm->setEnabled(!m_detectorTracking && cameraEditsAllowed());
+    for (auto* widget : {static_cast<QWidget*>(m_visionPage->ui->tbAutoResizeImage), static_cast<QWidget*>(m_visionPage->ui->leImageWidth),
+         static_cast<QWidget*>(m_visionPage->ui->leImageHeight), static_cast<QWidget*>(m_visionPage->ui->pbWarpTool),
+         static_cast<QWidget*>(m_visionPage->ui->pbCropTool)})
         widget->setEnabled(!m_detectorTracking && cameraEditsAllowed());
-    const bool multiTool = ui->cbDetectingAlgorithm->currentText() == QLatin1String(DetectorTools::Mode);
-    ui->gbCameraObject->setVisible(!multiTool);
+    const bool multiTool = m_visionPage->ui->cbDetectingAlgorithm->currentText() == QLatin1String(DetectorTools::Mode);
+    m_visionPage->ui->gbCameraObject->setVisible(!multiTool);
     if (m_yoloPanel) m_yoloPanel->setEditingAllowed(!m_detectorTracking && cameraEditsAllowed());
     const QString filterLabel = multiTool ? tr("Tools…") : tr("Filter");
-    ui->pbFilterTool->setAccessibleName(filterLabel);
-    ui->pbFilterTool->setText(m_compactDetectorTools ? QString() : filterLabel);
-    ui->pbFilterTool->setToolTip(multiTool ? tr("Configure the tools in this job.")
+    m_visionPage->ui->pbFilterTool->setAccessibleName(filterLabel);
+    m_visionPage->ui->pbFilterTool->setText(m_compactDetectorTools ? QString() : filterLabel);
+    m_visionPage->ui->pbFilterTool->setToolTip(multiTool ? tr("Configure the tools in this job.")
                                           : tr("Box one object to sample its color and size."));
-    ui->pbFilterTool->setEnabled(ready && !m_detectorTracking && cameraEditsAllowed() &&
-        !usesExternalVision(ui->cbDetectingAlgorithm->currentText()));
-    ui->pbGetSizeTool->setVisible(!multiTool);
-    ui->pbGetSizeTool->setEnabled(ready && !multiTool && !m_detectorTracking && cameraEditsAllowed());
+    m_visionPage->ui->pbFilterTool->setEnabled(ready && !m_detectorTracking && cameraEditsAllowed() &&
+        !usesExternalVision(m_visionPage->ui->cbDetectingAlgorithm->currentText()));
+    m_visionPage->ui->pbGetSizeTool->setVisible(!multiTool);
+    m_visionPage->ui->pbGetSizeTool->setEnabled(ready && !multiTool && !m_detectorTracking && cameraEditsAllowed());
     const bool savedMapping = !ready && !sceneVisionKey().isEmpty() &&
         VariableManager::instance().containsFullKeyScoped(ProjectName, sceneVisionKey() + ".MappingKind");
-    ui->pbCalibrateImageMapping->setEnabled((ready || savedMapping) && !m_detectorTracking && cameraEditsAllowed());
+    m_visionPage->ui->pbCalibrateImageMapping->setEnabled((ready || savedMapping) && !m_detectorTracking && cameraEditsAllowed());
     const bool trackingReady = inputs.trackingReady;
     const QString status = m_visionState.steps[VisionWorkflow::Run].summary;
     const QString detail = m_visionState.runDetail;
@@ -216,7 +218,7 @@ void RobotWindow::startDetectorTracking(bool start)
     if (!start) {
         stopDetectorTracking();
         if (detectorHasLiveInput())
-            CameraTimer.start(qBound(10, ui->leCaptureInterval->text().toInt(), 10000));
+            CameraTimer.start(qBound(10, m_visionPage->ui->leCaptureInterval->text().toInt(), 10000));
         refreshDetectorControls();
         return;
     }
@@ -236,9 +238,9 @@ void RobotWindow::startDetectorTracking(bool start)
         m_visionPages->setCurrentIndex(VisionWorkflow::Run);
     showTrackedObjectList(true);
     CameraTimer.start(usesCameraMotion(target) ? qRound(1000.0 / detectorCameraMotionFps(target))
-                                             : qBound(10, ui->leCaptureInterval->text().toInt(), 10000));
+                                             : qBound(10, m_visionPage->ui->leCaptureInterval->text().toInt(), 10000));
     VariableManager::instance().updateVarScoped(ProjectName,
-        ui->cbSelectedDetecting->currentText() + ".IsOpen", true, VariableManager::Persistence::Runtime);
+        m_visionPage->ui->cbSelectedDetecting->currentText() + ".IsOpen", true, VariableManager::Persistence::Runtime);
     refreshDetectorControls();
 }
 
@@ -439,12 +441,12 @@ void RobotWindow::setupCameraDevices(QMenu* menu)
     localSpacer->setObjectName("cameraLocalSpacer");
     root->addWidget(localSpacer, 1);
 
-    ui->cbSourceForImageProvider->hide();
-    ui->fWebcamSource->hide();
-    ui->leCaptureInterval->hide();
-    ui->label_73->hide();
-    ui->label_128->hide();
-    ui->tbAutoResizeImage->setToolTip(tr("Resize the processing image, not the camera capture."));
+    m_visionPage->ui->cbSourceForImageProvider->hide();
+    m_visionPage->ui->fWebcamSource->hide();
+    m_visionPage->ui->leCaptureInterval->hide();
+    m_visionPage->ui->label_73->hide();
+    m_visionPage->ui->label_128->hide();
+    m_visionPage->ui->tbAutoResizeImage->setToolTip(tr("Resize the processing image, not the camera capture."));
     auto* runControls = new QWidget(ui->tObjectDetecting);
     runControls->setObjectName(QStringLiteral("detectorToolbar"));
     runControls->setAttribute(Qt::WA_StyledBackground);
@@ -455,17 +457,17 @@ void RobotWindow::setupCameraDevices(QMenu* menu)
     m_detectorCamera->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     m_detectorCamera->setMinimumContentsLength(10);
     m_detectorCamera->setMaximumWidth(340);
-    ui->label_6->setText(tr("Send to"));
-    ui->cbTrackingThreadForCamera->setToolTip(tr("Tracking list fed only while tracking is active."));
-    ui->frame_13->hide();
-    ui->label_126->setText(tr("Algorithm"));
-    ui->horizontalLayout_17->insertWidget(2, ui->label_126);
-    ui->horizontalLayout_17->insertWidget(3, ui->cbDetectingAlgorithm);
-    ui->label_126->show();
-    ui->cbDetectingAlgorithm->show();
-    ui->pbCapture->setAccessibleName(tr("Capture frame"));
-    ui->pbCapture->setToolTip(tr("Capture one preview frame without updating tracking."));
-    ui->pbCapture->setProperty("iconOnly", true);
+    m_visionPage->ui->label_6->setText(tr("Send to"));
+    m_visionPage->ui->cbTrackingThreadForCamera->setToolTip(tr("Tracking list fed only while tracking is active."));
+    m_visionPage->ui->frame_13->hide();
+    m_visionPage->ui->label_126->setText(tr("Algorithm"));
+    m_visionPage->ui->horizontalLayout_17->insertWidget(2, m_visionPage->ui->label_126);
+    m_visionPage->ui->horizontalLayout_17->insertWidget(3, m_visionPage->ui->cbDetectingAlgorithm);
+    m_visionPage->ui->label_126->show();
+    m_visionPage->ui->cbDetectingAlgorithm->show();
+    m_visionPage->ui->pbCapture->setAccessibleName(tr("Capture frame"));
+    m_visionPage->ui->pbCapture->setToolTip(tr("Capture one preview frame without updating tracking."));
+    m_visionPage->ui->pbCapture->setProperty("iconOnly", true);
     auto* runRow = new QHBoxLayout(runControls);
     runRow->setContentsMargins(7, 5, 7, 5);
     m_detectorTrackingButton = new QPushButton(tr("Start tracking"), runControls);
@@ -473,7 +475,7 @@ void RobotWindow::setupCameraDevices(QMenu* menu)
     m_detectorStatus = new QLabel(runControls);
     m_detectorStatus->setObjectName("detectorRunStatus");
     runRow->addWidget(m_detectorCamera, 1);
-    ui->pbCapture->hide();
+    m_visionPage->ui->pbCapture->hide();
     runRow->addWidget(m_detectorTrackingButton);
     runRow->addStretch();
     connect(m_detectorTrackingButton, &QPushButton::clicked, this, [this] {
@@ -486,11 +488,11 @@ void RobotWindow::setupCameraDevices(QMenu* menu)
         }
         startDetectorTracking(!m_detectorTracking);
     });
-    connect(ui->cbTrackingThreadForCamera, &QComboBox::currentIndexChanged, this, [this] {
+    connect(m_visionPage->ui->cbTrackingThreadForCamera, &QComboBox::currentIndexChanged, this, [this] {
         if (!cameraEditsAllowed() || m_detectorTracking)
             return;
         auto& vars = VariableManager::instance();
-        vars.updateVarScoped(ProjectName, ui->cbSelectedDetecting->currentText() + ".TrackingTarget",
+        vars.updateVarScoped(ProjectName, m_visionPage->ui->cbSelectedDetecting->currentText() + ".TrackingTarget",
                              detectorTrackingTarget());
         vars.scheduleSave();
         refreshDetectorTrackingTargets();
@@ -499,8 +501,8 @@ void RobotWindow::setupCameraDevices(QMenu* menu)
     m_calibrationCamera = new QLabel(m_geometryPage->ui->fPointTool);
     m_calibrationCamera->setObjectName("calibrationCamera");
     calibrationRow->addWidget(m_calibrationCamera, 1);
-    calibrationRow->addWidget(ui->pbIntrinsicCalibration);
-    ui->pbIntrinsicCalibration->setText(tr("Lens calibration"));
+    calibrationRow->addWidget(m_visionPage->ui->pbIntrinsicCalibration);
+    m_visionPage->ui->pbIntrinsicCalibration->setText(tr("Lens calibration"));
     qobject_cast<QVBoxLayout*>(m_geometryPage->ui->fPointTool->layout())->insertLayout(1, calibrationRow);
     setupDetectorWorkspace(runControls);
     connect(m_detectorCamera, &QComboBox::currentIndexChanged, this,
@@ -509,7 +511,7 @@ void RobotWindow::setupCameraDevices(QMenu* menu)
                 if (!selectDetectorSource(detectorInput()))
                     refreshCameraDevices();
             });
-    connect(ui->cbSelectedDetecting, &QComboBox::currentTextChanged, this,
+    connect(m_visionPage->ui->cbSelectedDetecting, &QComboBox::currentTextChanged, this,
             [this](const QString& profile)
             {
                 if (profile.startsWith(QStringLiteral("detect"))) {
@@ -548,7 +550,7 @@ void RobotWindow::refreshCameraDevices()
         return;
     const QSignalBlocker block(m_detectorCamera);
     auto& vars = VariableManager::instance();
-    const auto profile = ui->cbSelectedDetecting->currentText();
+    const auto profile = m_visionPage->ui->cbSelectedDetecting->currentText();
     auto saved = vars.getVarScoped(ProjectName, profile + ".CameraSourceId");
     if (!saved.isValid())
     {
@@ -557,7 +559,7 @@ void RobotWindow::refreshCameraDevices()
             saved = images;
         else
         {
-            const int legacyIndex = ui->cbSourceForImageProvider->findText(source);
+            const int legacyIndex = m_visionPage->ui->cbSourceForImageProvider->findText(source);
             if (legacyIndex >= 0)
             {
                 const auto old =
@@ -582,11 +584,11 @@ void RobotWindow::refreshCameraDevices()
     m_detectorCamera->addItem(tr("Images / video file"), images);
     m_detectorCamera->setCurrentIndex(qMax(0, m_detectorCamera->findData(selected)));
     m_detectorCamera->setEnabled(cameraEditsAllowed());
-    ui->cbSelectedDetecting->setEnabled(cameraEditsAllowed());
+    m_visionPage->ui->cbSelectedDetecting->setEnabled(cameraEditsAllowed());
     if (m_industrialCameraPanel)
         m_industrialCameraPanel->setEnabled(cameraEditsAllowed());
     m_calibrationCamera->setText(tr("Source: %1").arg(m_detectorCamera->currentText()));
-    ui->pbIntrinsicCalibration->setEnabled(
+    m_visionPage->ui->pbIntrinsicCalibration->setEnabled(
         cameraEditsAllowed() && !calibrationLensKey().isEmpty() &&
         (detectorInput() == m_liveVisionCamera || detectorInput() == m_liveIndustrialCamera));
     if (m_cameraDeviceId.isEmpty())
@@ -652,7 +654,7 @@ void RobotWindow::refreshDetectorCameraRouting()
         : (id.isEmpty())                                             ? QStringLiteral("Offline")
         : (id == m_liveVisionCamera || id == m_liveIndustrialCamera) ? cameraBackend(id)
                                                                      : QStringLiteral("Offline");
-    const QString binding = ui->cbSelectedDetecting->currentText() + "." + id;
+    const QString binding = m_visionPage->ui->cbSelectedDetecting->currentText() + "." + id;
     const bool changed = binding != m_chosenDetectorInput || backend != m_detectorBackend;
     if (!changed)
         return;
@@ -667,10 +669,10 @@ void RobotWindow::refreshDetectorCameraRouting()
     m_sceneImageSize = QSize();
     m_calibrationFrame.release();
     clearHomographyImage();
-    ui->gvImageViewer->SetImage(QPixmap());
-    ui->gvImageViewer->DrawObjects(QList<QPolygonF>());
-    ui->fImageSource->setVisible(id == images);
-    ui->pbCapture->setEnabled(backend != "Offline");
+    m_visionPage->ui->gvImageViewer->SetImage(QPixmap());
+    m_visionPage->ui->gvImageViewer->DrawObjects(QList<QPolygonF>());
+    m_visionPage->ui->fImageSource->setVisible(id == images);
+    m_visionPage->ui->pbCapture->setEnabled(backend != "Offline");
     const auto epoch = ++m_cameraInputEpoch;
     m_imagePipelineController->setInputEpoch(epoch);
     QMetaObject::invokeMethod(
@@ -712,11 +714,11 @@ void RobotWindow::refreshDetectorCameraRouting()
     }
     const int interval =
         id == images
-            ? qBound(10, ui->leCaptureInterval->text().toInt(), 10000)
+            ? qBound(10, m_visionPage->ui->leCaptureInterval->text().toInt(), 10000)
             : qRound(1000. /
                      qBound(.1, vars.getVarScoped(ProjectName, id + ".Capture.Fps", 2.).toDouble(),
                             100.));
-    ui->leCaptureInterval->setText(QString::number(interval));
+    m_visionPage->ui->leCaptureInterval->setText(QString::number(interval));
     if (detectorHasLiveInput() || (wasOn && id == images))
         CameraTimer.start(interval);
     vars.updateVarScoped(ProjectName, "Camera.Connected",
@@ -731,9 +733,9 @@ void RobotWindow::migrateDetectorCalibration(const QString& key, const QString& 
     auto& vars = VariableManager::instance();
     if (vars.containsFullKeyScoped(ProjectName, key + ".Valid"))
         return;
-    const QString profile = ui->cbSelectedDetecting->currentText();
+    const QString profile = m_visionPage->ui->cbSelectedDetecting->currentText();
     const QString type = id == images ? QStringLiteral("Images") : cameraBackend(id);
-    const int legacyIndex = ui->cbSourceForImageProvider->findText(type);
+    const int legacyIndex = m_visionPage->ui->cbSourceForImageProvider->findText(type);
     if (legacyIndex < 0)
         return;
     const QString old = QStringLiteral("Cell.Vision.%1.%2.%3")
@@ -790,7 +792,7 @@ void RobotWindow::updateCameraProfile()
     if (id == detectorInput())
     {
         const int interval = qRound(1000. / fps);
-        ui->leCaptureInterval->setText(QString::number(interval));
+        m_visionPage->ui->leCaptureInterval->setText(QString::number(interval));
         if (CameraTimer.isActive() && !(m_detectorTracking && usesCameraMotion(m_runningDetectorTrackingId)))
             CameraTimer.setInterval(interval);
     }

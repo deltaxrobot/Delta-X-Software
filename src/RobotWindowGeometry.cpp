@@ -9,6 +9,7 @@
 #include <QHeaderView>
 #include <QLineF>
 #include <QScrollArea>
+#include <QStatusBar>
 #include <QTableWidget>
 #include <QTextBrowser>
 #include <array>

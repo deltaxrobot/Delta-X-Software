@@ -10,6 +10,8 @@
 #include "ui_RobotWindow.h"
 #include "GeometryPage.h"
 #include "ui_GeometryPage.h"
+#include "VisionPage.h"
+#include "ui_VisionPage.h"
 #include "WorkerThreadShutdown.h"
 #include "SoftwareManager.h"
 #include "MainWindow.h"
@@ -335,11 +337,12 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     m_sliderPage = new SliderPage(ui->SliderTab);
     m_externalDevicePage = new ExternalDevicePage(ui->MCUTab);
     m_geometryPage = new GeometryPage(ui->tPointTool);
+    m_visionPage = new VisionPage(ui->tObjectDetecting);
     // Shared controls are styled globally by UiTheme. Clear the legacy
     // Designer presentation rules as well as the window-level stylesheet.
     // Preserve only domain canvases; jogging uses its own shared-theme rules.
     const QList<QWidget*> preservedVisualRoots = {
-        ui->wConveyorCanvas,
+        m_visionPage->ui->wConveyorCanvas,
     };
     UiTheme::prepareForm(this, preservedVisualRoots);
     // Only XYZ continuous jogging is implemented. The old rotary placeholders
@@ -373,12 +376,12 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     InitEvents();
 
     {
-        const QSignalBlocker block(ui->cbSelectedDetecting);
+        const QSignalBlocker block(m_visionPage->ui->cbSelectedDetecting);
         const auto profile = VariableManager::instance().getVarScoped(
             ProjectName, QStringLiteral("Camera.DetectorProfile")).toString();
-        const int index = ui->cbSelectedDetecting->findText(profile);
+        const int index = m_visionPage->ui->cbSelectedDetecting->findText(profile);
         if (profile.startsWith(QStringLiteral("detect")) && index >= 0)
-            ui->cbSelectedDetecting->setCurrentIndex(index);
+            m_visionPage->ui->cbSelectedDetecting->setCurrentIndex(index);
     }
     LoadSettings();
     InitDefaultValue();
@@ -431,7 +434,7 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     updateHomeAvailability();
     connect(ui->twModule, &QTabWidget::currentChanged, m_mouseJog, &MouseJogPanel::stop);
     const QList<QWidget*> primaryActions = {
-        ui->pbExecuteGcodes, ui->pbSaveGcode, ui->pbRunExternalScript,
+        ui->pbExecuteGcodes, ui->pbSaveGcode, m_visionPage->ui->pbRunExternalScript,
         m_geometryPage->ui->pbSaveTrackingManager, ui->pbConnectRobot,
         ui->pbConveyorConnect, ui->pbConnectEncoder, m_sliderPage->ui->pbSlidingConnect
     };
@@ -449,8 +452,8 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     const QList<QWidget*> stopOrDestructiveActions = {
         ui->pbStopConveyor, ui->pbStopCustomConveyor1,
         ui->pbStopCustomConveyor2, ui->pbStopCustomConveyor3,
-        ui->tbDeleteGcodeFile, ui->pbClearAllObjects,
-        ui->pbClearDetectObjects, m_geometryPage->ui->pbClearCalibrationPoints
+        ui->tbDeleteGcodeFile, m_visionPage->ui->pbClearAllObjects,
+        m_visionPage->ui->pbClearDetectObjects, m_geometryPage->ui->pbClearCalibrationPoints
     };
     for (QWidget* action : stopOrDestructiveActions)
         UiTheme::setControlRole(action, QStringLiteral("danger"));
@@ -553,7 +556,7 @@ void RobotWindow::InitVariables()
     });
 
     ObjectModel = new ObjectInfoModel(this);
-    ui->tvObjectTable->setModel(ObjectModel);
+    m_visionPage->ui->tvObjectTable->setModel(ObjectModel);
     
     // Initialize context menu for object table
     initObjectTableContextMenu();
@@ -695,8 +698,8 @@ void RobotWindow::InitOtherThreadObjects()
 
     CameraThread->start();
 
-    if(ui->cbSourceForImageProvider->findText("Phone Camera")<0)
-        ui->cbSourceForImageProvider->addItem("Phone Camera");
+    if(m_visionPage->ui->cbSourceForImageProvider->findText("Phone Camera")<0)
+        m_visionPage->ui->cbSourceForImageProvider->addItem("Phone Camera");
     connect(CameraInstance->phoneServer,&PhoneCameraServer::pairedChanged,this,[this](bool paired){
         if(!paired && isCameraLoaded && cameraBackend(m_liveVisionCamera)=="Phone Camera")
             StopCapture();
@@ -713,9 +716,7 @@ void RobotWindow::InitOtherThreadObjects()
     InitControlPlane();
 
     connect(CameraInstance, &Camera::connectedResult, this, &RobotWindow::UpdateCameraConnectedState);
-    connect(CameraInstance, &Camera::connectedResult, this, [this](bool, int) {
-        updateCameraInfoDisplay();
-    });
+    connect(CameraInstance, &Camera::connectedResult, m_visionPage, &VisionPage::showImageInfo);
 
     connect(&CameraTimer, &QTimer::timeout, this, &RobotWindow::detectorCaptureTick);
 
@@ -1493,7 +1494,7 @@ void RobotWindow::InitObjectDetectingModule()
             this, &RobotWindow::onMappingMatrixUpdated);
     connect(m_imagePipelineController, &ImagePipelineController::mappingValidityChanged,
             this, [this](bool valid, const QString& reason) {
-        QString detectingKey = ui->cbSelectedDetecting->currentText();
+        QString detectingKey = m_visionPage->ui->cbSelectedDetecting->currentText();
         if (detectingKey.isEmpty())
             detectingKey = QStringLiteral("tracking0");
         if (!valid) {
@@ -1512,7 +1513,7 @@ void RobotWindow::InitObjectDetectingModule()
     });
     connect(m_imagePipelineController, &ImagePipelineController::previewFailed,
             this, [this](const QString& reason) {
-        if (ui->cbDetectingAlgorithm->currentText() == "YOLO" &&
+        if (m_visionPage->ui->cbDetectingAlgorithm->currentText() == "YOLO" &&
             reason == QStringLiteral("External Vision detector is not connected"))
             return;
         m_detectorFault = reason;
@@ -1598,61 +1599,62 @@ void RobotWindow::InitObjectDetectingModule()
 
     // ---------- Main UI -------
 
-    connect(ui->pbLoadCamera, SIGNAL(clicked(bool)), this, SLOT(LoadWebcam()));
-    connect(ui->pbLoadTestImage, SIGNAL(clicked(bool)), this, SLOT(LoadImages()));
+    connect(m_visionPage->ui->pbLoadCamera, SIGNAL(clicked(bool)), this, SLOT(LoadWebcam()));
+    connect(m_visionPage->ui->pbLoadTestImage, SIGNAL(clicked(bool)), this, SLOT(LoadImages()));
     if (QPushButton* intrinsicButton = findChild<QPushButton*>(QStringLiteral("pbIntrinsicCalibration"))) {
         connect(intrinsicButton, &QPushButton::clicked,
                 this, &RobotWindow::CalibrateCameraIntrinsics);
     }
-    connect(ui->cbDetectingAlgorithm, SIGNAL(currentIndexChanged(int)), this, SLOT(SelectObjectDetectingAlgorithm(int)));
+    connect(m_visionPage->ui->cbDetectingAlgorithm, SIGNAL(currentIndexChanged(int)), this, SLOT(SelectObjectDetectingAlgorithm(int)));
 
-    connect(ui->cbSendingImageMethod, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), [=](int index){
+    connect(m_visionPage->ui->cbSendingImageMethod, static_cast<void (QComboBox::*)(int)>(&QComboBox::currentIndexChanged), [=](int index){
         ConnectionManager->imageSendingMethod = index;
     });
 
     InitExternalVisionUI();
 
-    ui->gvImageViewer->ProjectName = ProjectName;
+    m_visionPage->ui->gvImageViewer->ProjectName = ProjectName;
 
-    connect(ui->pbGetSizeTool, &QPushButton::toggled,  [=](bool checked)
+    connect(m_visionPage->ui->pbGetSizeTool, &QPushButton::toggled,  [=](bool checked)
     {
         if (checked == true)
         {
-            if (ui->pbMappingPointTool->isChecked()) {
-                const QSignalBlocker block(ui->pbGetSizeTool);
-                ui->gvImageViewer->SelectNoTool();
-                ui->pbGetSizeTool->setChecked(true);
+            if (m_visionPage->ui->pbMappingPointTool->isChecked()) {
+                const QSignalBlocker block(m_visionPage->ui->pbGetSizeTool);
+                m_visionPage->ui->gvImageViewer->SelectNoTool();
+                m_visionPage->ui->pbGetSizeTool->setChecked(true);
             }
 
-            ui->gvImageViewer->SelectRectTool();
+            m_visionPage->ui->gvImageViewer->SelectRectTool();
 
-            ui->pbCapture->clicked();
+            m_visionPage->ui->pbCapture->clicked();
         }
         else
         {
-            ui->gvImageViewer->SelectNoTool();
+            m_visionPage->ui->gvImageViewer->SelectNoTool();
         }
     });
-    connect(ui->pbCalibrateImageMapping, &QPushButton::clicked, this, &RobotWindow::openDetectorXYCalibration);
-    connect(ui->pbCropTool, &QPushButton::clicked, [=](bool checked)
+    connect(m_visionPage->ui->pbCalibrateImageMapping, &QPushButton::clicked, this, &RobotWindow::openDetectorXYCalibration);
+    connect(m_visionPage->ui->pbCropTool, &QPushButton::clicked, [=](bool checked)
     {
-        EditImage(ui->pbWarpTool->isChecked(), ui->pbCropTool->isChecked());
+        EditImage(m_visionPage->ui->pbWarpTool->isChecked(), m_visionPage->ui->pbCropTool->isChecked());
 
     });
 
-    ui->pbWarpTool->setText(tr("Perspective…"));
-    ui->pbWarpTool->setToolTip(tr("Straighten an image with four corners or a chessboard"));
-    connect(ui->pbWarpTool, &QPushButton::clicked, this, &RobotWindow::openPerspectiveTool);
+    m_visionPage->ui->pbWarpTool->setText(tr("Perspective…"));
+    m_visionPage->ui->pbWarpTool->setToolTip(tr("Straighten an image with four corners or a chessboard"));
+    connect(m_visionPage->ui->pbWarpTool, &QPushButton::clicked, this, &RobotWindow::openPerspectiveTool);
 
-    ui->pbFilterTool->setToolTip(tr("Box one object to sample its color and size."));
-    ui->pbGetSizeTool->setToolTip(tr("Measure pixels manually. For local detection, use Filter to sample color and size together."));
-    connect(ui->pbFilterTool, &QPushButton::clicked, this, &RobotWindow::OpenColorFilterWindow);
+    m_visionPage->ui->pbFilterTool->setToolTip(tr("Box one object to sample its color and size."));
+    m_visionPage->ui->pbGetSizeTool->setToolTip(tr("Measure pixels manually. For local detection, use Filter to sample color and size together."));
+    connect(m_visionPage->ui->pbFilterTool, &QPushButton::clicked, this, &RobotWindow::OpenColorFilterWindow);
 
-    connect(ui->pbClearDetectObjects, &QPushButton::clicked, this, &RobotWindow::ClearDetectObjects);
+    connect(m_visionPage->ui->pbClearDetectObjects, &QPushButton::clicked, this, &RobotWindow::ClearDetectObjects);
 
-    connect(ui->gvImageViewer, &ImageViewer::selectedNoTool, this, &RobotWindow::UnselectToolButtons);
+    connect(m_visionPage->ui->gvImageViewer, &ImageViewer::selectedNoTool, this, &RobotWindow::UnselectToolButtons);
 
-    connect(ui->gvImageViewer, &ImageViewer::changedRect, this, &RobotWindow::GetObjectSizeFromImage);
+    connect(m_visionPage->ui->gvImageViewer, &ImageViewer::changedRect, this,
+            [this](QRectF rect) { emit GotOjectFilterInfo(m_visionPage->objectFilterFromImageRect(rect)); });
 
     auto applyThresholdsToCurrentTracking = [=]()
     {
@@ -1664,17 +1666,17 @@ void RobotWindow::InitObjectDetectingModule()
         QMetaObject::invokeMethod(
             TrackingManagerInstance->Trackings.at(index),
             "SetAssociationThresholds", Qt::QueuedConnection,
-            Q_ARG(float, ui->leIoUThreshold->text().toFloat()),
-            Q_ARG(float, ui->leDistanceThreshold->text().toFloat()));
+            Q_ARG(float, m_visionPage->ui->leIoUThreshold->text().toFloat()),
+            Q_ARG(float, m_visionPage->ui->leDistanceThreshold->text().toFloat()));
     };
 
-    connect(ui->leIoUThreshold, &QLineEdit::returnPressed, this, [=](){ applyThresholdsToCurrentTracking(); });
-    connect(ui->leDistanceThreshold, &QLineEdit::returnPressed, this, [=](){ applyThresholdsToCurrentTracking(); });
+    connect(m_visionPage->ui->leIoUThreshold, &QLineEdit::returnPressed, this, [=](){ applyThresholdsToCurrentTracking(); });
+    connect(m_visionPage->ui->leDistanceThreshold, &QLineEdit::returnPressed, this, [=](){ applyThresholdsToCurrentTracking(); });
 
-    connect(ui->pbZoomInCameraView, &QPushButton::clicked, this,
-            [this] { ui->gvImageViewer->ZoomIn(1.25); });
-    connect(ui->pbZoomOutCameraView, &QPushButton::clicked, this,
-            [this] { ui->gvImageViewer->ZoomOut(1.25); });
+    connect(m_visionPage->ui->pbZoomInCameraView, &QPushButton::clicked, this,
+            [this] { m_visionPage->ui->gvImageViewer->ZoomIn(1.25); });
+    connect(m_visionPage->ui->pbZoomOutCameraView, &QPushButton::clicked, this,
+            [this] { m_visionPage->ui->gvImageViewer->ZoomOut(1.25); });
 
     const auto applyTrackingBounds = [this]() {
         const int index = detectorTrackingTarget();
@@ -1683,34 +1685,34 @@ void RobotWindow::InitObjectDetectingModule()
         QMetaObject::invokeMethod(
             TrackingManagerInstance->Trackings.at(index),
             "SetTrackingBounds", Qt::QueuedConnection,
-            Q_ARG(float, ui->leLimitMinX->text().toFloat()),
-            Q_ARG(float, ui->leLimitMaxX->text().toFloat()),
-            Q_ARG(float, ui->leLimitMinY->text().toFloat()),
-            Q_ARG(float, ui->leLimitMaxY->text().toFloat()));
+            Q_ARG(float, m_visionPage->ui->leLimitMinX->text().toFloat()),
+            Q_ARG(float, m_visionPage->ui->leLimitMaxX->text().toFloat()),
+            Q_ARG(float, m_visionPage->ui->leLimitMinY->text().toFloat()),
+            Q_ARG(float, m_visionPage->ui->leLimitMaxY->text().toFloat()));
     };
-    connect(ui->leLimitMinX, &QLineEdit::returnPressed, this, applyTrackingBounds);
-    connect(ui->leLimitMaxX, &QLineEdit::returnPressed, this, applyTrackingBounds);
-    connect(ui->leLimitMinY, &QLineEdit::returnPressed, this, applyTrackingBounds);
-    connect(ui->leLimitMaxY, &QLineEdit::returnPressed, this, applyTrackingBounds);
+    connect(m_visionPage->ui->leLimitMinX, &QLineEdit::returnPressed, this, applyTrackingBounds);
+    connect(m_visionPage->ui->leLimitMaxX, &QLineEdit::returnPressed, this, applyTrackingBounds);
+    connect(m_visionPage->ui->leLimitMinY, &QLineEdit::returnPressed, this, applyTrackingBounds);
+    connect(m_visionPage->ui->leLimitMaxY, &QLineEdit::returnPressed, this, applyTrackingBounds);
 
 
     // ---------- Image Provider -------
 
-    connect(ui->pbCapture, &QPushButton::clicked, CameraInstance, &Camera::GeneralCapture);
-    connect(ui->leCaptureInterval, &QLineEdit::returnPressed, this, [this]() {
+    connect(m_visionPage->ui->pbCapture, &QPushButton::clicked, CameraInstance, &Camera::GeneralCapture);
+    connect(m_visionPage->ui->leCaptureInterval, &QLineEdit::returnPressed, this, [this]() {
         bool valid = false;
-        const int interval = ui->leCaptureInterval->text().trimmed().toInt(&valid);
+        const int interval = m_visionPage->ui->leCaptureInterval->text().trimmed().toInt(&valid);
         if (!valid || interval < 10 || interval > 10000)
         {
             logProjectActivity("Capture interval must be between 10 and 10000 ms");
             statusBar()->showMessage(tr("Enter a capture interval from 10 to 10000 ms."), 5000);
-            ui->leCaptureInterval->selectAll();
+            m_visionPage->ui->leCaptureInterval->selectAll();
             return;
         }
 
-        ui->leCaptureInterval->setText(QString::number(interval));
+        m_visionPage->ui->leCaptureInterval->setText(QString::number(interval));
         const QString prefix = ProjectName + "." +
-                               ui->cbSelectedDetecting->currentText() + ".";
+                               m_visionPage->ui->cbSelectedDetecting->currentText() + ".";
         UpdateVariable(prefix + "WebcamInterval", interval);
 
         if (CameraTimer.isActive())
@@ -1733,43 +1735,43 @@ void RobotWindow::InitObjectDetectingModule()
         statusBar()->showMessage(message, 5000);
     });
 
-    connect(ui->pbSaveImage, &QPushButton::clicked, [=](bool checked)
+    connect(m_visionPage->ui->pbSaveImage, &QPushButton::clicked, [=](bool checked)
     {
-        ui->fCapturingImages->setVisible(true);
-        ui->lwImageList->setVisible(true);
+        m_visionPage->ui->fCapturingImages->setVisible(true);
+        m_visionPage->ui->lwImageList->setVisible(true);
 
-        QString absolutePath = checkAndCreateDir(ui->leImageFolder->text());
+        QString absolutePath = checkAndCreateDir(m_visionPage->ui->leImageFolder->text());
 
         if (!m_calibrationFrame.empty())
             saveImageWithUniqueName(m_calibrationFrame, absolutePath);
     });
 
-    connect(ui->tbOpenSaveFolder, &QPushButton::clicked, [=](bool checked)
+    connect(m_visionPage->ui->tbOpenSaveFolder, &QPushButton::clicked, [=](bool checked)
     {
-        QString absolutePath = checkAndCreateDir(ui->leImageFolder->text());
+        QString absolutePath = checkAndCreateDir(m_visionPage->ui->leImageFolder->text());
         QDesktopServices::openUrl(QUrl::fromLocalFile(absolutePath));
     });
 
-    connect(ui->pbRefreshImageFolder, &QPushButton::clicked, [=](bool checked)
+    connect(m_visionPage->ui->pbRefreshImageFolder, &QPushButton::clicked, [=](bool checked)
     {
-        ui->fCapturingImages->setVisible(true);
-        ui->lwImageList->setVisible(true);
+        m_visionPage->ui->fCapturingImages->setVisible(true);
+        m_visionPage->ui->lwImageList->setVisible(true);
 
-        QString absolutePath = checkAndCreateDir(ui->leImageFolder->text());
-        loadImages(absolutePath, ui->lwImageList);
+        QString absolutePath = checkAndCreateDir(m_visionPage->ui->leImageFolder->text());
+        loadImages(absolutePath, m_visionPage->ui->lwImageList);
     });
 
-    connect(ui->lwImageList, &QListWidget::itemClicked, this, &RobotWindow::onImageItemClicked);
+    connect(m_visionPage->ui->lwImageList, &QListWidget::itemClicked, this, &RobotWindow::onImageItemClicked);
 
     if (m_imagePipelineController) {
         connect(this, SIGNAL(GotResizePara(cv::Size)), m_imagePipelineController, SLOT(inputResize(cv::Size)));
-        connect(ui->gvImageViewer, SIGNAL(changedQuadrangle(QPolygonF)), m_imagePipelineController, SLOT(inputPerspectiveQuadrangle(QPolygonF)));
-        connect(ui->gvImageViewer, SIGNAL(changedArea(QRectF)), m_imagePipelineController, SLOT(inputCropArea(QRectF)));
+        connect(m_visionPage->ui->gvImageViewer, SIGNAL(changedQuadrangle(QPolygonF)), m_imagePipelineController, SLOT(inputPerspectiveQuadrangle(QPolygonF)));
+        connect(m_visionPage->ui->gvImageViewer, SIGNAL(changedArea(QRectF)), m_imagePipelineController, SLOT(inputCropArea(QRectF)));
     }
 
-    connect(ui->leImageWidth, &QLineEdit::returnPressed,
+    connect(m_visionPage->ui->leImageWidth, &QLineEdit::returnPressed,
     [=] (){
-        int newW = ui->leImageWidth->text().toInt();
+        int newW = m_visionPage->ui->leImageWidth->text().toInt();
 
        int imgW = 0;
        int imgH = 0;
@@ -1781,16 +1783,16 @@ void RobotWindow::InitObjectDetectingModule()
 
         int newH = ImageTool::Map(newW, imgW, imgH);
 
-        ui->leImageHeight->setText(QString::number(newH));
+        m_visionPage->ui->leImageHeight->setText(QString::number(newH));
 
         emit GotResizePara(cv::Size(newW, newH));
 
         SaveDetectingUI();
     });
 
-    connect(ui->leImageHeight, &QLineEdit::returnPressed,
+    connect(m_visionPage->ui->leImageHeight, &QLineEdit::returnPressed,
     [=] (){
-        int newH = ui->leImageHeight->text().toInt();
+        int newH = m_visionPage->ui->leImageHeight->text().toInt();
 
        int imgW = 0;
        int imgH = 0;
@@ -1802,17 +1804,17 @@ void RobotWindow::InitObjectDetectingModule()
 
         int newW = ImageTool::Map(newH, imgH, imgW);
 
-        ui->leImageWidth->setText(QString::number(newW));
+        m_visionPage->ui->leImageWidth->setText(QString::number(newW));
 
         emit GotResizePara(cv::Size(newW, newH));
 
         SaveDetectingUI();
     });
 
-    connect(ui->tbAutoResizeImage, &QToolButton::toggled, [=](bool checked)
+    connect(m_visionPage->ui->tbAutoResizeImage, &QToolButton::toggled, [=](bool checked)
     {
         VariableManager::instance().updateVarScoped(ProjectName,
-            ui->cbSelectedDetecting->currentText() + ".ResizeEnabled", checked);
+            m_visionPage->ui->cbSelectedDetecting->currentText() + ".ResizeEnabled", checked);
         if (m_imagePipelineController) {
             m_imagePipelineController->configureAutoResize(checked);
         } else {
@@ -1835,10 +1837,10 @@ void RobotWindow::InitObjectDetectingModule()
         connect(m_imagePipelineController, &ImagePipelineController::legacyDetectorOverlayReady,
                 this, [this](const QList<QPolygonF>& overlay) {
             if (!m_holdingDetectorView && !m_latestDetectorView.detections.frameId)
-                ui->gvImageViewer->DrawObjects(overlay);
+                m_visionPage->ui->gvImageViewer->DrawObjects(overlay);
         });
     } else {
-        connect(ImageProcessingInstance->GetNode("DisplayImageNode"), SIGNAL(HadOutput(QPixmap)), ui->gvImageViewer, SLOT(SetImage(QPixmap)));
+        connect(ImageProcessingInstance->GetNode("DisplayImageNode"), SIGNAL(HadOutput(QPixmap)), m_visionPage->ui->gvImageViewer, SLOT(SetImage(QPixmap)));
     }
 
     connect(ParameterPanel, &FilterWindow::filterChanged,
@@ -1850,24 +1852,24 @@ void RobotWindow::InitObjectDetectingModule()
     connect(this, SIGNAL(GotOjectFilterInfo(Object)), m_imagePipelineController, SLOT(inputObjectFilter(Object)));
     // VisibleObjects forwarding handled by controller via pipeline
 
-    connect(ui->leDetectingObjectListName, &QLineEdit::returnPressed, this, [=]()
+    connect(m_visionPage->ui->leDetectingObjectListName, &QLineEdit::returnPressed, this, [=]()
     {
         QMetaObject::invokeMethod(
             ImageProcessingInstance, "SetObjectsName", Qt::QueuedConnection,
-            Q_ARG(QString, ui->leDetectingObjectListName->text()));
+            Q_ARG(QString, m_visionPage->ui->leDetectingObjectListName->text()));
     });
 
     // ========== CIRCLE DETECTION PARAMETERS ==========
-    connect(ui->leEdgeThreshold, &QLineEdit::returnPressed, this, &RobotWindow::UpdateCircleParameters);
-    connect(ui->leCenterThreshold, &QLineEdit::returnPressed, this, &RobotWindow::UpdateCircleParameters);
-    connect(ui->leMinRadius, &QLineEdit::returnPressed, this, &RobotWindow::UpdateCircleParameters);
-    connect(ui->leMaxRadius, &QLineEdit::returnPressed, this, &RobotWindow::UpdateCircleParameters);
+    connect(m_visionPage->ui->leEdgeThreshold, &QLineEdit::returnPressed, this, &RobotWindow::UpdateCircleParameters);
+    connect(m_visionPage->ui->leCenterThreshold, &QLineEdit::returnPressed, this, &RobotWindow::UpdateCircleParameters);
+    connect(m_visionPage->ui->leMinRadius, &QLineEdit::returnPressed, this, &RobotWindow::UpdateCircleParameters);
+    connect(m_visionPage->ui->leMaxRadius, &QLineEdit::returnPressed, this, &RobotWindow::UpdateCircleParameters);
     
     // Load default circle parameters
-    ui->leEdgeThreshold->setText("100");
-    ui->leCenterThreshold->setText("30"); 
-    ui->leMinRadius->setText("10");
-    ui->leMaxRadius->setText("100");
+    m_visionPage->ui->leEdgeThreshold->setText("100");
+    m_visionPage->ui->leCenterThreshold->setText("30");
+    m_visionPage->ui->leMinRadius->setText("10");
+    m_visionPage->ui->leMaxRadius->setText("100");
 
 
     // Khai b�o v� kh?i t?o lu?ng
@@ -1953,17 +1955,17 @@ void RobotWindow::InitGcodeEditorModule()
 
 void RobotWindow::InitExternalVisionUI()
 {
-    ui->cbSendingImageMethod->clear();
-    ui->cbSendingImageMethod->addItem(QStringLiteral("DXV2 · Binary JPEG"));
-    ui->cbSendingImageMethod->setEnabled(false);
-    ui->cbSendingImageMethod->setToolTip(
+    m_visionPage->ui->cbSendingImageMethod->clear();
+    m_visionPage->ui->cbSendingImageMethod->addItem(QStringLiteral("DXV2 · Binary JPEG"));
+    m_visionPage->ui->cbSendingImageMethod->setEnabled(false);
+    m_visionPage->ui->cbSendingImageMethod->setToolTip(
         tr("External Vision tracking always uses the correlated DXV2 protocol."));
-    ui->pbExternalScriptHelp->setToolTip(tr("Open the External Vision setup and protocol guide"));
-    ui->pbOpenScriptExample->setToolTip(tr("Open the supplied DXV2 Python examples"));
-    ui->pbRunExternalScript->setToolTip(tr("Start or stop the selected Python detector"));
-    ui->pbExternalScriptOpen->setToolTip(tr("Select a Python detector script"));
+    m_visionPage->ui->pbExternalScriptHelp->setToolTip(tr("Open the External Vision setup and protocol guide"));
+    m_visionPage->ui->pbOpenScriptExample->setToolTip(tr("Open the supplied DXV2 Python examples"));
+    m_visionPage->ui->pbRunExternalScript->setToolTip(tr("Start or stop the selected Python detector"));
+    m_visionPage->ui->pbExternalScriptOpen->setToolTip(tr("Select a Python detector script"));
 
-    if (QGridLayout* layout = qobject_cast<QGridLayout*>(ui->fExternalScriptPanel->layout())) {
+    if (QGridLayout* layout = qobject_cast<QGridLayout*>(m_visionPage->ui->fExternalScriptPanel->layout())) {
         // Build this panel once. Rebuilding its grid when the workspace opens
         // used to hide the runtime status and the interpreter selector.
         while (auto* item = layout->takeAt(0)) {
@@ -1973,21 +1975,21 @@ void RobotWindow::InitExternalVisionUI()
         }
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(5);
-        layout->addWidget(ui->label_145, 0, 0, 1, 4);
-        layout->addWidget(ui->lePythonUrl, 1, 0, 1, 3);
-        layout->addWidget(ui->pbExternalScriptOpen, 1, 3);
-        layout->addWidget(ui->pbRunExternalScript, 2, 0);
-        layout->addWidget(ui->pbOpenScriptExample, 2, 1, 1, 2);
-        layout->addWidget(ui->pbExternalScriptHelp, 2, 3);
-        for (QWidget* widget : QList<QWidget*>{ui->label_145, ui->lePythonUrl,
-                 ui->pbExternalScriptOpen, ui->pbRunExternalScript, ui->pbOpenScriptExample,
-                 ui->pbExternalScriptHelp})
+        layout->addWidget(m_visionPage->ui->label_145, 0, 0, 1, 4);
+        layout->addWidget(m_visionPage->ui->lePythonUrl, 1, 0, 1, 3);
+        layout->addWidget(m_visionPage->ui->pbExternalScriptOpen, 1, 3);
+        layout->addWidget(m_visionPage->ui->pbRunExternalScript, 2, 0);
+        layout->addWidget(m_visionPage->ui->pbOpenScriptExample, 2, 1, 1, 2);
+        layout->addWidget(m_visionPage->ui->pbExternalScriptHelp, 2, 3);
+        for (QWidget* widget : QList<QWidget*>{m_visionPage->ui->label_145, m_visionPage->ui->lePythonUrl,
+                 m_visionPage->ui->pbExternalScriptOpen, m_visionPage->ui->pbRunExternalScript, m_visionPage->ui->pbOpenScriptExample,
+                 m_visionPage->ui->pbExternalScriptHelp})
             widget->show();
-        QLabel* statusTitle = new QLabel(tr("Detector status"), ui->fExternalScriptPanel);
-        externalVisionStatusLabel = new QLabel(ui->fExternalScriptPanel);
+        QLabel* statusTitle = new QLabel(tr("Detector status"), m_visionPage->ui->fExternalScriptPanel);
+        externalVisionStatusLabel = new QLabel(m_visionPage->ui->fExternalScriptPanel);
         externalVisionStatusLabel->setObjectName(QStringLiteral("externalVisionStatus"));
         externalVisionStatusLabel->setWordWrap(true);
-        externalVisionMetricsLabel = new QLabel(ui->fExternalScriptPanel);
+        externalVisionMetricsLabel = new QLabel(m_visionPage->ui->fExternalScriptPanel);
         externalVisionMetricsLabel->setWordWrap(true);
         externalVisionMetricsLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
         UiTheme::setStatusRole(externalVisionMetricsLabel, QStringLiteral("muted"));
@@ -1996,7 +1998,7 @@ void RobotWindow::InitExternalVisionUI()
         layout->addWidget(externalVisionMetricsLabel, 7, 0, 1, 4);
         externalVisionMetricsLabel->setAccessibleName(tr("Activity"));
 
-        externalVisionPythonEdit = new QLineEdit(ui->fExternalScriptPanel);
+        externalVisionPythonEdit = new QLineEdit(m_visionPage->ui->fExternalScriptPanel);
 #ifdef Q_OS_WIN
         const QString defaultPython = QStringLiteral("python");
 #else
@@ -2009,12 +2011,12 @@ void RobotWindow::InitExternalVisionUI()
         externalVisionPythonEdit->setToolTip(
             tr("Python executable name or full path used by the Play button"));
         QPushButton* pythonBrowse = new QPushButton(QStringLiteral("..."),
-                                                    ui->fExternalScriptPanel);
+                                                    m_visionPage->ui->fExternalScriptPanel);
         pythonBrowse->setMaximumWidth(32);
-        layout->addWidget(new QLabel(tr("Python executable"), ui->fExternalScriptPanel), 3, 0, 1, 4);
+        layout->addWidget(new QLabel(tr("Python executable"), m_visionPage->ui->fExternalScriptPanel), 3, 0, 1, 4);
         layout->addWidget(externalVisionPythonEdit, 4, 0, 1, 3);
         layout->addWidget(pythonBrowse, 4, 3);
-        ui->pbOpenScriptExample->setText(tr("Examples"));
+        m_visionPage->ui->pbOpenScriptExample->setText(tr("Examples"));
         connect(externalVisionPythonEdit, &QLineEdit::editingFinished, this, [this]() {
             QSettings().setValue(QStringLiteral("ExternalVision/PythonExecutable"),
                                  externalVisionPythonEdit->text().trimmed());
@@ -2050,25 +2052,25 @@ void RobotWindow::InitExternalVisionUI()
     auto host = ConnectionManager->hostAddress;
     if (host == "0.0.0.0" || host == "::")
         host = "127.0.0.1";
-    m_yoloPanel = new YoloDetectorPanel(adapter, serverPort, host, ui->gbCameraObject);
-    ui->verticalLayout_31->addWidget(m_yoloPanel);
+    m_yoloPanel = new YoloDetectorPanel(adapter, serverPort, host, m_visionPage->ui->gbCameraObject);
+    m_visionPage->ui->verticalLayout_31->addWidget(m_yoloPanel);
     connect(m_yoloPanel, &YoloDetectorPanel::datasetRequested, this, &RobotWindow::openYoloDataset);
     connect(m_yoloPanel, &YoloDetectorPanel::confidenceChanged, m_imagePipelineController,
             &ImagePipelineController::setYoloConfidence);
     connect(m_yoloPanel, &YoloDetectorPanel::confidenceChanged, this, [this](int percent) {
         if (!m_restoringCameraMapping)
             VariableManager::instance().updateVarScoped(ProjectName,
-                ui->cbSelectedDetecting->currentText() + ".YOLO.ConfidencePercent", percent);
+                m_visionPage->ui->cbSelectedDetecting->currentText() + ".YOLO.ConfidencePercent", percent);
     });
     connect(m_yoloPanel, &YoloDetectorPanel::pickRulesChanged, this, [this](const QJsonObject& rules) {
         m_imagePipelineController->setYoloPickRules(rules);
         clearDetectorView();
         VariableManager::instance().updateVarScoped(ProjectName,
-            ui->cbSelectedDetecting->currentText() + ".YOLO.PickRules", QString::fromUtf8(QJsonDocument(rules).toJson(QJsonDocument::Compact)));
+            m_visionPage->ui->cbSelectedDetecting->currentText() + ".YOLO.PickRules", QString::fromUtf8(QJsonDocument(rules).toJson(QJsonDocument::Compact)));
     });
     connect(m_yoloPanel, &YoloDetectorPanel::modelSelected, this, [this](const QString& path) {
         VariableManager::instance().updateVarScoped(ProjectName,
-            ui->cbSelectedDetecting->currentText() + ".YOLO.Model", path);
+            m_visionPage->ui->cbSelectedDetecting->currentText() + ".YOLO.Model", path);
     });
     connect(m_yoloPanel, &YoloDetectorPanel::sessionChanged, ConnectionManager,
             &SocketConnectionManager::setVisionSession, Qt::QueuedConnection);
@@ -2172,13 +2174,13 @@ void RobotWindow::InitExternalVisionUI()
         });
     }
 
-    connect(ui->lePythonUrl, &QLineEdit::editingFinished, this, [this]() {
-        QString detectingKey = ui->cbSelectedDetecting->currentText();
+    connect(m_visionPage->ui->lePythonUrl, &QLineEdit::editingFinished, this, [this]() {
+        QString detectingKey = m_visionPage->ui->cbSelectedDetecting->currentText();
         if (detectingKey.isEmpty())
             detectingKey = QStringLiteral("tracking0");
         VariableManager::instance().updateVarScoped(
             ProjectName, detectingKey + QStringLiteral(".ExternalVision.Script"),
-            ui->lePythonUrl->text().trimmed());
+            m_visionPage->ui->lePythonUrl->text().trimmed());
     });
 }
 
@@ -2857,7 +2859,7 @@ void RobotWindow::ShowGScriptTemplateWizard()
     if (dialog.exec() != QDialog::Accepted)
         return;
     QString error;
-    const QString generated = dialog.program(ui->cbSelectedDetecting->currentText(), &error);
+    const QString generated = dialog.program(m_visionPage->ui->cbSelectedDetecting->currentText(), &error);
     if (generated.isEmpty()) {
         QMessageBox::warning(this, tr("G-Script templates"), error);
         return;
@@ -2999,14 +3001,14 @@ void RobotWindow::InitEvents()
     //------------ Image Processing -----------
 
 
-    connect(ui->pbRunExternalScript, SIGNAL(clicked(bool)), this, SLOT(RunExternalScript()));
-    connect(ui->pbExternalScriptOpen, SIGNAL(clicked(bool)), this, SLOT(OpenExternalScriptFolder()));
-    connect(ui->pbExternalScriptHelp, &QPushButton::clicked,
+    connect(m_visionPage->ui->pbRunExternalScript, SIGNAL(clicked(bool)), this, SLOT(RunExternalScript()));
+    connect(m_visionPage->ui->pbExternalScriptOpen, SIGNAL(clicked(bool)), this, SLOT(OpenExternalScriptFolder()));
+    connect(m_visionPage->ui->pbExternalScriptHelp, &QPushButton::clicked,
             this, &RobotWindow::OpenExternalVisionGuide);
-    connect(ui->pbOpenScriptExample, &QPushButton::clicked,
+    connect(m_visionPage->ui->pbOpenScriptExample, &QPushButton::clicked,
             this, &RobotWindow::OpenExternalVisionExample);
 
-    connect(ui->cbSourceForImageProvider, SIGNAL(currentIndexChanged(int)), this, SLOT(SelectImageProviderOption(int)));
+    connect(m_visionPage->ui->cbSourceForImageProvider, SIGNAL(currentIndexChanged(int)), this, SLOT(SelectImageProviderOption(int)));
 
     // -------- Point Tool -------
 
@@ -3099,10 +3101,10 @@ void RobotWindow::InitEvents()
 
 
     // ---- Object Detector Add Object Panel ----
-    connect(ui->pbAddObjectHere, &QPushButton::clicked, this, &RobotWindow::AddObjectAtPosition);
-    connect(ui->pbAddRandomObject, &QPushButton::clicked, this, &RobotWindow::AddRandomObject);
-    connect(ui->pbClearAllObjects, &QPushButton::clicked, this, &RobotWindow::ClearAllTrackedObjects);
-    connect(ui->pbEncoderPickProbe, &QPushButton::clicked, this, &RobotWindow::openEncoderPickProbe);
+    connect(m_visionPage->ui->pbAddObjectHere, &QPushButton::clicked, this, &RobotWindow::AddObjectAtPosition);
+    connect(m_visionPage->ui->pbAddRandomObject, &QPushButton::clicked, this, &RobotWindow::AddRandomObject);
+    connect(m_visionPage->ui->pbClearAllObjects, &QPushButton::clicked, this, &RobotWindow::ClearAllTrackedObjects);
+    connect(m_visionPage->ui->pbEncoderPickProbe, &QPushButton::clicked, this, &RobotWindow::openEncoderPickProbe);
 
     // ---- Setting ----
 
@@ -4329,7 +4331,7 @@ void RobotWindow::AddScriptThread()
         QString error;
         if (!available)
             error = tr("Select an available source in Vision");
-        else if (profile != ui->cbSelectedDetecting->currentText())
+        else if (profile != m_visionPage->ui->cbSelectedDetecting->currentText())
             error = tr("Select job %1 in Vision").arg(profile);
         else if (m_detectorTracking)
             error = tr("Stop continuous tracking before requesting a detection list");
@@ -4597,8 +4599,8 @@ void RobotWindow::AddTrackingThread()
     connect(tracking, SIGNAL(TestPointUpdated(QVector3D)), this, SLOT(UpdateTestPoint(QVector3D)));
 
     // Initialize thresholds from current UI values
-    tracking->IoUThreshold = ui->leIoUThreshold->text().toFloat();
-    tracking->DistanceThreshold = ui->leDistanceThreshold->text().toFloat();
+    tracking->IoUThreshold = m_visionPage->ui->leIoUThreshold->text().toFloat();
+    tracking->DistanceThreshold = m_visionPage->ui->leDistanceThreshold->text().toFloat();
     TrackingManagerInstance->Trackings.append(tracking);
     trackingThread->start();
     const QString encoderType = trackingEncoderType(tracking->EncoderName);
@@ -4613,9 +4615,9 @@ void RobotWindow::AddTrackingThread()
         refreshSceneTracking();
 
     // Keep detection list name in sync with the currently created tracking
-    if (ui && ui->leDetectingObjectListName)
+    if (ui && m_visionPage->ui->leDetectingObjectListName)
     {
-        ui->leDetectingObjectListName->setText(tracking->GetListName());
+        m_visionPage->ui->leDetectingObjectListName->setText(tracking->GetListName());
     }
     if (ImageProcessingInstance)
     {
@@ -4851,82 +4853,82 @@ void RobotWindow::applyEncoderRoute(const QString& encoder)
 void RobotWindow::LoadObjectDetectorSetting()
 {
     const QScopedValueRollback<bool> restoring(m_restoringCameraMapping, true);
-    QString prefix = ProjectName + "." + ui->cbSelectedDetecting->currentText() + ".";
+    QString prefix = ProjectName + "." + m_visionPage->ui->cbSelectedDetecting->currentText() + ".";
     if (ParameterPanel)
-        ParameterPanel->SetProfile(ui->cbSelectedDetecting->currentText());
+        ParameterPanel->SetProfile(m_visionPage->ui->cbSelectedDetecting->currentText());
 
-    ui->gvImageViewer->LoadSetting(prefix);
+    m_visionPage->ui->gvImageViewer->LoadSetting(prefix);
 
     //------------
 
     if (VariableManager::instance().getVar(prefix + "WarpEnable", false).toBool() == true)
     {
-        ui->pbWarpTool->setChecked(true);
+        m_visionPage->ui->pbWarpTool->setChecked(true);
     }
     else
     {
-        ui->pbWarpTool->setChecked(false);
+        m_visionPage->ui->pbWarpTool->setChecked(false);
     }
 
     if (VariableManager::instance().getVar(prefix + "CropEnable", false).toBool() == true)
     {
-        ui->pbCropTool->setChecked(true);
+        m_visionPage->ui->pbCropTool->setChecked(true);
     }
     else
     {
-        ui->pbCropTool->setChecked(false);
+        m_visionPage->ui->pbCropTool->setChecked(false);
     }
 
-    EditImage(ui->pbWarpTool->isChecked(), ui->pbCropTool->isChecked());
+    EditImage(m_visionPage->ui->pbWarpTool->isChecked(), m_visionPage->ui->pbCropTool->isChecked());
 
     QString imageSource = VariableManager::instance().getVar(prefix + "ImageSource", "source").toString();
 
-    int index = ui->cbSourceForImageProvider->findText(imageSource);
+    int index = m_visionPage->ui->cbSourceForImageProvider->findText(imageSource);
     if (index < 0 ||
         (imageSource == QStringLiteral("Industrial Camera") &&
          !industrialCameraBackendAvailable)) {
-        index = ui->cbSourceForImageProvider->findText(QStringLiteral("Webcam"));
+        index = m_visionPage->ui->cbSourceForImageProvider->findText(QStringLiteral("Webcam"));
         imageSource = QStringLiteral("Webcam");
         UpdateVariable(prefix + QStringLiteral("ImageSource"), imageSource);
     }
-    ui->cbSourceForImageProvider->setCurrentIndex(index);
+    m_visionPage->ui->cbSourceForImageProvider->setCurrentIndex(index);
 
-    ui->leCaptureInterval->setText(VariableManager::instance().getVar(prefix + "WebcamInterval", ui->leCaptureInterval->text()).toString());
+    m_visionPage->ui->leCaptureInterval->setText(VariableManager::instance().getVar(prefix + "WebcamInterval", m_visionPage->ui->leCaptureInterval->text()).toString());
 
-    ui->leImageWidth->setText(VariableManager::instance().getVar(prefix + "ResizeWidth", ui->leImageWidth->text()).toString());
-    ui->leImageHeight->setText(VariableManager::instance().getVar(prefix + "ResizeHeight", ui->leImageHeight->text()).toString());
+    m_visionPage->ui->leImageWidth->setText(VariableManager::instance().getVar(prefix + "ResizeWidth", m_visionPage->ui->leImageWidth->text()).toString());
+    m_visionPage->ui->leImageHeight->setText(VariableManager::instance().getVar(prefix + "ResizeHeight", m_visionPage->ui->leImageHeight->text()).toString());
     const bool resizeEnabled =
         VariableManager::instance().getVar(prefix + "ResizeEnabled", true).toBool();
     {
-        const QSignalBlocker blocker(ui->tbAutoResizeImage);
-        ui->tbAutoResizeImage->setChecked(resizeEnabled);
+        const QSignalBlocker blocker(m_visionPage->ui->tbAutoResizeImage);
+        m_visionPage->ui->tbAutoResizeImage->setChecked(resizeEnabled);
     }
     m_imagePipelineController->configureAutoResize(resizeEnabled);
 
-    emit GotResizePara(cv::Size(ui->leImageWidth->text().toInt(), ui->leImageHeight->text().toInt()));
+    emit GotResizePara(cv::Size(m_visionPage->ui->leImageWidth->text().toInt(), m_visionPage->ui->leImageHeight->text().toInt()));
 
 
     auto& variables = VariableManager::instance();
-    ui->leEdgeThreshold->setText(variables.getVar(prefix + "EdgeThreshold", 100).toString());
-    ui->leCenterThreshold->setText(variables.getVar(prefix + "CenterThreshold", 20).toString());
-    ui->leMinRadius->setText(variables.getVar(prefix + "MinRadius", 5).toString());
-    ui->leMaxRadius->setText(variables.getVar(prefix + "MaxRadius", 80).toString());
+    m_visionPage->ui->leEdgeThreshold->setText(variables.getVar(prefix + "EdgeThreshold", 100).toString());
+    m_visionPage->ui->leCenterThreshold->setText(variables.getVar(prefix + "CenterThreshold", 20).toString());
+    m_visionPage->ui->leMinRadius->setText(variables.getVar(prefix + "MinRadius", 5).toString());
+    m_visionPage->ui->leMaxRadius->setText(variables.getVar(prefix + "MaxRadius", 80).toString());
     const QString algorithm = variables.getVar(prefix + "DetectAlgorithm",
         QStringLiteral("Find Blobs")).toString();
     {
-        const QSignalBlocker block(ui->cbDetectingAlgorithm);
-        ui->cbDetectingAlgorithm->setCurrentIndex(qMax(0, ui->cbDetectingAlgorithm->findText(algorithm)));
+        const QSignalBlocker block(m_visionPage->ui->cbDetectingAlgorithm);
+        m_visionPage->ui->cbDetectingAlgorithm->setCurrentIndex(qMax(0, m_visionPage->ui->cbDetectingAlgorithm->findText(algorithm)));
     }
-    SelectObjectDetectingAlgorithm(ui->cbDetectingAlgorithm->currentIndex());
+    SelectObjectDetectingAlgorithm(m_visionPage->ui->cbDetectingAlgorithm->currentIndex());
 
-    ui->lePythonUrl->setText(
+    m_visionPage->ui->lePythonUrl->setText(
         VariableManager::instance()
             .getVar(prefix + QStringLiteral("ExternalVision.Script"),
                     QStringLiteral("script-example/receive_image_json.py"))
             .toString());
     
     // Load model path setting (for future UI field)
-    ui->cbImageSource->setCurrentText(VariableManager::instance().getVar(prefix + "ImageSource", ui->cbImageSource->currentText()).toString());
+    m_visionPage->ui->cbImageSource->setCurrentText(VariableManager::instance().getVar(prefix + "ImageSource", m_visionPage->ui->cbImageSource->currentText()).toString());
 
     // Push thresholds from UI to current tracking instance
     if (TrackingManagerInstance)
@@ -4937,8 +4939,8 @@ void RobotWindow::LoadObjectDetectorSetting()
             QMetaObject::invokeMethod(
                 TrackingManagerInstance->Trackings.at(idx),
                 "SetAssociationThresholds", Qt::QueuedConnection,
-                Q_ARG(float, ui->leIoUThreshold->text().toFloat()),
-                Q_ARG(float, ui->leDistanceThreshold->text().toFloat()));
+                Q_ARG(float, m_visionPage->ui->leIoUThreshold->text().toFloat()),
+                Q_ARG(float, m_visionPage->ui->leDistanceThreshold->text().toFloat()));
         }
     }
 
@@ -5015,13 +5017,13 @@ void RobotWindow::SaveObjectDetectorSetting(QSettings *setting)
 
 
 
-    setting->setValue("WarpEnable", ui->pbWarpTool->isChecked());
-    setting->setValue("ImageSource", ui->cbSourceForImageProvider->currentText());
+    setting->setValue("WarpEnable", m_visionPage->ui->pbWarpTool->isChecked());
+    setting->setValue("ImageSource", m_visionPage->ui->cbSourceForImageProvider->currentText());
 
-    setting->setValue("WebcamInterval", ui->leCaptureInterval->text());
+    setting->setValue("WebcamInterval", m_visionPage->ui->leCaptureInterval->text());
 
-    setting->setValue("ResizeWidth", ui->leImageWidth->text());
-    setting->setValue("ResizeHeight", ui->leImageHeight->text());
+    setting->setValue("ResizeWidth", m_visionPage->ui->leImageWidth->text());
+    setting->setValue("ResizeHeight", m_visionPage->ui->leImageHeight->text());
 
     Object obj = ImageProcessingInstance->GetNode("GetObjectsNode")->GetInputObject();
 
@@ -5033,38 +5035,38 @@ void RobotWindow::SaveObjectDetectorSetting(QSettings *setting)
     setting->setValue("ImageMinObjectLength", obj.RangeLength.Min.Image);
     setting->setValue("ImageMaxObjectLength", obj.RangeLength.Max.Image);
 
-    setting->setValue("RealObjectWidth", ui->leWRec->text());
-    setting->setValue("RealObjectLength", ui->leLRec->text());
+    setting->setValue("RealObjectWidth", m_visionPage->ui->leWRec->text());
+    setting->setValue("RealObjectLength", m_visionPage->ui->leLRec->text());
 
 
-    setting->setValue("MinObjectWidth", ui->leMinWRec->text());
-    setting->setValue("MaxObjectWidth", ui->leMaxWRec->text());
-    setting->setValue("MinObjectLength", ui->leMinLRec->text());
-    setting->setValue("MaxObjectLength", ui->leMaxLRec->text());
+    setting->setValue("MinObjectWidth", m_visionPage->ui->leMinWRec->text());
+    setting->setValue("MaxObjectWidth", m_visionPage->ui->leMaxWRec->text());
+    setting->setValue("MinObjectLength", m_visionPage->ui->leMinLRec->text());
+    setting->setValue("MaxObjectLength", m_visionPage->ui->leMaxLRec->text());
 
-    setting->setValue("IoUThreshold", ui->leIoUThreshold->text());
-    setting->setValue("DistanceThreshold", ui->leDistanceThreshold->text());
+    setting->setValue("IoUThreshold", m_visionPage->ui->leIoUThreshold->text());
+    setting->setValue("DistanceThreshold", m_visionPage->ui->leDistanceThreshold->text());
 
-    setting->setValue("Algorithm", ui->cbDetectingAlgorithm->currentText());
+    setting->setValue("Algorithm", m_visionPage->ui->cbDetectingAlgorithm->currentText());
 
-    setting->setValue("ExternalScriptUrl", ui->lePythonUrl->text());
+    setting->setValue("ExternalScriptUrl", m_visionPage->ui->lePythonUrl->text());
     
     // Save model path setting
     QString currentModelPath = ExternalVisionProcess::defaultModelPath();
     if (!currentModelPath.isEmpty()) {
         setting->setValue("ExternalScript/ModelPath", currentModelPath);
     }
-    setting->setValue("TransmissionImageSource", ui->cbImageSource->currentText());
+    setting->setValue("TransmissionImageSource", m_visionPage->ui->cbImageSource->currentText());
 
-    setting->setValue("EdgeThreshold", ui->leEdgeThreshold->text());
-    setting->setValue("CenterThreshold", ui->leCenterThreshold->text());
-    setting->setValue("MinRadius", ui->leMinRadius->text());
-    setting->setValue("MaxRadius", ui->leMaxRadius->text());
+    setting->setValue("EdgeThreshold", m_visionPage->ui->leEdgeThreshold->text());
+    setting->setValue("CenterThreshold", m_visionPage->ui->leCenterThreshold->text());
+    setting->setValue("MinRadius", m_visionPage->ui->leMinRadius->text());
+    setting->setValue("MaxRadius", m_visionPage->ui->leMaxRadius->text());
 
 //----------
 
     setting->beginGroup("ImageViewer");
-    ui->gvImageViewer->SaveSetting(setting);
+    m_visionPage->ui->gvImageViewer->SaveSetting(setting);
     setting->endGroup();
 
     setting->endGroup();
@@ -5110,8 +5112,8 @@ void RobotWindow::InitDefaultValue()
 
     ChangeRobotModel(ui->cbRobotModel->currentIndex());
     //------ Hide UI ----
-    ui->fCapturingImages->setVisible(false);
-    ui->lwImageList->setVisible(false);
+    m_visionPage->ui->fCapturingImages->setVisible(false);
+    m_visionPage->ui->lwImageList->setVisible(false);
 
     // ------- Tracking -------
     SaveTrackingManager();
@@ -5130,7 +5132,7 @@ bool RobotWindow::eventFilter(QObject* watched, QEvent* event)
         updateModuleTabLabels();
     if (ui && watched == ui->tObjectDetecting && event->type() == QEvent::Resize)
         updateDetectorWorkspaceLayout();
-    if (ui && watched == ui->fImageViewer && event->type() == QEvent::Resize)
+    if (ui && watched == m_visionPage->ui->fImageViewer && event->type() == QEvent::Resize)
         updateDetectorImageTools();
     if (ui && watched == ui->splitter_2->handle(1)
         && event->type() == QEvent::MouseButtonDblClick) {
@@ -5577,7 +5579,7 @@ void RobotWindow::setupPointToolWorkspace()
 
 void RobotWindow::setupProgressiveDisclosure()
 {
-    makeCollapsibleGroup(ui->gbObjectManagement, false);
+    makeCollapsibleGroup(m_visionPage->ui->gbObjectManagement, false);
 
     setupPointToolWorkspace();
 
@@ -6179,8 +6181,8 @@ void RobotWindow::updateTrackedObjectsView(const QVector<ObjectInfo>& objects)
             conveyorViz->setConveyorBounds(bounds.left(), bounds.right(), bounds.top(), bounds.bottom());
         conveyorViz->updateObjects(objects);
     }
-    ui->lblObjectCount->setText(tr("%n tracked", nullptr, objects.size()));
-    ui->pbClearDetectObjects->setEnabled(!objects.isEmpty() && !m_detectorTracking && cameraEditsAllowed());
+    m_visionPage->ui->lblObjectCount->setText(tr("%n tracked", nullptr, objects.size()));
+    m_visionPage->ui->pbClearDetectObjects->setEnabled(!objects.isEmpty() && !m_detectorTracking && cameraEditsAllowed());
 }
 
 void RobotWindow::Load3DComponents()
@@ -6347,7 +6349,7 @@ QString RobotWindow::sceneVisionKey() const
 {
     const auto id=detectorInput();
     if (id.isEmpty()) return {};
-    return QStringLiteral("Cell.Vision.%1.%2").arg(ui->cbSelectedDetecting->currentText(),id);
+    return QStringLiteral("Cell.Vision.%1.%2").arg(m_visionPage->ui->cbSelectedDetecting->currentText(),id);
 }
 
 void RobotWindow::refreshSceneVision()
@@ -6525,10 +6527,10 @@ void RobotWindow::SelectImageProviderOption(int option)
 {
     if (m_detectorCamera)
         return; // The legacy provider combo is hidden; stable camera IDs own routing.
-    ui->fImageSource->setHidden(true);
-    ui->fWebcamSource->setHidden(true);
+    m_visionPage->ui->fImageSource->setHidden(true);
+    m_visionPage->ui->fWebcamSource->setHidden(true);
 
-    QString text = ui->cbSourceForImageProvider->itemText(option);
+    QString text = m_visionPage->ui->cbSourceForImageProvider->itemText(option);
 
     // Release the old source before queuing a source change. In particular a
     // phone session must not leave acquisition running against a closed server.
@@ -6537,7 +6539,7 @@ void RobotWindow::SelectImageProviderOption(int option)
     if(previousSource!=text && (isCameraLoaded || isCameraOpenPending || CameraTimer.isActive()))
         StopCapture();
 
-    QString prefix = ProjectName + "." + ui->cbSelectedDetecting->currentText() + ".";
+    QString prefix = ProjectName + "." + m_visionPage->ui->cbSelectedDetecting->currentText() + ".";
     UpdateVariable(prefix + "ImageSource", text);
     m_sceneImageSize = QSize();
     refreshSceneVision();
@@ -6545,12 +6547,12 @@ void RobotWindow::SelectImageProviderOption(int option)
     QString cameraSource = QStringLiteral("Other");
     if (text == "Webcam" || text == "Phone Camera")
     {
-        ui->fWebcamSource->setHidden(false);
+        m_visionPage->ui->fWebcamSource->setHidden(false);
         cameraSource = text;
     }
     else if (text == "Industrial Camera")
     {
-        ui->fWebcamSource->setHidden(true);
+        m_visionPage->ui->fWebcamSource->setHidden(true);
         if (industrialCameraBackendAvailable) {
             cameraSource = QStringLiteral("Industrial Camera");
         } else {
@@ -6565,15 +6567,15 @@ void RobotWindow::SelectImageProviderOption(int option)
     }
     else if (text == "Images")
     {
-        ui->fImageSource->setHidden(false);
-        ui->fWebcamSource->setHidden(true);
+        m_visionPage->ui->fImageSource->setHidden(false);
+        m_visionPage->ui->fWebcamSource->setHidden(true);
         cameraSource = QStringLiteral("Images");
 
     }
     else
     {
-        ui->fImageSource->setHidden(true);
-        ui->fWebcamSource->setHidden(true);
+        m_visionPage->ui->fImageSource->setHidden(true);
+        m_visionPage->ui->fWebcamSource->setHidden(true);
     }
     QMetaObject::invokeMethod(CameraInstance, [camera = CameraInstance, cameraSource]() {
         camera->SetSource(cameraSource);
@@ -8151,11 +8153,11 @@ void RobotWindow::StartContinuousCapture(bool isCheck)
             refreshDetectorControls();
             return;
         }
-        ui->lbCameraState->setEnabled(true);
-        int interval = ui->leCaptureInterval->text().toInt();
+        m_visionPage->ui->lbCameraState->setEnabled(true);
+        int interval = m_visionPage->ui->leCaptureInterval->text().toInt();
         if (interval < 10 || interval > 10000) {
             interval = 500;
-            ui->leCaptureInterval->setText(QString::number(interval));
+            m_visionPage->ui->leCaptureInterval->setText(QString::number(interval));
         }
         CameraTimer.start(interval);
         showTrackedObjectList(false);
@@ -8167,7 +8169,7 @@ void RobotWindow::StartContinuousCapture(bool isCheck)
         logProjectActivity(QStringLiteral("Preview paused"));
     }
     VariableManager::instance().updateVarScoped(ProjectName,
-        ui->cbSelectedDetecting->currentText() + ".IsOpen", isCheck, VariableManager::Persistence::Runtime);
+        m_visionPage->ui->cbSelectedDetecting->currentText() + ".IsOpen", isCheck, VariableManager::Persistence::Runtime);
     refreshDetectorControls();
 }
 
@@ -8190,8 +8192,8 @@ bool RobotWindow::loadVisionMedia(const QStringList& imageNames)
     {
         bool opened = false;
         const QString videoPath = imageNames.first();
-        const int requestedWidth = ui->leImageWidth->text().toInt();
-        const int requestedHeight = ui->leImageHeight->text().toInt();
+        const int requestedWidth = m_visionPage->ui->leImageWidth->text().toInt();
+        const int requestedHeight = m_visionPage->ui->leImageHeight->text().toInt();
         QMetaObject::invokeMethod(CameraInstance,
                                   [camera = CameraInstance, videoPath, requestedWidth,
                                   requestedHeight, &opened]() {
@@ -8263,7 +8265,7 @@ void RobotWindow::StopCapture()
 
 void RobotWindow::OpenColorFilterWindow()
 {
-    if (ui->cbDetectingAlgorithm->currentText() == QLatin1String(DetectorTools::Mode)) {
+    if (m_visionPage->ui->cbDetectingAlgorithm->currentText() == QLatin1String(DetectorTools::Mode)) {
         openDetectorTools();
         return;
     }
@@ -8272,7 +8274,7 @@ void RobotWindow::OpenColorFilterWindow()
     const auto available = [this, key, epoch] {
         return !key.isEmpty() && key == sceneVisionKey() && epoch == m_cameraInputEpoch &&
                !m_detectorBackend.isEmpty() && m_detectorBackend != QStringLiteral("Offline") &&
-               !usesExternalVision(ui->cbDetectingAlgorithm->currentText()) &&
+               !usesExternalVision(m_visionPage->ui->cbDetectingAlgorithm->currentText()) &&
                cameraEditsAllowed() && !m_detectorTracking;
     };
     if (!ParameterPanel || !m_imagePipelineController || !available()) {
@@ -8283,7 +8285,7 @@ void RobotWindow::OpenColorFilterWindow()
     if (resumePreview)
         StartContinuousCapture(false);
 
-    ParameterPanel->SetProfile(ui->cbSelectedDetecting->currentText());
+    ParameterPanel->SetProfile(m_visionPage->ui->cbSelectedDetecting->currentText());
     ParameterPanel->ResetDraft();
     ParameterPanel->SetAvailable(true);
     quint64 request = 0, snapshotRevision = 0;
@@ -8353,7 +8355,7 @@ void RobotWindow::OpenColorFilterWindow()
 
 void RobotWindow::onMappingMatrixUpdated(QMatrix matrix)
 {
-    QString detectingKey = ui->cbSelectedDetecting->currentText();
+    QString detectingKey = m_visionPage->ui->cbSelectedDetecting->currentText();
     if (detectingKey.isEmpty())
         detectingKey = "tracking0";
 
@@ -8380,13 +8382,13 @@ void RobotWindow::onMappingMatrixUpdated(QMatrix matrix)
 
 void RobotWindow::SelectObjectDetectingAlgorithm(int algorithm)
 {
-    ui->fBlobPanel->setHidden(true);
-    ui->fExternalScriptPanel->setHidden(true);
-    ui->fCirclePanel->setHidden(true);
+    m_visionPage->ui->fBlobPanel->setHidden(true);
+    m_visionPage->ui->fExternalScriptPanel->setHidden(true);
+    m_visionPage->ui->fCirclePanel->setHidden(true);
 
-    QString text = ui->cbDetectingAlgorithm->itemText(algorithm);
+    QString text = m_visionPage->ui->cbDetectingAlgorithm->itemText(algorithm);
 
-    QString prefix = ProjectName + "." + ui->cbSelectedDetecting->currentText() + ".";
+    QString prefix = ProjectName + "." + m_visionPage->ui->cbSelectedDetecting->currentText() + ".";
     if (!m_restoringCameraMapping)
         VariableManager::instance().updateVar(prefix + "DetectAlgorithm", text);
 
@@ -8399,20 +8401,20 @@ void RobotWindow::SelectObjectDetectingAlgorithm(int algorithm)
 
     if (text == "Find Blobs")
     {
-        ui->fBlobPanel->setHidden(false);
+        m_visionPage->ui->fBlobPanel->setHidden(false);
     }
     if (text == "Find Circles")
     {
-        ui->fCirclePanel->setHidden(false);
+        m_visionPage->ui->fCirclePanel->setHidden(false);
 
         // Apply current circle parameters
         UpdateCircleParameters();
     }
     if (m_yoloPanel) {
         const bool yolo = text == "YOLO";
-        if (yolo && ui->pbRunExternalScript->isChecked())
-            ui->pbRunExternalScript->click();
-        const auto job = yolo ? ui->cbSelectedDetecting->currentText() : QString();
+        if (yolo && m_visionPage->ui->pbRunExternalScript->isChecked())
+            m_visionPage->ui->pbRunExternalScript->click();
+        const auto job = yolo ? m_visionPage->ui->cbSelectedDetecting->currentText() : QString();
         QJsonObject rules;
         if (yolo) {
             const auto& vars = VariableManager::instance();
@@ -8428,7 +8430,7 @@ void RobotWindow::SelectObjectDetectingAlgorithm(int algorithm)
     }
     if (text == "External Script")
     {
-        ui->fExternalScriptPanel->setHidden(false);
+        m_visionPage->ui->fExternalScriptPanel->setHidden(false);
     }
     refreshDetectorControls();
 }
@@ -8438,62 +8440,29 @@ void RobotWindow::UpdateCircleParameters()
     if (!ImageProcessingInstance || !ImageProcessingInstance->GetNode("FindCirclesNode"))
         return;
 
-    int edgeThreshold = ui->leEdgeThreshold->text().toInt();
-    int centerThreshold = ui->leCenterThreshold->text().toInt();
-    int minRadius = ui->leMinRadius->text().toInt(); 
-    int maxRadius = ui->leMaxRadius->text().toInt();
+    const CircleDetectionParameters circle = m_visionPage->circleParameters();
+    m_imagePipelineController->inputCircleParameters(circle.edgeThreshold, circle.centerThreshold,
+                                                     circle.minRadius, circle.maxRadius);
 
-    // Validate parameters
-    if (edgeThreshold <= 0) edgeThreshold = 100;
-    if (centerThreshold <= 0) centerThreshold = 30;
-    if (minRadius <= 0) minRadius = 10;
-    if (maxRadius <= minRadius) maxRadius = minRadius + 50;
-
-    m_imagePipelineController->inputCircleParameters(edgeThreshold, centerThreshold, minRadius, maxRadius);
-    
     // Save parameters to variables
-    QString prefix = ProjectName + "." + ui->cbSelectedDetecting->currentText() + ".";
-    VariableManager::instance().updateVar(prefix + "EdgeThreshold", edgeThreshold);
-    VariableManager::instance().updateVar(prefix + "CenterThreshold", centerThreshold);
-    VariableManager::instance().updateVar(prefix + "MinRadius", minRadius);
-    VariableManager::instance().updateVar(prefix + "MaxRadius", maxRadius);
-}
-
-void RobotWindow::GetObjectSizeFromImage(QRectF rect)
-{
-    Object obj;
-
-    int length = rect.height();
-    int width = rect.width();
-
-    if (rect.height() < rect.width())
-    {
-        length = rect.height();
-        width = rect.width();
-    }
-
-    ui->leWRec->setText(QString::number(width));
-    ui->leLRec->setText(QString::number(length));
-
-    obj.RangeLength.Min.Image = length * ui->leMinLRec->text().toFloat();
-    obj.RangeLength.Max.Image = length * ui->leMaxLRec->text().toFloat();
-    obj.RangeWidth.Min.Image = width * ui->leMinWRec->text().toFloat();
-    obj.RangeWidth.Max.Image = width * ui->leMaxWRec->text().toFloat();
-
-    emit GotOjectFilterInfo(obj);
+    QString prefix = ProjectName + "." + m_visionPage->ui->cbSelectedDetecting->currentText() + ".";
+    VariableManager::instance().updateVar(prefix + "EdgeThreshold", circle.edgeThreshold);
+    VariableManager::instance().updateVar(prefix + "CenterThreshold", circle.centerThreshold);
+    VariableManager::instance().updateVar(prefix + "MinRadius", circle.minRadius);
+    VariableManager::instance().updateVar(prefix + "MaxRadius", circle.maxRadius);
 }
 
 void RobotWindow::UnselectToolButtons()
 {
-    const QSignalBlocker blockSize(ui->pbGetSizeTool);
-    ui->pbGetSizeTool->setChecked(false);
-    ui->pbMappingPointTool->setChecked(false);
+    const QSignalBlocker blockSize(m_visionPage->ui->pbGetSizeTool);
+    m_visionPage->ui->pbGetSizeTool->setChecked(false);
+    m_visionPage->ui->pbMappingPointTool->setChecked(false);
     clearReadXYPoint();
 }
 
 void RobotWindow::EditImage(bool isWarp, bool isCropTool)
 {
-    QString prefix = ProjectName + "." + ui->cbSelectedDetecting->currentText() + ".";
+    QString prefix = ProjectName + "." + m_visionPage->ui->cbSelectedDetecting->currentText() + ".";
 
     if (!m_restoringCameraMapping)
         VariableManager::instance().updateVar(prefix + "CropEnable", isCropTool);
@@ -8532,31 +8501,31 @@ void RobotWindow::EditImage(bool isWarp, bool isCropTool)
 
     if (isWarp == false && isCropTool == true)
     {
-        ui->gvImageViewer->SelectNoTool();
-        ui->gvImageViewer->TurnOnObjects(true);
+        m_visionPage->ui->gvImageViewer->SelectNoTool();
+        m_visionPage->ui->gvImageViewer->TurnOnObjects(true);
     }
     else if (isWarp == true && isCropTool == true)
     {
-        ui->gvImageViewer->SelectNoTool();
-        ui->gvImageViewer->TurnOnObjects(true);
+        m_visionPage->ui->gvImageViewer->SelectNoTool();
+        m_visionPage->ui->gvImageViewer->TurnOnObjects(true);
     }
     else if (isWarp == false && isCropTool == false)
     {
         UnselectToolButtons();
-        ui->gvImageViewer->SelectAreaTool();
+        m_visionPage->ui->gvImageViewer->SelectAreaTool();
 
-        ui->gvImageViewer->TurnOnObjects(false);
+        m_visionPage->ui->gvImageViewer->TurnOnObjects(false);
     }
     else if (isWarp == true && isCropTool == false)
     {
         UnselectToolButtons();
-        ui->gvImageViewer->SelectAreaTool();
+        m_visionPage->ui->gvImageViewer->SelectAreaTool();
 
-        ui->gvImageViewer->TurnOnObjects(false);
+        m_visionPage->ui->gvImageViewer->TurnOnObjects(false);
     }
 
     if (!m_restoringCameraMapping)
-        ui->pbCapture->click();
+        m_visionPage->ui->pbCapture->click();
 }
 
 void RobotWindow::ConnectConveyor()
@@ -8990,9 +8959,9 @@ void RobotWindow::ChangeSelectedTracking(int id)
     // Reflect selected tracking thresholds to UI
     if (TrackingManagerInstance && id >= 0 && id < TrackingManagerInstance->Trackings.count())
     {
-        ui->leIoUThreshold->setText(
+        m_visionPage->ui->leIoUThreshold->setText(
             QString::number(TrackingManagerInstance->Trackings.at(id)->GetIoUThreshold()));
-        ui->leDistanceThreshold->setText(
+        m_visionPage->ui->leDistanceThreshold->setText(
             QString::number(TrackingManagerInstance->Trackings.at(id)->GetDistanceThreshold()));
     }
 
@@ -9000,9 +8969,9 @@ void RobotWindow::ChangeSelectedTracking(int id)
     if (TrackingManagerInstance && id >= 0 && id < TrackingManagerInstance->Trackings.count())
     {
         const QString listName = TrackingManagerInstance->Trackings.at(id)->GetListName();
-        if (ui && ui->leDetectingObjectListName)
+        if (ui && m_visionPage->ui->leDetectingObjectListName)
         {
-            ui->leDetectingObjectListName->setText(listName);
+            m_visionPage->ui->leDetectingObjectListName->setText(listName);
         }
         if (ImageProcessingInstance)
         {
@@ -9280,20 +9249,20 @@ void RobotWindow::TerminalTransmit()
 
 void RobotWindow::RunExternalScript()
 {
-    if (ui->pbRunExternalScript->isChecked()) {
-        runPythonFile(ui->lePythonUrl->text());
+    if (m_visionPage->ui->pbRunExternalScript->isChecked()) {
+        runPythonFile(m_visionPage->ui->lePythonUrl->text());
         return;
     }
     if (!m_externalVision || !m_externalVision->isRunning())
         return;
-    ui->pbRunExternalScript->setEnabled(false);
+    m_visionPage->ui->pbRunExternalScript->setEnabled(false);
     setExternalVisionStatus(QStringLiteral("STOPPING SCRIPT"), {}, QStringLiteral("warning"));
     m_externalVision->stop();
 }
 
 void RobotWindow::OpenExternalScriptFolder()
 {
-    QString current = ui->lePythonUrl->text().trimmed();
+    QString current = m_visionPage->ui->lePythonUrl->text().trimmed();
     const QString resolved = ExternalVisionProcess::resolveFile(current);
     if (!resolved.isEmpty())
         current = resolved;
@@ -9303,8 +9272,8 @@ void RobotWindow::OpenExternalScriptFolder()
         tr("Python scripts (*.py);;All files (*)"));
     if (selected.isEmpty())
         return;
-    ui->lePythonUrl->setText(QDir::toNativeSeparators(selected));
-    QString detectingKey = ui->cbSelectedDetecting->currentText();
+    m_visionPage->ui->lePythonUrl->setText(QDir::toNativeSeparators(selected));
+    QString detectingKey = m_visionPage->ui->cbSelectedDetecting->currentText();
     if (detectingKey.isEmpty())
         detectingKey = QStringLiteral("tracking0");
     VariableManager::instance().updateVarScoped(
@@ -9418,7 +9387,7 @@ bool RobotWindow::saveImageWithUniqueName(const cv::Mat &image, const QString &d
   bool success = cv::imwrite(fileName.toStdString(), image);
 
 
-  QListWidgetItem* item = new QListWidgetItem(ui->lwImageList);
+  QListWidgetItem* item = new QListWidgetItem(m_visionPage->ui->lwImageList);
   // T�ch t�n ?nh t? fileName
     QString imageName = QFileInfo(fileName).fileName();
   item->setText(imageName);
@@ -9618,20 +9587,20 @@ void RobotWindow::runPythonFile(QString filePath)
         filePath = ExternalVisionProcess::resolveFile(filePath);
     const QFileInfo fileInfo(filePath);
     if (filePath.isEmpty() || !fileInfo.isFile()) {
-        ui->pbRunExternalScript->setChecked(false);
+        m_visionPage->ui->pbRunExternalScript->setChecked(false);
         setExternalVisionStatus(QStringLiteral("SCRIPT NOT FOUND"),
-                                ui->lePythonUrl->text().trimmed(),
+                                m_visionPage->ui->lePythonUrl->text().trimmed(),
                                 QStringLiteral("danger"));
         QMessageBox::warning(this, tr("External Vision"),
                              tr("Detector script not found:\n%1")
-                                 .arg(ui->lePythonUrl->text().trimmed()));
+                                 .arg(m_visionPage->ui->lePythonUrl->text().trimmed()));
         return;
     }
 
     if (m_externalVision && m_externalVision->isRunning())
         return;
     if (!ConnectionManager->Server->isListening()) {
-        ui->pbRunExternalScript->setChecked(false);
+        m_visionPage->ui->pbRunExternalScript->setChecked(false);
         setExternalVisionStatus(QStringLiteral("SCRIPT ERROR"), tr("Start the socket server first."),
                                 QStringLiteral("danger"));
         return;
@@ -9653,8 +9622,8 @@ void RobotWindow::runPythonFile(QString filePath)
     if (!sdk.isEmpty())
         launch.sdkDirectory = QFileInfo(sdk).absolutePath();
     launch.modelPath = ExternalVisionProcess::defaultModelPath();
-    launch.objectWidth = ui->leWRec->text();
-    launch.objectHeight = ui->leLRec->text();
+    launch.objectWidth = m_visionPage->ui->leWRec->text();
+    launch.objectHeight = m_visionPage->ui->leLRec->text();
     m_externalVisionScript = fileInfo;
     setExternalVisionStatus(QStringLiteral("STARTING SCRIPT"), fileInfo.fileName(),
                             QStringLiteral("info"));
@@ -9665,7 +9634,7 @@ void RobotWindow::createExternalVisionProcess()
 {
     m_externalVision = new ExternalVisionProcess(this);
     connect(m_externalVision, &ExternalVisionProcess::started, this, [this]() {
-        if (!ui->pbRunExternalScript->isChecked()) {
+        if (!m_visionPage->ui->pbRunExternalScript->isChecked()) {
             m_externalVision->terminate();
             return;
         }
@@ -9681,23 +9650,23 @@ void RobotWindow::createExternalVisionProcess()
     });
     connect(m_externalVision, &ExternalVisionProcess::finished, this,
             [this](int exitCode, QProcess::ExitStatus exitStatus, bool stopRequested) {
-        ui->pbRunExternalScript->setEnabled(true);
+        m_visionPage->ui->pbRunExternalScript->setEnabled(true);
         const QString detail = tr("Exit code %1 (%2)")
             .arg(exitCode)
             .arg(exitStatus == QProcess::NormalExit ? tr("normal") : tr("crashed"));
         setExternalVisionStatus(QStringLiteral("SCRIPT STOPPED"), stopRequested ? QString() : detail,
                                 stopRequested || exitCode == 0 ? QStringLiteral("warning")
                                                                : QStringLiteral("danger"));
-        ui->pbRunExternalScript->setChecked(false);
+        m_visionPage->ui->pbRunExternalScript->setChecked(false);
     });
     connect(m_externalVision, &ExternalVisionProcess::errorOccurred, this,
             [this](QProcess::ProcessError error, const QString& message, bool stopRequested) {
         if (error == QProcess::Crashed && stopRequested)
             return;
         setExternalVisionStatus(QStringLiteral("SCRIPT ERROR"), message, QStringLiteral("danger"));
-        ui->pbRunExternalScript->setChecked(false);
+        m_visionPage->ui->pbRunExternalScript->setChecked(false);
         if (error == QProcess::FailedToStart)
-            ui->pbRunExternalScript->setEnabled(true);
+            m_visionPage->ui->pbRunExternalScript->setEnabled(true);
     });
 }
 
@@ -9814,9 +9783,9 @@ void RobotWindow::MaximizeTab(int index)
 
 void RobotWindow::ProcessUIEvent()
 {
-    if (ImageViewerWindow != NULL && ImageViewerWindow->isHidden() && ui->fImageViewer->parent() == ImageViewerWindow)
+    if (ImageViewerWindow != NULL && ImageViewerWindow->isHidden() && m_visionPage->ui->fImageViewer->parent() == ImageViewerWindow)
     {
-        ui->vlImageViewer->addWidget(ui->fImageViewer);
+        m_visionPage->ui->vlImageViewer->addWidget(m_visionPage->ui->fImageViewer);
     }
 
 }
@@ -9832,14 +9801,6 @@ RobotPara RobotWindow::getSafeRobotParameters() const
         return RobotParameters[RbID];
     }
     return RobotPara(); // Return default-constructed RobotPara if not valid
-}
-
-void RobotWindow::updateCameraInfoDisplay()
-{
-    const auto size = ui->gvImageViewer->GetImageSize();
-    ui->lbMatSize->setText(size.isEmpty() ? QString()
-        : QStringLiteral("%1 × %2").arg(size.width()).arg(size.height()));
-    ui->lbDisplayRatio->setText(QStringLiteral("%1%").arg(qRound(ui->gvImageViewer->GetRatio() * 100)));
 }
 
 
@@ -9863,8 +9824,8 @@ void RobotWindow::SaveDetectingUI()
 {
     QString prefix = getSelectedDevicePrefix("Detecting");
     QHash<QString, QVariant> updates;
-    updates["ResizeWidth"] = ui->leImageWidth->text();
-    updates["ResizeHeight"] = ui->leImageHeight->text();
+    updates["ResizeWidth"] = m_visionPage->ui->leImageWidth->text();
+    updates["ResizeHeight"] = m_visionPage->ui->leImageHeight->text();
     
     batchUpdateVariables(prefix, updates);
 }
@@ -9890,28 +9851,28 @@ void RobotWindow::updateIndustrialCameraAvailability()
     }
 
     const int industrialIndex =
-        ui->cbSourceForImageProvider->findText(QStringLiteral("Industrial Camera"));
+        m_visionPage->ui->cbSourceForImageProvider->findText(QStringLiteral("Industrial Camera"));
     const int webcamIndex =
-        ui->cbSourceForImageProvider->findText(QStringLiteral("Webcam"));
+        m_visionPage->ui->cbSourceForImageProvider->findText(QStringLiteral("Webcam"));
     if (webcamIndex >= 0) {
-        ui->cbSourceForImageProvider->setItemData(
+        m_visionPage->ui->cbSourceForImageProvider->setItemData(
             webcamIndex,
             QStringLiteral("USB/USB3 UVC camera via Media Foundation/DirectShow; no vendor SDK required"),
             Qt::ToolTipRole);
     }
     if (industrialIndex >= 0) {
-        ui->cbSourceForImageProvider->setItemData(
+        m_visionPage->ui->cbSourceForImageProvider->setItemData(
             industrialIndex, industrialCameraBackendStatus, Qt::ToolTipRole);
         if (auto* model = qobject_cast<QStandardItemModel*>(
-                ui->cbSourceForImageProvider->model())) {
+                m_visionPage->ui->cbSourceForImageProvider->model())) {
             if (QStandardItem* item = model->item(industrialIndex))
                 item->setEnabled(industrialCameraBackendAvailable);
         }
 
         if (!industrialCameraBackendAvailable &&
-            ui->cbSourceForImageProvider->currentIndex() == industrialIndex) {
+            m_visionPage->ui->cbSourceForImageProvider->currentIndex() == industrialIndex) {
             if (webcamIndex >= 0)
-                ui->cbSourceForImageProvider->setCurrentIndex(webcamIndex);
+                m_visionPage->ui->cbSourceForImageProvider->setCurrentIndex(webcamIndex);
         }
     }
 
@@ -10000,7 +9961,7 @@ QString RobotWindow::getSelectedDevicePrefix(const QString& deviceType) const
     else if (deviceType == "Encoder")
         deviceName = ui->cbSelectedEncoder->currentText();
     else if (deviceType == "Detecting")
-        deviceName = ui->cbSelectedDetecting->currentText();
+        deviceName = m_visionPage->ui->cbSelectedDetecting->currentText();
     else if (deviceType == "Tracking")
         deviceName = m_geometryPage->ui->cbSelectedTracking->currentText();
     else
@@ -10088,14 +10049,14 @@ void RobotWindow::flushPendingUpdates()
 void RobotWindow::initObjectTableContextMenu()
 {
     // Set context menu policy for table view
-    ui->tvObjectTable->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_visionPage->ui->tvObjectTable->setContextMenuPolicy(Qt::CustomContextMenu);
     
     // Connect context menu signal
-    connect(ui->tvObjectTable, &QTableView::customContextMenuRequested, 
+    connect(m_visionPage->ui->tvObjectTable, &QTableView::customContextMenuRequested,
             this, &RobotWindow::showObjectTableContextMenu);
-    connect(ui->tvObjectTable->selectionModel(), &QItemSelectionModel::currentChanged,
+    connect(m_visionPage->ui->tvObjectTable->selectionModel(), &QItemSelectionModel::currentChanged,
             this, [this](const QModelIndex& current) { contextMenuIndex = current; });
-    connect(ui->tvObjectTable, &QTableView::doubleClicked, this, [this](const QModelIndex& index) {
+    connect(m_visionPage->ui->tvObjectTable, &QTableView::doubleClicked, this, [this](const QModelIndex& index) {
         contextMenuIndex = index;
         showObjectDetails();
     });
@@ -10133,13 +10094,13 @@ void RobotWindow::initObjectTableContextMenu()
     for (auto* action : {actionCopyCellValue, actionCopyRowData, actionGoToObject, actionTogglePickedStatus,
                          actionDeleteObject, actionShowObjectDetails, actionExportObjectData}) {
         action->setShortcutContext(Qt::WidgetWithChildrenShortcut);
-        ui->tvObjectTable->addAction(action);
+        m_visionPage->ui->tvObjectTable->addAction(action);
     }
 }
 
 void RobotWindow::showObjectTableContextMenu(const QPoint& pos)
 {
-    QModelIndex index = ui->tvObjectTable->indexAt(pos);
+    QModelIndex index = m_visionPage->ui->tvObjectTable->indexAt(pos);
     if (!index.isValid())
         return;
     
@@ -10172,7 +10133,7 @@ void RobotWindow::showObjectTableContextMenu(const QPoint& pos)
     actionExportObjectData->setEnabled(hasSelection);
     
     // Show context menu
-    contextMenu.exec(ui->tvObjectTable->mapToGlobal(pos));
+    contextMenu.exec(m_visionPage->ui->tvObjectTable->mapToGlobal(pos));
 }
 
 void RobotWindow::copyCellValue()
@@ -10389,9 +10350,9 @@ void RobotWindow::Jogging(QChar axis, float increment)
 
 void RobotWindow::setupConveyorVisualization()
 {
-    auto* canvasLayout = new QVBoxLayout(ui->wConveyorCanvas);
+    auto* canvasLayout = new QVBoxLayout(m_visionPage->ui->wConveyorCanvas);
     canvasLayout->setContentsMargins(0, 0, 0, 0);
-    conveyorViz = new ConveyorVisualization(ui->wConveyorCanvas);
+    conveyorViz = new ConveyorVisualization(m_visionPage->ui->wConveyorCanvas);
     conveyorViz->setObjectName(QStringLiteral("detectorConveyorMap"));
     canvasLayout->addWidget(conveyorViz);
     
@@ -10421,10 +10382,10 @@ void RobotWindow::AddObjectAtPosition()
     }
     
     // Get input values from the new UI controls
-    float x = ui->leAddObjectX->text().isEmpty() ? 0.0f : ui->leAddObjectX->text().toFloat();
-    float y = ui->leAddObjectY->text().isEmpty() ? 0.0f : ui->leAddObjectY->text().toFloat();
-    float width = ui->leAddObjectWidth->text().toFloat();
-    float height = ui->leAddObjectHeight->text().toFloat();
+    float x = m_visionPage->ui->leAddObjectX->text().isEmpty() ? 0.0f : m_visionPage->ui->leAddObjectX->text().toFloat();
+    float y = m_visionPage->ui->leAddObjectY->text().isEmpty() ? 0.0f : m_visionPage->ui->leAddObjectY->text().toFloat();
+    float width = m_visionPage->ui->leAddObjectWidth->text().toFloat();
+    float height = m_visionPage->ui->leAddObjectHeight->text().toFloat();
     
     // Validate inputs
     if (width <= 0) width = 20.0f;
@@ -10492,10 +10453,10 @@ void RobotWindow::AddRandomObject()
                 .arg(x, 0, 'f', 1).arg(y, 0, 'f', 1).arg(width, 0, 'f', 1).arg(height, 0, 'f', 1).arg(angle));
     
     // Update UI fields to show generated values
-    ui->leAddObjectX->setText(QString::number(x, 'f', 1));
-    ui->leAddObjectY->setText(QString::number(y, 'f', 1));
-    ui->leAddObjectWidth->setText(QString::number(width, 'f', 1));
-    ui->leAddObjectHeight->setText(QString::number(height, 'f', 1));
+    m_visionPage->ui->leAddObjectX->setText(QString::number(x, 'f', 1));
+    m_visionPage->ui->leAddObjectY->setText(QString::number(y, 'f', 1));
+    m_visionPage->ui->leAddObjectWidth->setText(QString::number(width, 'f', 1));
+    m_visionPage->ui->leAddObjectHeight->setText(QString::number(height, 'f', 1));
     
     const int selectedEncoderID = detectorTrackingTarget();
     if (selectedEncoderID < 0) {
@@ -10525,8 +10486,8 @@ void RobotWindow::ClearAllTrackedObjects()
     }
     
     // Clear input fields
-    ui->leAddObjectX->clear();
-    ui->leAddObjectY->clear();
+    m_visionPage->ui->leAddObjectX->clear();
+    m_visionPage->ui->leAddObjectY->clear();
     
     logProjectActivity("All tracked objects cleared");
 }

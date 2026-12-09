@@ -58,6 +58,7 @@ TEST_PROJECTS = (
     TestProject("program_find_bar", "tst_program_find_bar", "tests/program_find_bar/program_find_bar.pro"),
     TestProject("device_pages", "tst_device_pages", "tests/device_pages/device_pages.pro"),
     TestProject("geometry_page", "tst_geometry_page", "tests/geometry_page/geometry_page.pro"),
+    TestProject("vision_page", "tst_vision_page", "tests/vision_page/vision_page.pro"),
     TestProject("worker_thread_shutdown", "tst_worker_thread_shutdown", "tests/worker_thread_shutdown/worker_thread_shutdown.pro"),
     TestProject("external_vision_process", "tst_external_vision_process", "tests/external_vision_process/external_vision_process.pro"),
     TestProject(

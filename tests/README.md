@@ -230,6 +230,16 @@ and interpolated mapping group boxes show and hide their frames.
 Similarity Transform** read and write the fields of this page, and that each
 Save button is enabled only after its result was calculated.
 
+## Vision page suite
+
+`python tools/run-tests.py --test vision_page` builds the **Vision** page from
+`ui/VisionPage.ui` with the real image viewer. It checks the names and margins
+the form kept from `RobotWindow.ui`, that the five group boxes show and hide
+their frames, the circle detector defaults for empty or invalid fields, the
+size filter taken from a rectangle drawn on the image, and the image size and
+zoom labels. `cli_integration` checks that `RobotWindow` still sends the size
+filter and updates the image labels when the viewer reports a change.
+
 ## Worker thread shutdown suite
 
 `python tools/run-tests.py --test worker_thread_shutdown` checks

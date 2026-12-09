@@ -133,6 +133,7 @@ class DevicePillBar;
 class ExternalDevicePage;
 class GeometryPage;
 class SliderPage;
+class VisionPage;
 
 namespace Ui {
     class RobotWindow;
@@ -278,6 +279,7 @@ public:
     SliderPage* m_sliderPage = nullptr;
     ExternalDevicePage* m_externalDevicePage = nullptr;
     GeometryPage* m_geometryPage = nullptr;
+    VisionPage* m_visionPage = nullptr;
 
 public slots:
     // ========== EXTERNAL CONTROL SLOTS ==========
@@ -417,7 +419,6 @@ public slots:
     void OpenColorFilterWindow();
     void SelectObjectDetectingAlgorithm(int algorithm);
     void UpdateCircleParameters();
-    void GetObjectSizeFromImage(QRectF rect);
     void GetMappingPointFromImage(QPointF point);
     void UnselectToolButtons();
     void EditImage(bool isWarp, bool isCropTool);
@@ -902,7 +903,6 @@ private:
 
 public slots:
     // ========== UI UPDATE SLOTS ==========
-    void updateCameraInfoDisplay();    // Update camera size and zoom info
     void handleLogMessage(QString message);  // Handle log message from GScript
     
     void onMappingMatrixUpdated(QMatrix matrix); // Cache mapping matrix for current detecting

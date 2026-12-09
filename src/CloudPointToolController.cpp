@@ -3,6 +3,8 @@
 #include "RobotWindow.h"
 #include "UiTheme.h"
 #include "ui_RobotWindow.h"
+#include "VisionPage.h"
+#include "ui_VisionPage.h"
 #include <QSplitter>
 #include <QScrollArea>
 #include <QStyleOption>
@@ -1362,7 +1364,7 @@ void CloudPointToolController::getCurrentImagePosition()
     if (!m_parent) return;
     
     // Get current image position from ImageViewer
-    QPointF imagePos = m_parent->ui->gvImageViewer->GetPoint1();
+    QPointF imagePos = m_parent->m_visionPage->ui->gvImageViewer->GetPoint1();
     
     // Show image position in message box since we don't have input fields
     QString message = QString("Current Image Position:\nX: %1\nY: %2\nZ: 0.0")

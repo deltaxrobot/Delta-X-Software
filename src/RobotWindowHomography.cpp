@@ -5,13 +5,15 @@
 #include "UiTheme.h"
 #include "XYCalibrationEditor.h"
 #include "ui_RobotWindow.h"
+#include "VisionPage.h"
+#include "ui_VisionPage.h"
 
 #include <utility>
 
 void RobotWindow::openDetectorXYCalibration()
 {
     if (m_detectorXYEditor || !CameraInstance || !m_imagePipelineController ||
-        sceneVisionKey().isEmpty() || !ui->pbCalibrateImageMapping->isEnabled() ||
+        sceneVisionKey().isEmpty() || !m_visionPage->ui->pbCalibrateImageMapping->isEnabled() ||
         !cameraEditsAllowed() || m_detectorTracking)
         return;
 
@@ -74,7 +76,7 @@ void RobotWindow::openDetectorXYCalibration()
                                              DeviceCommandBroker::Origin::Manual, true, 3000);
     };
     host.cameraName = [this] { return m_detectorCamera ? m_detectorCamera->currentText() : tr("No camera"); };
-    host.profile = [this] { return ui->cbSelectedDetecting->currentText(); };
+    host.profile = [this] { return m_visionPage->ui->cbSelectedDetecting->currentText(); };
     host.applyMapping = [this](const QTransform& transform, bool similarity, const QString& method, bool flip,
                                QSize size) {
         const auto kind = similarity ? SceneMappingKind::Similarity : SceneMappingKind::Homography;

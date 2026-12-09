@@ -42,6 +42,7 @@
 #include "ui_FilterWindow.h"
 #include "ui_MainWindow.h"
 #include "ui_RobotWindow.h"
+#include "ui_VisionPage.h"
 
 namespace
 {
@@ -1091,7 +1092,10 @@ class UiThemeTest : public QObject
         new SliderPage(ui.SliderTab);
         new ExternalDevicePage(ui.MCUTab);
         new GeometryPage(ui.tPointTool);
-        UiTheme::prepareForm(&window, {ui.wConveyorCanvas});
+        // VisionPage itself needs the real image viewer; the form alone is enough here.
+        Ui::VisionPage visionUi;
+        visionUi.setupUi(ui.tObjectDetecting);
+        UiTheme::prepareForm(&window, {visionUi.wConveyorCanvas});
         DrawingExporter drawing(&window);
         auto* drawingLayout = new QVBoxLayout(ui.tDrawing);
         drawingLayout->setContentsMargins(0, 0, 0, 0);
@@ -1113,7 +1117,7 @@ class UiThemeTest : public QObject
         }
         QCOMPARE(ui.tbStepYMinus->maximumSize(), QSize(48, 48));
         drawingCanvas->replacePaths({{{-20, -20}, {20, -20}, {20, 20}, {-20, 20}, {-20, -20}}});
-        QCOMPARE(ui.wObjectDetecting->minimumHeight(), 0);
+        QCOMPARE(visionUi.wObjectDetecting->minimumHeight(), 0);
         QCOMPARE(ui.wgJoggingScrollWidget->minimumHeight(), 0);
         QVERIFY(ui.pbSaveGcode->maximumWidth() >= 30);
         QVERIFY(ui.pbReadEncoder->maximumHeight() >= ui.pbReadEncoder->sizeHint().height());

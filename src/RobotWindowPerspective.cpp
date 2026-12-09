@@ -5,6 +5,8 @@
 #include "ImageUnity.h"
 #include "UiTheme.h"
 #include "ui_RobotWindow.h"
+#include "VisionPage.h"
+#include "ui_VisionPage.h"
 
 #include <QDialogButtonBox>
 #include <QCheckBox>
@@ -318,7 +320,7 @@ private:
 
 bool RobotWindow::restorePerspectiveTool()
 {
-    const auto prefix = ui->cbSelectedDetecting->currentText() + ".WarpEnable";
+    const auto prefix = m_visionPage->ui->cbSelectedDetecting->currentText() + ".WarpEnable";
     const auto key = sceneVisionKey();
     auto& vars = VariableManager::instance();
     const bool scoped = !key.isEmpty() && vars.containsFullKeyScoped(ProjectName, key + ".Perspective.Enabled");
@@ -331,15 +333,15 @@ bool RobotWindow::restorePerspectiveTool()
         enabled &= valid;
     }
     m_imagePipelineController->setRectification(transform);
-    m_imagePipelineController->configureWarpCrop(enabled, ui->pbCropTool->isChecked());
-    ui->pbWarpTool->setChecked(enabled);
+    m_imagePipelineController->configureWarpCrop(enabled, m_visionPage->ui->pbCropTool->isChecked());
+    m_visionPage->ui->pbWarpTool->setChecked(enabled);
     return valid;
 }
 
 void RobotWindow::openPerspectiveTool()
 {
     const bool enabled = m_imagePipelineController->warpEnabled();
-    ui->pbWarpTool->setChecked(enabled); // Only Apply or Turn off changes this state.
+    m_visionPage->ui->pbWarpTool->setChecked(enabled); // Only Apply or Turn off changes this state.
     const auto key = sceneVisionKey();
     if (!cameraEditsAllowed() || m_detectorTracking || key.isEmpty() ||
         m_detectorBackend == QStringLiteral("Offline")) {

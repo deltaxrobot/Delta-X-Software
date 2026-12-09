@@ -1,5 +1,5 @@
-#ifndef OBJECT
-#define OBJECT
+#ifndef DELTA_X_OBJECT_H
+#define DELTA_X_OBJECT_H
 
 #include <QObject>
 #include <opencv2/opencv.hpp>

@@ -3,6 +3,8 @@
 #include "ConveyorCaptureSelector.h"
 #include "YoloTrainingKit.h"
 #include "ui_RobotWindow.h"
+#include "VisionPage.h"
+#include "ui_VisionPage.h"
 
 #include <QDesktopServices>
 #include <QFileDialog>
@@ -276,7 +278,7 @@ private:
 
 void RobotWindow::openYoloDataset(bool collect)
 {
-    const QString job = ui->cbSelectedDetecting->currentText();
+    const QString job = m_visionPage->ui->cbSelectedDetecting->currentText();
     const QString settingsKey = "YoloDataset/" + ProjectName + "/" + job;
     QString path = QSettings().value(settingsKey).toString();
     if (path.isEmpty() || !QDir(path).exists())
@@ -288,7 +290,7 @@ void RobotWindow::openYoloDataset(bool collect)
 
 QString RobotWindow::editYoloDatasetAt(const QString& path, bool collect)
 {
-    const QString job = ui->cbSelectedDetecting->currentText();
+    const QString job = m_visionPage->ui->cbSelectedDetecting->currentText();
     YoloDatasetDialog dialog(path, this);
     if (!dialog.isReady()) {
         if (QMessageBox::warning(this, tr("Open dataset"), dialog.errorString(),
@@ -300,8 +302,8 @@ QString RobotWindow::editYoloDatasetAt(const QString& path, bool collect)
     const auto epoch = m_cameraInputEpoch;
     const auto available = [&] {
         return m_imagePipelineController && cameraEditsAllowed() && !m_detectorTracking &&
-            epoch == m_cameraInputEpoch && job == ui->cbSelectedDetecting->currentText() &&
-            ui->cbDetectingAlgorithm->currentText() == "YOLO" && !m_detectorBackend.isEmpty() &&
+            epoch == m_cameraInputEpoch && job == m_visionPage->ui->cbSelectedDetecting->currentText() &&
+            m_visionPage->ui->cbDetectingAlgorithm->currentText() == "YOLO" && !m_detectorBackend.isEmpty() &&
             m_detectorBackend != "Offline";
     };
     const bool resume = CameraTimer.isActive() && available();

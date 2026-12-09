@@ -1,6 +1,8 @@
 #include "RobotWindow.h"
 #include "DetectorToolsDialog.h"
 #include "ui_RobotWindow.h"
+#include "VisionPage.h"
+#include "ui_VisionPage.h"
 
 #include <algorithm>
 #include <limits>
@@ -8,25 +10,25 @@
 void RobotWindow::refreshDetectorToolProfile()
 {
     const auto tools = DetectorTools::load(VariableManager::instance()
-        .getVarScoped(ProjectName, ui->cbSelectedDetecting->currentText() + ".VisionTools"));
+        .getVarScoped(ProjectName, m_visionPage->ui->cbSelectedDetecting->currentText() + ".VisionTools"));
     m_visionPartCount = int(std::count_if(tools.cbegin(), tools.cend(),
                                           [](const DetectorTools::Tool& tool) { return tool.enabled; }));
     if (m_imagePipelineController)
         m_imagePipelineController->configureTools(tools, VariableManager::instance().getVarScoped(
-            ProjectName, ui->cbSelectedDetecting->currentText() + ".PickRoi").toRectF());
+            ProjectName, m_visionPage->ui->cbSelectedDetecting->currentText() + ".PickRoi").toRectF());
     updateVisionState();
 }
 
 void RobotWindow::openDetectorTools()
 {
-    const auto profile = ui->cbSelectedDetecting->currentText();
+    const auto profile = m_visionPage->ui->cbSelectedDetecting->currentText();
     const auto source = sceneVisionKey();
     const auto epoch = m_cameraInputEpoch;
     const auto available = [this, profile, source, epoch] {
         return !source.isEmpty() && source == sceneVisionKey() && epoch == m_cameraInputEpoch &&
-            profile == ui->cbSelectedDetecting->currentText() && cameraEditsAllowed() &&
+            profile == m_visionPage->ui->cbSelectedDetecting->currentText() && cameraEditsAllowed() &&
             !m_detectorTracking && !m_detectorBackend.isEmpty() && m_detectorBackend != "Offline" &&
-            ui->cbDetectingAlgorithm->currentText() == QLatin1String(DetectorTools::Mode);
+            m_visionPage->ui->cbDetectingAlgorithm->currentText() == QLatin1String(DetectorTools::Mode);
     };
     if (!m_imagePipelineController || !available()) return;
     const bool resume = CameraTimer.isActive();

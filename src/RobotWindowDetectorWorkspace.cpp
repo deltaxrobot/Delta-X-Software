@@ -3,6 +3,8 @@
 #include "ui_RobotWindow.h"
 #include "GeometryPage.h"
 #include "ui_GeometryPage.h"
+#include "VisionPage.h"
+#include "ui_VisionPage.h"
 
 #include <QButtonGroup>
 #include <QFontDatabase>
@@ -61,10 +63,10 @@ void putRow(QGridLayout* grid, int row, const QList<QWidget*>& widgets)
 
 void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
 {
-    auto* workspace = ui->verticalLayout_25;
+    auto* workspace = m_visionPage->ui->verticalLayout_25;
     workspace->setContentsMargins(8, 8, 8, 8);
     workspace->setSpacing(8);
-    workspace->removeWidget(ui->saObjectDetecting);
+    workspace->removeWidget(m_visionPage->ui->saObjectDetecting);
     m_visionWorkspace = new QStackedWidget(ui->tObjectDetecting);
     workspace->addWidget(m_visionWorkspace);
     auto* normal = new QWidget(m_visionWorkspace);
@@ -73,55 +75,55 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     content->setSpacing(workspace->spacing());
     content->addWidget(toolbar);
     content->addWidget(createVisionStepBar());
-    content->addWidget(ui->splitter, 1);
+    content->addWidget(m_visionPage->ui->splitter, 1);
     m_visionWorkspace->addWidget(normal);
 
     // The job is the saved unit of work, so it leads the toolbar.
     auto* toolbarRow = qobject_cast<QBoxLayout*>(toolbar->layout());
-    ui->label_191->setText(tr("Job"));
-    ui->label_191->setBuddy(ui->cbSelectedDetecting);
-    ui->cbSelectedDetecting->setAccessibleName(tr("Vision job"));
-    ui->cbSelectedDetecting->setToolTip(
+    m_visionPage->ui->label_191->setText(tr("Job"));
+    m_visionPage->ui->label_191->setBuddy(m_visionPage->ui->cbSelectedDetecting);
+    m_visionPage->ui->cbSelectedDetecting->setAccessibleName(tr("Vision job"));
+    m_visionPage->ui->cbSelectedDetecting->setToolTip(
         tr("A job keeps its parts, calibration and output together. Programs name it in detect()."));
-    for (auto* widget : QList<QWidget*>{ui->label_191, ui->cbSelectedDetecting})
-        ui->horizontalLayout_17->removeWidget(widget);
-    toolbarRow->insertWidget(0, ui->label_191);
-    toolbarRow->insertWidget(1, ui->cbSelectedDetecting);
+    for (auto* widget : QList<QWidget*>{m_visionPage->ui->label_191, m_visionPage->ui->cbSelectedDetecting})
+        m_visionPage->ui->horizontalLayout_17->removeWidget(widget);
+    toolbarRow->insertWidget(0, m_visionPage->ui->label_191);
+    toolbarRow->insertWidget(1, m_visionPage->ui->cbSelectedDetecting);
 
-    ui->splitter->setOrientation(Qt::Horizontal);
-    ui->splitter->setChildrenCollapsible(false);
-    ui->splitter->setHandleWidth(7);
-    ui->splitter->setStretchFactor(0, 1);
-    ui->splitter->setStretchFactor(1, 0);
-    ui->splitter->handle(1)->setAccessibleName(tr("Camera and settings divider"));
-    ui->splitter->handle(1)->setToolTip(tr("Drag to resize the settings panel."));
+    m_visionPage->ui->splitter->setOrientation(Qt::Horizontal);
+    m_visionPage->ui->splitter->setChildrenCollapsible(false);
+    m_visionPage->ui->splitter->setHandleWidth(7);
+    m_visionPage->ui->splitter->setStretchFactor(0, 1);
+    m_visionPage->ui->splitter->setStretchFactor(1, 0);
+    m_visionPage->ui->splitter->handle(1)->setAccessibleName(tr("Camera and settings divider"));
+    m_visionPage->ui->splitter->handle(1)->setToolTip(tr("Drag to resize the settings panel."));
 
-    ui->gbImageViewer->setCheckable(false);
-    ui->gbImageViewer->setTitle({});
-    ui->gbImageViewer->setMinimumSize(295, 180);
-    ui->fImageViewer->show();
-    ui->verticalLayout_7->setContentsMargins(8, 8, 8, 6);
-    ui->frame_15->hide();
-    ui->frame_17->hide();
-    ui->lbDisplayRatio_3->hide();
+    m_visionPage->ui->gbImageViewer->setCheckable(false);
+    m_visionPage->ui->gbImageViewer->setTitle({});
+    m_visionPage->ui->gbImageViewer->setMinimumSize(295, 180);
+    m_visionPage->ui->fImageViewer->show();
+    m_visionPage->ui->verticalLayout_7->setContentsMargins(8, 8, 8, 6);
+    m_visionPage->ui->frame_15->hide();
+    m_visionPage->ui->frame_17->hide();
+    m_visionPage->ui->lbDisplayRatio_3->hide();
 
     auto* tools = new QHBoxLayout;
     tools->setSpacing(5);
-    ui->pbCropTool->setText(tr("Crop"));
-    ui->pbCropTool->setToolTip(tr("Toggle the crop. Turn it off to adjust the rectangle in the preview."));
-    tools->addWidget(ui->pbFilterTool);
-    tools->addWidget(ui->pbCropTool);
-    tools->addWidget(ui->pbWarpTool);
-    tools->addWidget(ui->pbCalibrateImageMapping);
-    ui->pbCalibrateImageMapping->setToolTip(tr("Calibrate XY for the selected job and camera."));
-    ui->pbMappingPointTool->setStyleSheet({});
-    ui->pbMappingPointTool->setAccessibleName(tr("Read XY"));
-    tools->addWidget(ui->pbMappingPointTool);
+    m_visionPage->ui->pbCropTool->setText(tr("Crop"));
+    m_visionPage->ui->pbCropTool->setToolTip(tr("Toggle the crop. Turn it off to adjust the rectangle in the preview."));
+    tools->addWidget(m_visionPage->ui->pbFilterTool);
+    tools->addWidget(m_visionPage->ui->pbCropTool);
+    tools->addWidget(m_visionPage->ui->pbWarpTool);
+    tools->addWidget(m_visionPage->ui->pbCalibrateImageMapping);
+    m_visionPage->ui->pbCalibrateImageMapping->setToolTip(tr("Calibrate XY for the selected job and camera."));
+    m_visionPage->ui->pbMappingPointTool->setStyleSheet({});
+    m_visionPage->ui->pbMappingPointTool->setAccessibleName(tr("Read XY"));
+    tools->addWidget(m_visionPage->ui->pbMappingPointTool);
     tools->addStretch();
-    ui->verticalLayout_7->insertLayout(0, tools);
-    ui->fImageViewer->installEventFilter(this);
+    m_visionPage->ui->verticalLayout_7->insertLayout(0, tools);
+    m_visionPage->ui->fImageViewer->installEventFilter(this);
 
-    auto* preview = new QWidget(ui->fImageViewer);
+    auto* preview = new QWidget(m_visionPage->ui->fImageViewer);
     preview->setObjectName(QStringLiteral("detectorPreview"));
     auto* layers = new QGridLayout(preview);
     layers->setContentsMargins(0, 0, 0, 0);
@@ -130,17 +132,17 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     empty->setAlignment(Qt::AlignCenter);
     empty->setProperty("textRole", "hint");
     empty->setAttribute(Qt::WA_TransparentForMouseEvents);
-    ui->gvImageViewer->setAccessibleName(tr("Camera preview"));
-    ui->gvImageViewer->setToolTip(tr("Scroll with Ctrl to zoom. Drag the image to pan."));
-    layers->addWidget(ui->gvImageViewer, 0, 0);
+    m_visionPage->ui->gvImageViewer->setAccessibleName(tr("Camera preview"));
+    m_visionPage->ui->gvImageViewer->setToolTip(tr("Scroll with Ctrl to zoom. Drag the image to pan."));
+    layers->addWidget(m_visionPage->ui->gvImageViewer, 0, 0);
     layers->addWidget(empty, 0, 0);
     auto* readout = new QWidget(preview);
     readout->setAttribute(Qt::WA_TransparentForMouseEvents);
     setupReadXY(readout);
     layers->addWidget(readout, 0, 0);
-    m_frameState = new ElidedLabel(ui->fImageViewer);
+    m_frameState = new ElidedLabel(m_visionPage->ui->fImageViewer);
     m_frameState->setObjectName(QStringLiteral("visionFrameState"));
-    m_frameAction = new QToolButton(ui->fImageViewer);
+    m_frameAction = new QToolButton(m_visionPage->ui->fImageViewer);
     m_frameAction->setObjectName(QStringLiteral("visionFrameAction"));
     connect(m_frameAction, &QToolButton::clicked, this, [this] {
         if (detectorHasLiveInput() && !CameraTimer.isActive() && cameraEditsAllowed()) {
@@ -153,9 +155,9 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
             updateDetectedObjectsStatus();
         }
     });
-    ui->horizontalLayout_7->addWidget(preview, 1);
-    ui->verticalLayout_7->setStretchFactor(ui->horizontalLayout_7, 1);
-    connect(ui->gvImageViewer, &ImageViewer::imageAvailabilityChanged, empty,
+    m_visionPage->ui->horizontalLayout_7->addWidget(preview, 1);
+    m_visionPage->ui->verticalLayout_7->setStretchFactor(m_visionPage->ui->horizontalLayout_7, 1);
+    connect(m_visionPage->ui->gvImageViewer, &ImageViewer::imageAvailabilityChanged, empty,
             [empty](bool available) {
         empty->setVisible(!available);
     });
@@ -165,61 +167,61 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     controls->addWidget(m_frameState);
     controls->addWidget(m_frameAction);
     controls->addSpacing(5);
-    auto* fit = new QToolButton(ui->fImageViewer);
+    auto* fit = new QToolButton(m_visionPage->ui->fImageViewer);
     fit->setObjectName(QStringLiteral("detectorFitImage"));
     fit->setText(tr("Fit"));
     fit->setToolTip(tr("Fit the whole image and keep it in view as the panel resizes."));
-    connect(fit, &QToolButton::clicked, ui->gvImageViewer, &ImageViewer::FitImage);
-    ui->pbZoomOutCameraView->setText(QStringLiteral("−"));
-    ui->pbZoomOutCameraView->setAccessibleName(tr("Zoom out"));
-    ui->pbZoomOutCameraView->setToolTip(tr("Zoom out"));
-    ui->pbZoomInCameraView->setText(QStringLiteral("+"));
-    ui->pbZoomInCameraView->setAccessibleName(tr("Zoom in"));
-    ui->pbZoomInCameraView->setToolTip(tr("Zoom in"));
-    for (auto* button : {ui->pbZoomOutCameraView, ui->pbZoomInCameraView}) {
+    connect(fit, &QToolButton::clicked, m_visionPage->ui->gvImageViewer, &ImageViewer::FitImage);
+    m_visionPage->ui->pbZoomOutCameraView->setText(QStringLiteral("−"));
+    m_visionPage->ui->pbZoomOutCameraView->setAccessibleName(tr("Zoom out"));
+    m_visionPage->ui->pbZoomOutCameraView->setToolTip(tr("Zoom out"));
+    m_visionPage->ui->pbZoomInCameraView->setText(QStringLiteral("+"));
+    m_visionPage->ui->pbZoomInCameraView->setAccessibleName(tr("Zoom in"));
+    m_visionPage->ui->pbZoomInCameraView->setToolTip(tr("Zoom in"));
+    for (auto* button : {m_visionPage->ui->pbZoomOutCameraView, m_visionPage->ui->pbZoomInCameraView}) {
         button->setProperty("iconOnly", true);
         button->show();
     }
-    ui->lbDisplayRatio->setProperty("textRole", "hint");
-    ui->lbMatSize->setProperty("textRole", "hint");
-    ui->lbMatSize->setToolTip(tr("Detector image size after resize, perspective and crop (pixels)"));
-    controls->addWidget(ui->pbZoomOutCameraView);
+    m_visionPage->ui->lbDisplayRatio->setProperty("textRole", "hint");
+    m_visionPage->ui->lbMatSize->setProperty("textRole", "hint");
+    m_visionPage->ui->lbMatSize->setToolTip(tr("Detector image size after resize, perspective and crop (pixels)"));
+    controls->addWidget(m_visionPage->ui->pbZoomOutCameraView);
     controls->addWidget(fit);
-    controls->addWidget(ui->pbZoomInCameraView);
-    controls->addWidget(ui->lbDisplayRatio);
+    controls->addWidget(m_visionPage->ui->pbZoomInCameraView);
+    controls->addWidget(m_visionPage->ui->lbDisplayRatio);
     controls->addStretch();
     auto* details = new QHBoxLayout;
     details->setSpacing(6);
     details->addWidget(m_detectorStatus);
-    m_detectorMotionReadout = new ElidedLabel(ui->fImageViewer);
+    m_detectorMotionReadout = new ElidedLabel(m_visionPage->ui->fImageViewer);
     m_detectorMotionReadout->setObjectName(QStringLiteral("detectorCameraMotionReadout"));
     m_detectorMotionReadout->hide();
     details->addWidget(m_detectorMotionReadout);
-    details->addWidget(ui->lbMatSize);
+    details->addWidget(m_visionPage->ui->lbMatSize);
     m_detectorFooter = new QBoxLayout(QBoxLayout::LeftToRight);
     m_detectorFooter->setSpacing(4);
     m_detectorFooter->addLayout(controls, 1);
     m_detectorFooter->addLayout(details);
-    ui->verticalLayout_7->addLayout(m_detectorFooter);
+    m_visionPage->ui->verticalLayout_7->addLayout(m_detectorFooter);
     updateDetectorImageTools();
-    connect(ui->gvImageViewer, &ImageViewer::zoomChanged,
-            this, &RobotWindow::updateCameraInfoDisplay);
-    connect(ui->gvImageViewer, &ImageViewer::imageAvailabilityChanged,
-            this, &RobotWindow::updateCameraInfoDisplay);
-    updateCameraInfoDisplay();
+    connect(m_visionPage->ui->gvImageViewer, &ImageViewer::zoomChanged,
+            m_visionPage, &VisionPage::showImageInfo);
+    connect(m_visionPage->ui->gvImageViewer, &ImageViewer::imageAvailabilityChanged,
+            m_visionPage, &VisionPage::showImageInfo);
+    m_visionPage->showImageInfo();
 
     m_geometryPage->ui->cbTrackingEncoderSource->addItem(tr("Camera motion"), Tracking::cameraMotionSource());
-    auto* settings = new QTabWidget(ui->fObjectDetectingTool);
+    auto* settings = new QTabWidget(m_visionPage->ui->fObjectDetectingTool);
     settings->setObjectName(QStringLiteral("detectorSettingsTabs"));
     settings->tabBar()->hide();
     m_visionPages = settings;
-    ui->fObjectDetectingTool->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
-    ui->fObjectDetectingTool->setMinimumSize(275, 114);
-    ui->verticalLayout_32->setContentsMargins(0, 0, 0, 0);
-    ui->verticalSpacer_11->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Fixed);
-    ui->verticalLayout_32->insertWidget(0, settings, 1);
+    m_visionPage->ui->fObjectDetectingTool->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+    m_visionPage->ui->fObjectDetectingTool->setMinimumSize(275, 114);
+    m_visionPage->ui->verticalLayout_32->setContentsMargins(0, 0, 0, 0);
+    m_visionPage->ui->verticalSpacer_11->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_visionPage->ui->verticalLayout_32->insertWidget(0, settings, 1);
 
-    m_visionNotice = new QWidget(ui->fObjectDetectingTool);
+    m_visionNotice = new QWidget(m_visionPage->ui->fObjectDetectingTool);
     m_visionNotice->setObjectName(QStringLiteral("visionNotice"));
     auto* noticeRow = new QHBoxLayout(m_visionNotice);
     noticeRow->setContentsMargins(8, 5, 8, 5);
@@ -230,7 +232,7 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     noticeRow->addWidget(m_visionNoticeText, 1);
     noticeRow->addWidget(m_visionNoticeJump);
     m_visionNotice->hide();
-    ui->verticalLayout_32->insertWidget(0, m_visionNotice);
+    m_visionPage->ui->verticalLayout_32->insertWidget(0, m_visionNotice);
     connect(m_visionNoticeJump, &QPushButton::clicked, this, [this] {
         if (m_visionState.blockedStep >= 0)
             selectVisionStep(m_visionState.blockedStep);
@@ -260,61 +262,61 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
         settings->insertTab(index < 0 ? settings->count() : index, scroll, name);
     };
 
-    for (auto* box : {ui->gbCameraObject, ui->gbTracking, ui->gbCameraVariable, ui->gbImageProvider}) {
+    for (auto* box : {m_visionPage->ui->gbCameraObject, m_visionPage->ui->gbTracking, m_visionPage->ui->gbCameraVariable, m_visionPage->ui->gbImageProvider}) {
         box->setTitle({});
         box->setCheckable(false);
     }
-    for (auto* panel : {ui->fVisionObjectFrame, ui->fVisionVariableFrame, ui->fTracking,
-                         ui->fImageProvider})
+    for (auto* panel : {m_visionPage->ui->fVisionObjectFrame, m_visionPage->ui->fVisionVariableFrame, m_visionPage->ui->fTracking,
+                         m_visionPage->ui->fImageProvider})
         panel->show();
 
-    ui->horizontalLayout_17->setDirection(QBoxLayout::TopToBottom);
-    ui->horizontalSpacer_49->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Fixed);
-    ui->verticalLayout_40->setContentsMargins(5, 5, 5, 5);
-    ui->verticalLayout_31->setContentsMargins(0, 0, 0, 0);
+    m_visionPage->ui->horizontalLayout_17->setDirection(QBoxLayout::TopToBottom);
+    m_visionPage->ui->horizontalSpacer_49->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_visionPage->ui->verticalLayout_40->setContentsMargins(5, 5, 5, 5);
+    m_visionPage->ui->verticalLayout_31->setContentsMargins(0, 0, 0, 0);
 
-    auto* blobs = ui->gridLayout_14;
+    auto* blobs = m_visionPage->ui->gridLayout_14;
     clearGrid(blobs);
-    putRow(blobs, 0, {ui->label_163, ui->cbObjectType});
-    ui->label_54->setText(tr("Size (px)"));
-    ui->label_55->setText(tr("Target"));
-    putRow(blobs, 1, {ui->label_54, ui->label_55, ui->label_172, ui->label_173});
-    putRow(blobs, 2, {ui->label_42, ui->leWRec, ui->leMinWRec, ui->leMaxWRec});
-    putRow(blobs, 3, {ui->label_43, ui->leLRec, ui->leMinLRec, ui->leMaxLRec});
+    putRow(blobs, 0, {m_visionPage->ui->label_163, m_visionPage->ui->cbObjectType});
+    m_visionPage->ui->label_54->setText(tr("Size (px)"));
+    m_visionPage->ui->label_55->setText(tr("Target"));
+    putRow(blobs, 1, {m_visionPage->ui->label_54, m_visionPage->ui->label_55, m_visionPage->ui->label_172, m_visionPage->ui->label_173});
+    putRow(blobs, 2, {m_visionPage->ui->label_42, m_visionPage->ui->leWRec, m_visionPage->ui->leMinWRec, m_visionPage->ui->leMaxWRec});
+    putRow(blobs, 3, {m_visionPage->ui->label_43, m_visionPage->ui->leLRec, m_visionPage->ui->leMinLRec, m_visionPage->ui->leMaxLRec});
 
-    auto* circles = ui->gridLayout_29;
+    auto* circles = m_visionPage->ui->gridLayout_29;
     clearGrid(circles);
-    putRow(circles, 0, {ui->label_188, ui->leEdgeThreshold, ui->label_198});
-    putRow(circles, 1, {ui->label_190, ui->leCenterThreshold, ui->label_199});
-    putRow(circles, 2, {ui->label_192, ui->leMinRadius, ui->label_193});
-    putRow(circles, 3, {ui->label_194, ui->leMaxRadius, ui->label_195});
+    putRow(circles, 0, {m_visionPage->ui->label_188, m_visionPage->ui->leEdgeThreshold, m_visionPage->ui->label_198});
+    putRow(circles, 1, {m_visionPage->ui->label_190, m_visionPage->ui->leCenterThreshold, m_visionPage->ui->label_199});
+    putRow(circles, 2, {m_visionPage->ui->label_192, m_visionPage->ui->leMinRadius, m_visionPage->ui->label_193});
+    putRow(circles, 3, {m_visionPage->ui->label_194, m_visionPage->ui->leMaxRadius, m_visionPage->ui->label_195});
 
     auto* extraTools = new QWidget;
     auto* extraRow = new QHBoxLayout(extraTools);
     extraRow->setContentsMargins(0, 0, 0, 0);
-    extraRow->addWidget(ui->pbGetSizeTool);
+    extraRow->addWidget(m_visionPage->ui->pbGetSizeTool);
     extraRow->addStretch();
     addSection(VisionWorkflow::title(VisionWorkflow::Parts),
                {stepHint(tr("Choose how to detect parts."),
                          settings),
-                ui->fObjectDetectingTitle, extraTools, ui->gbCameraObject});
-    ui->verticalLayout_39->setContentsMargins(5, 5, 5, 5);
-    ui->verticalLayout_51->setContentsMargins(0, 0, 0, 0);
-    ui->horizontalSpacer_65->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Fixed);
-    ui->horizontalSpacer_62->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Fixed);
-    ui->lbCameraState->hide();
-    ui->label_179->setText(QStringLiteral("×"));
-    ui->leImageWidth->setAccessibleName(tr("Processing image width"));
-    ui->leImageHeight->setAccessibleName(tr("Processing image height"));
+                m_visionPage->ui->fObjectDetectingTitle, extraTools, m_visionPage->ui->gbCameraObject});
+    m_visionPage->ui->verticalLayout_39->setContentsMargins(5, 5, 5, 5);
+    m_visionPage->ui->verticalLayout_51->setContentsMargins(0, 0, 0, 0);
+    m_visionPage->ui->horizontalSpacer_65->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_visionPage->ui->horizontalSpacer_62->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_visionPage->ui->lbCameraState->hide();
+    m_visionPage->ui->label_179->setText(QStringLiteral("×"));
+    m_visionPage->ui->leImageWidth->setAccessibleName(tr("Processing image width"));
+    m_visionPage->ui->leImageHeight->setAccessibleName(tr("Processing image height"));
     auto* imageActions = new QHBoxLayout;
-    imageActions->addWidget(ui->pbSaveImage);
-    imageActions->addWidget(ui->pbRefreshImageFolder);
+    imageActions->addWidget(m_visionPage->ui->pbSaveImage);
+    imageActions->addWidget(m_visionPage->ui->pbRefreshImageFolder);
     imageActions->addStretch();
-    ui->verticalLayout_51->insertLayout(4, imageActions);
+    m_visionPage->ui->verticalLayout_51->insertLayout(4, imageActions);
     addSection(VisionWorkflow::title(VisionWorkflow::Image),
                {stepHint(tr("Pick the camera in the toolbar. Crop and Perspective above the image "
                             "choose the area to process."), settings),
-                ui->gbImageProvider}, ui->saObjectDetecting, 0);
+                m_visionPage->ui->gbImageProvider}, m_visionPage->ui->saObjectDetecting, 0);
 
     m_visionCalibrationStatus = new QLabel(settings);
     m_visionCalibrationStatus->setObjectName(QStringLiteral("visionCalibrationStatus"));
@@ -327,16 +329,16 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     auto* trackingTarget = new QWidget;
     auto* targetRow = new QHBoxLayout(trackingTarget);
     targetRow->setContentsMargins(0, 0, 0, 0);
-    targetRow->addWidget(ui->label_6);
-    targetRow->addWidget(ui->cbTrackingThreadForCamera, 1);
-    ui->label_176->parentWidget()->hide();
-    auto* matching = ui->gridLayout_17;
+    targetRow->addWidget(m_visionPage->ui->label_6);
+    targetRow->addWidget(m_visionPage->ui->cbTrackingThreadForCamera, 1);
+    m_visionPage->ui->label_176->parentWidget()->hide();
+    auto* matching = m_visionPage->ui->gridLayout_17;
     clearGrid(matching);
-    putRow(matching, 0, {ui->label_45, ui->leIoUThreshold});
-    ui->label_183->setText(tr("Distance X"));
-    ui->label_225->setText(tr("Distance Y"));
-    putRow(matching, 1, {ui->label_183, ui->leDistanceThreshold, ui->label_182});
-    putRow(matching, 2, {ui->label_225, ui->leDistanceThreshold_Y, ui->label_237});
+    putRow(matching, 0, {m_visionPage->ui->label_45, m_visionPage->ui->leIoUThreshold});
+    m_visionPage->ui->label_183->setText(tr("Distance X"));
+    m_visionPage->ui->label_225->setText(tr("Distance Y"));
+    putRow(matching, 1, {m_visionPage->ui->label_183, m_visionPage->ui->leDistanceThreshold, m_visionPage->ui->label_182});
+    putRow(matching, 2, {m_visionPage->ui->label_225, m_visionPage->ui->leDistanceThreshold_Y, m_visionPage->ui->label_237});
     auto* belt = new QWidget(settings);
     auto* beltLayout = new QVBoxLayout(belt);
     beltLayout->setContentsMargins(0, 0, 0, 0);
@@ -402,10 +404,10 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
                {stepHint(tr("None: the program reads parts with detect(). "
                             "A tracking list: parts on a moving belt are followed until the robot picks them."),
                          settings),
-                trackingTarget, belt, runtime, ui->gbTracking});
-    auto* table = ui->tvObjectTable;
-    ui->verticalLayout_34->setContentsMargins(0, 0, 0, 0);
-    ui->verticalLayout_34->setStretchFactor(table, 1);
+                trackingTarget, belt, runtime, m_visionPage->ui->gbTracking});
+    auto* table = m_visionPage->ui->tvObjectTable;
+    m_visionPage->ui->verticalLayout_34->setContentsMargins(0, 0, 0, 0);
+    m_visionPage->ui->verticalLayout_34->setStretchFactor(table, 1);
     table->setMinimumHeight(210);
     table->setAccessibleName(tr("Tracked objects"));
     table->setToolTip(tr("Double-click a row for details. Right-click for actions."));
@@ -428,53 +430,53 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     table->setColumnWidth(ObjectInfoModel::Uid, 44);
     table->setColumnWidth(ObjectInfoModel::State, 76);
     table->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    ui->lblConveyorTitle->setText(tr("Conveyor"));
-    ui->verticalLayout_ConveyorViz->setContentsMargins(0, 0, 0, 0);
-    ui->fConveyorVisualization->setMaximumHeight(250);
-    ui->horizontalLayout_AddObject->setDirection(QBoxLayout::TopToBottom);
-    ui->horizontalLayout_AddObject->setContentsMargins(0, 0, 0, 0);
-    auto* testObject = ui->gridLayout_AddObject;
+    m_visionPage->ui->lblConveyorTitle->setText(tr("Conveyor"));
+    m_visionPage->ui->verticalLayout_ConveyorViz->setContentsMargins(0, 0, 0, 0);
+    m_visionPage->ui->fConveyorVisualization->setMaximumHeight(250);
+    m_visionPage->ui->horizontalLayout_AddObject->setDirection(QBoxLayout::TopToBottom);
+    m_visionPage->ui->horizontalLayout_AddObject->setContentsMargins(0, 0, 0, 0);
+    auto* testObject = m_visionPage->ui->gridLayout_AddObject;
     clearGrid(testObject);
-    ui->lblObjectX->setText(tr("X (mm)"));
-    ui->lblObjectY->setText(tr("Y (mm)"));
-    ui->lblObjectSize->setText(tr("Width"));
-    ui->lblObjectHeight->setText(tr("Height"));
-    putRow(testObject, 0, {ui->lblObjectX, ui->leAddObjectX});
-    putRow(testObject, 1, {ui->lblObjectY, ui->leAddObjectY});
-    putRow(testObject, 2, {ui->lblObjectSize, ui->leAddObjectWidth});
-    putRow(testObject, 3, {ui->lblObjectHeight, ui->leAddObjectHeight});
-    auto* bounds = ui->gridLayout_15;
+    m_visionPage->ui->lblObjectX->setText(tr("X (mm)"));
+    m_visionPage->ui->lblObjectY->setText(tr("Y (mm)"));
+    m_visionPage->ui->lblObjectSize->setText(tr("Width"));
+    m_visionPage->ui->lblObjectHeight->setText(tr("Height"));
+    putRow(testObject, 0, {m_visionPage->ui->lblObjectX, m_visionPage->ui->leAddObjectX});
+    putRow(testObject, 1, {m_visionPage->ui->lblObjectY, m_visionPage->ui->leAddObjectY});
+    putRow(testObject, 2, {m_visionPage->ui->lblObjectSize, m_visionPage->ui->leAddObjectWidth});
+    putRow(testObject, 3, {m_visionPage->ui->lblObjectHeight, m_visionPage->ui->leAddObjectHeight});
+    auto* bounds = m_visionPage->ui->gridLayout_15;
     clearGrid(bounds);
-    putRow(bounds, 0, {ui->label_196, ui->leDetectingObjectListName});
-    ui->label_44->setText(tr("Bounds (mm)"));
-    bounds->addWidget(ui->label_44, 1, 0, 1, 2);
-    ui->label_44->show();
-    putRow(bounds, 2, {ui->label_56, ui->leLimitMinX});
-    putRow(bounds, 3, {ui->label_155, ui->leLimitMaxX});
-    putRow(bounds, 4, {ui->label_156, ui->leLimitMinY});
-    putRow(bounds, 5, {ui->label_157, ui->leLimitMaxY});
-    ui->label_34->hide();
-    ui->cbAutoUpdateObjectsDisplay->hide();
-    ui->pbUpdateObjectToView->hide();
-    ui->horizontalSpacer_50->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Fixed);
-    ui->pbClearDetectObjects->setText(tr("Clear"));
-    ui->pbClearDetectObjects->setIcon({});
-    ui->pbClearDetectObjects->setToolTip(tr("Clear objects from the selected tracking list."));
-    ui->lblObjectCount->setStyleSheet({});
-    ui->lblObjectCount->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    ui->lblObjectCount->setProperty("textRole", "hint");
-    ui->lblObjectCount->setText(tr("0 tracked"));
+    putRow(bounds, 0, {m_visionPage->ui->label_196, m_visionPage->ui->leDetectingObjectListName});
+    m_visionPage->ui->label_44->setText(tr("Bounds (mm)"));
+    bounds->addWidget(m_visionPage->ui->label_44, 1, 0, 1, 2);
+    m_visionPage->ui->label_44->show();
+    putRow(bounds, 2, {m_visionPage->ui->label_56, m_visionPage->ui->leLimitMinX});
+    putRow(bounds, 3, {m_visionPage->ui->label_155, m_visionPage->ui->leLimitMaxX});
+    putRow(bounds, 4, {m_visionPage->ui->label_156, m_visionPage->ui->leLimitMinY});
+    putRow(bounds, 5, {m_visionPage->ui->label_157, m_visionPage->ui->leLimitMaxY});
+    m_visionPage->ui->label_34->hide();
+    m_visionPage->ui->cbAutoUpdateObjectsDisplay->hide();
+    m_visionPage->ui->pbUpdateObjectToView->hide();
+    m_visionPage->ui->horizontalSpacer_50->changeSize(0, 0, QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_visionPage->ui->pbClearDetectObjects->setText(tr("Clear"));
+    m_visionPage->ui->pbClearDetectObjects->setIcon({});
+    m_visionPage->ui->pbClearDetectObjects->setToolTip(tr("Clear objects from the selected tracking list."));
+    m_visionPage->ui->lblObjectCount->setStyleSheet({});
+    m_visionPage->ui->lblObjectCount->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    m_visionPage->ui->lblObjectCount->setProperty("textRole", "hint");
+    m_visionPage->ui->lblObjectCount->setText(tr("0 tracked"));
     auto* objectActions = new QHBoxLayout;
-    objectActions->addWidget(ui->lblObjectCount, 1);
-    auto* trackingTools = new QWidget(ui->gbCameraVariable);
+    objectActions->addWidget(m_visionPage->ui->lblObjectCount, 1);
+    auto* trackingTools = new QWidget(m_visionPage->ui->gbCameraVariable);
     trackingTools->setObjectName(QStringLiteral("trackedTools"));
     auto* trackingToolsLayout = new QVBoxLayout(trackingTools);
     trackingToolsLayout->setContentsMargins(0, 0, 0, 0);
-    trackingToolsLayout->addWidget(ui->fConveyorVisualization);
-    trackingToolsLayout->addWidget(ui->fAddObjectPanel);
-    trackingToolsLayout->addWidget(ui->fVisionVariableFrame);
+    trackingToolsLayout->addWidget(m_visionPage->ui->fConveyorVisualization);
+    trackingToolsLayout->addWidget(m_visionPage->ui->fAddObjectPanel);
+    trackingToolsLayout->addWidget(m_visionPage->ui->fVisionVariableFrame);
     trackingTools->hide();
-    auto* toolsToggle = new QToolButton(ui->gbCameraVariable);
+    auto* toolsToggle = new QToolButton(m_visionPage->ui->gbCameraVariable);
     toolsToggle->setObjectName(QStringLiteral("trackedToolsToggle"));
     toolsToggle->setText(tr("Tools"));
     toolsToggle->setCheckable(true);
@@ -486,10 +488,10 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
         toolsToggle->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
     });
     objectActions->addWidget(toolsToggle);
-    objectActions->addWidget(ui->pbClearDetectObjects);
-    ui->verticalLayout_34->insertLayout(0, objectActions);
-    ui->lblObjectCount->show();
-    ui->verticalLayout_34->addWidget(trackingTools);
+    objectActions->addWidget(m_visionPage->ui->pbClearDetectObjects);
+    m_visionPage->ui->verticalLayout_34->insertLayout(0, objectActions);
+    m_visionPage->ui->lblObjectCount->show();
+    m_visionPage->ui->verticalLayout_34->addWidget(trackingTools);
     auto* objectsScroll = new QScrollArea(settings);
     objectsScroll->setObjectName(QStringLiteral("detectorObjectsScroll"));
     m_detectorObjectModes = new QTabBar;
@@ -528,9 +530,9 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     m_detectedObjectsTable->setColumnWidth(0, 28);
     detectedLayout->addWidget(m_detectedObjectsTable);
     addSection(VisionWorkflow::title(VisionWorkflow::Run),
-               {m_detectorObjectModes, m_detectedObjectsPane, ui->gbCameraVariable}, objectsScroll);
+               {m_detectorObjectModes, m_detectedObjectsPane, m_visionPage->ui->gbCameraVariable}, objectsScroll);
     auto* objectsLayout = qobject_cast<QVBoxLayout*>(objectsScroll->widget()->layout());
-    objectsLayout->setStretchFactor(ui->gbCameraVariable, 1);
+    objectsLayout->setStretchFactor(m_visionPage->ui->gbCameraVariable, 1);
     connect(m_detectorObjectModes, &QTabBar::currentChanged, this,
             [this](int index) { showTrackedObjectList(index == 1); });
     connect(m_detectedObjectsTable, &QTableWidget::itemSelectionChanged, this, [this] {
@@ -539,7 +541,7 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
         if (selection.isEmpty())
             return;
         const auto outline = m_displayedDetectorOutlines.value(selection.first()->row());
-        ui->gvImageViewer->HighlightObject(outline);
+        m_visionPage->ui->gvImageViewer->HighlightObject(outline);
         if (!outline.isEmpty()) {
             m_holdingDetectorView = true;
             updateDetectedObjectsStatus();
@@ -560,13 +562,13 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     settingsButton->setChecked(true);
     settingsButton->setToolTip(tr("Show or hide the settings of the selected step."));
     toolbar->layout()->addWidget(settingsButton);
-    connect(settingsButton, &QToolButton::toggled, ui->fObjectDetectingTool, &QWidget::setVisible);
+    connect(settingsButton, &QToolButton::toggled, m_visionPage->ui->fObjectDetectingTool, &QWidget::setVisible);
     connect(settingsButton, &QToolButton::toggled, this, [this](bool shown) {
         if (!shown)
             resumeDetectorView();
     });
 
-    ui->splitter->setSizes({600, 290});
+    m_visionPage->ui->splitter->setSizes({600, 290});
     ui->tObjectDetecting->installEventFilter(this);
     updateDetectorWorkspaceLayout();
     refreshVisionSteps();
@@ -641,7 +643,7 @@ VisionWorkflow::Inputs RobotWindow::visionInputs() const
     in.liveCamera = detectorHasLiveInput();
     in.sourceName = m_detectorCamera ? m_detectorCamera->currentText() : QString();
     in.fault = m_detectorFault;
-    in.method = ui->cbDetectingAlgorithm->currentText();
+    in.method = m_visionPage->ui->cbDetectingAlgorithm->currentText();
     if (in.method == "YOLO" && !externalVisionConnected)
         in.detectorIssue = tr("Check YOLO model");
     in.partCount = in.method == QLatin1String(DetectorTools::Mode) ? m_visionPartCount : -1;
@@ -649,7 +651,7 @@ VisionWorkflow::Inputs RobotWindow::visionInputs() const
     in.foundCount = m_detectedObjectsTable ? m_detectedObjectsTable->rowCount() : 0;
     in.calibrated = m_imagePipelineController && m_imagePipelineController->hasValidMapping();
     in.trackingTarget = detectorTrackingTarget();
-    in.trackingName = ui->cbTrackingThreadForCamera->currentText();
+    in.trackingName = m_visionPage->ui->cbTrackingThreadForCamera->currentText();
     in.needsBeltCalibration = in.trackingTarget >= 0 && needsBeltCalibration(in.trackingTarget);
     in.editsAllowed = cameraEditsAllowed();
     in.tracking = m_detectorTracking;
@@ -696,14 +698,14 @@ void RobotWindow::refreshVisionSteps()
     }
 
     // The tools above the image belong to the step being worked on.
-    ui->pbCropTool->setVisible(current == VisionWorkflow::Image);
-    ui->pbWarpTool->setVisible(current == VisionWorkflow::Image);
-    ui->pbFilterTool->setVisible(current == VisionWorkflow::Parts);
-    ui->pbCalibrateImageMapping->setVisible(current == VisionWorkflow::Calibration);
+    m_visionPage->ui->pbCropTool->setVisible(current == VisionWorkflow::Image);
+    m_visionPage->ui->pbWarpTool->setVisible(current == VisionWorkflow::Image);
+    m_visionPage->ui->pbFilterTool->setVisible(current == VisionWorkflow::Parts);
+    m_visionPage->ui->pbCalibrateImageMapping->setVisible(current == VisionWorkflow::Calibration);
     const bool readXY = current >= VisionWorkflow::Calibration;
-    if (!readXY && ui->pbMappingPointTool->isChecked())
-        ui->pbMappingPointTool->click();
-    ui->pbMappingPointTool->setVisible(readXY);
+    if (!readXY && m_visionPage->ui->pbMappingPointTool->isChecked())
+        m_visionPage->ui->pbMappingPointTool->click();
+    m_visionPage->ui->pbMappingPointTool->setVisible(readXY);
 
     if (m_visionCalibrationStatus) {
         const bool calibrated = m_visionState.steps[VisionWorkflow::Calibration].level
@@ -743,7 +745,7 @@ void RobotWindow::showTrackedObjectList(bool tracked)
         return;
     }
     m_detectedObjectsPane->setVisible(!tracked);
-    ui->gbCameraVariable->setVisible(tracked);
+    m_visionPage->ui->gbCameraVariable->setVisible(tracked);
 }
 
 void RobotWindow::showDetectorView(const DetectorViewFrame& frame)
@@ -755,10 +757,10 @@ void RobotWindow::showDetectorView(const DetectorViewFrame& frame)
         return;
 
     const quint64 revision = m_imagePipelineController->revision();
-    const bool sizeChanged = ui->gvImageViewer->GetImageSize() != frame.image.size();
-    ui->gvImageViewer->SetImage(frame.image);
+    const bool sizeChanged = m_visionPage->ui->gvImageViewer->GetImageSize() != frame.image.size();
+    m_visionPage->ui->gvImageViewer->SetImage(frame.image);
     if (sizeChanged)
-        updateCameraInfoDisplay();
+        m_visionPage->showImageInfo();
     if (m_imagePipelineController->revision() != revision)
         return;
     if (m_readXYHasFrame != !frame.image.isNull()) {
@@ -767,9 +769,9 @@ void RobotWindow::showDetectorView(const DetectorViewFrame& frame)
     }
     m_displayedDetectorOutlines = frame.outlines;
     if (frame.boxLabels.isEmpty())
-        ui->gvImageViewer->DrawObjects(m_displayedDetectorOutlines);
+        m_visionPage->ui->gvImageViewer->DrawObjects(m_displayedDetectorOutlines);
     else
-        ui->gvImageViewer->setDetectionBoxes(frame.boxLabels);
+        m_visionPage->ui->gvImageViewer->setDetectionBoxes(frame.boxLabels);
     const QSignalBlocker block(m_detectedObjectsTable);
     m_detectedObjectsTable->clearSelection();
     m_detectedObjectsTable->setCurrentItem(nullptr);
@@ -812,8 +814,8 @@ void RobotWindow::clearDetectorView()
     m_readXYHasFrame = false;
     refreshReadXYAvailability();
     m_displayedDetectorOutlines.clear();
-    ui->gvImageViewer->DrawObjects({});
-    ui->gvImageViewer->HighlightObject({});
+    m_visionPage->ui->gvImageViewer->DrawObjects({});
+    m_visionPage->ui->gvImageViewer->HighlightObject({});
     m_detectedObjectsTable->setRowCount(0);
     updateDetectedObjectsStatus();
 }
@@ -823,7 +825,7 @@ void RobotWindow::resumeDetectorView()
     if (!m_holdingDetectorView)
         return;
     m_holdingDetectorView = false;
-    ui->gvImageViewer->HighlightObject({});
+    m_visionPage->ui->gvImageViewer->HighlightObject({});
     const auto frame = m_latestDetectorView;
     showDetectorView(frame);
 }
@@ -875,35 +877,35 @@ void RobotWindow::setupReadXY(QWidget* overlay)
     layout->addWidget(m_readXYReadout, 0, Qt::AlignRight);
     layout->addStretch();
 
-    connect(ui->pbMappingPointTool, &QPushButton::clicked, this, [this](bool enabled) {
+    connect(m_visionPage->ui->pbMappingPointTool, &QPushButton::clicked, this, [this](bool enabled) {
         if (!enabled) {
-            ui->gvImageViewer->SelectNoTool();
+            m_visionPage->ui->gvImageViewer->SelectNoTool();
             return;
         }
-        const QSignalBlocker blockSize(ui->pbGetSizeTool);
-        ui->pbGetSizeTool->setChecked(false);
-        ui->gvImageViewer->SelectMappingTool();
+        const QSignalBlocker blockSize(m_visionPage->ui->pbGetSizeTool);
+        m_visionPage->ui->pbGetSizeTool->setChecked(false);
+        m_visionPage->ui->gvImageViewer->SelectMappingTool();
         clearReadXYPoint();
     });
-    connect(ui->gvImageViewer, &ImageViewer::changedMappingPoint,
+    connect(m_visionPage->ui->gvImageViewer, &ImageViewer::changedMappingPoint,
             this, &RobotWindow::GetMappingPointFromImage);
-    connect(ui->gvImageViewer, &ImageViewer::mappingPointerMoved, this,
+    connect(m_visionPage->ui->gvImageViewer, &ImageViewer::mappingPointerMoved, this,
             [this](QPointF pixel, bool onImage) {
-        if (m_readXYPinned || !ui->pbMappingPointTool->isChecked())
+        if (m_readXYPinned || !m_visionPage->ui->pbMappingPointTool->isChecked())
             return;
         QPointF point;
         m_readXYPoint = onImage && m_imagePipelineController->mapImagePoint(pixel, point)
             ? std::optional<QPointF>(point) : std::nullopt;
         updateReadXYReadout();
     });
-    connect(ui->gvImageViewer, &ImageViewer::imageAvailabilityChanged, this,
+    connect(m_visionPage->ui->gvImageViewer, &ImageViewer::imageAvailabilityChanged, this,
             [this](bool available) {
         if (!available) {
             m_readXYHasFrame = false;
             refreshReadXYAvailability();
         }
     });
-    connect(ui->gvImageViewer, &ImageViewer::mappingPointUnpinned,
+    connect(m_visionPage->ui->gvImageViewer, &ImageViewer::mappingPointUnpinned,
             this, &RobotWindow::clearReadXYPoint);
     updateReadXYReadout();
     refreshReadXYAvailability();
@@ -915,10 +917,10 @@ void RobotWindow::refreshReadXYAvailability()
         return;
     const bool mapped = m_imagePipelineController->hasValidMapping();
     const bool available = m_readXYHasFrame && mapped;
-    if (!available && ui->pbMappingPointTool->isChecked())
-        ui->gvImageViewer->SelectNoTool();
-    ui->pbMappingPointTool->setEnabled(available);
-    ui->pbMappingPointTool->setToolTip(!mapped ? tr("Calibrate XY to read robot coordinates.")
+    if (!available && m_visionPage->ui->pbMappingPointTool->isChecked())
+        m_visionPage->ui->gvImageViewer->SelectNoTool();
+    m_visionPage->ui->pbMappingPointTool->setEnabled(available);
+    m_visionPage->ui->pbMappingPointTool->setToolTip(!mapped ? tr("Calibrate XY to read robot coordinates.")
         : !m_readXYHasFrame ? tr("Capture a frame to read robot coordinates.")
         : tr("Hover to read XY. Click to pin and copy. Right-click to unpin."));
 }
@@ -927,7 +929,7 @@ void RobotWindow::updateReadXYReadout()
 {
     if (!m_readXYReadout)
         return;
-    m_readXYReadout->setVisible(ui->pbMappingPointTool->isChecked());
+    m_readXYReadout->setVisible(m_visionPage->ui->pbMappingPointTool->isChecked());
     const QString x = m_readXYPoint ? QString::number(m_readXYPoint->x(), 'f', 2) : QStringLiteral("—");
     const QString y = m_readXYPoint ? QString::number(m_readXYPoint->y(), 'f', 2) : QStringLiteral("—");
     m_readXYReadout->setText(tr("X %1   Y %2 mm").arg(x, 7).arg(y, 7));
@@ -937,19 +939,19 @@ void RobotWindow::clearReadXYPoint()
 {
     m_readXYPoint.reset();
     m_readXYPinned = false;
-    ui->gvImageViewer->setMappingMarker({});
+    m_visionPage->ui->gvImageViewer->setMappingMarker({});
     updateReadXYReadout();
 }
 
 void RobotWindow::GetMappingPointFromImage(QPointF pixel)
 {
     QPointF point;
-    if (!m_readXYHasFrame || !ui->pbMappingPointTool->isChecked() ||
+    if (!m_readXYHasFrame || !m_visionPage->ui->pbMappingPointTool->isChecked() ||
         !m_imagePipelineController->mapImagePoint(pixel, point))
         return;
     m_readXYPoint = point;
     m_readXYPinned = true;
-    ui->gvImageViewer->setMappingMarker(pixel);
+    m_visionPage->ui->gvImageViewer->setMappingMarker(pixel);
     updateReadXYReadout();
     updateVariablesOptimized({
         {QStringLiteral("#Test_Point.X"), std::round(point.x() * 100.0) / 100.0},
@@ -961,9 +963,9 @@ void RobotWindow::GetMappingPointFromImage(QPointF pixel)
 
 void RobotWindow::updateDetectorImageTools()
 {
-    const bool compact = ui->fImageViewer->width() < 520;
+    const bool compact = m_visionPage->ui->fImageViewer->width() < 520;
     if (m_detectorFooter) {
-        m_detectorFooter->setDirection(ui->fImageViewer->width() < 680
+        m_detectorFooter->setDirection(m_visionPage->ui->fImageViewer->width() < 680
             ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
         m_frameAction->setToolButtonStyle(compact ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon);
     }
@@ -971,11 +973,11 @@ void RobotWindow::updateDetectorImageTools()
         return;
     m_compactDetectorTools = compact;
     const QList<QPair<QPushButton*, QString>> labels{
-        {ui->pbFilterTool, ui->cbDetectingAlgorithm->currentText() == QLatin1String(DetectorTools::Mode)
+        {m_visionPage->ui->pbFilterTool, m_visionPage->ui->cbDetectingAlgorithm->currentText() == QLatin1String(DetectorTools::Mode)
             ? tr("Tools…") : tr("Filter")},
-        {ui->pbCropTool, tr("Crop")},
-        {ui->pbWarpTool, tr("Perspective…")},
-        {ui->pbCalibrateImageMapping, tr("Calibrate XY…")}
+        {m_visionPage->ui->pbCropTool, tr("Crop")},
+        {m_visionPage->ui->pbWarpTool, tr("Perspective…")},
+        {m_visionPage->ui->pbCalibrateImageMapping, tr("Calibrate XY…")}
     };
     for (const auto& [button, label] : labels) {
         button->setAccessibleName(label);
@@ -1000,11 +1002,11 @@ void RobotWindow::updateDetectorWorkspaceLayout()
         button->style()->polish(button);
     }
     const auto direction = ui->tObjectDetecting->width() >= 670 ? Qt::Horizontal : Qt::Vertical;
-    if (ui->splitter->orientation() == direction)
+    if (m_visionPage->ui->splitter->orientation() == direction)
         return;
-    ui->splitter->setOrientation(direction);
+    m_visionPage->ui->splitter->setOrientation(direction);
     const int length = direction == Qt::Horizontal ? ui->tObjectDetecting->width()
                                                    : ui->tObjectDetecting->height();
     const int side = direction == Qt::Horizontal ? 290 : length / 3;
-    ui->splitter->setSizes({length - side, side});
+    m_visionPage->ui->splitter->setSizes({length - side, side});
 }

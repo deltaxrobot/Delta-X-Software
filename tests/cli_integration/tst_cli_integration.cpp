@@ -35,6 +35,8 @@
 #include "CliProtocol.h"
 #include "McpStdio.h"
 #include "ui_RobotWindow.h"
+#include "VisionPage.h"
+#include "ui_VisionPage.h"
 #include "PluginExtensionRegistry.h"
 #include "DeltaXGScriptProvider.h"
 #include "VariableManager.h"
@@ -549,14 +551,14 @@ private slots:
         VariableManager::instance().updateVarScoped(project, "detect0.DetectAlgorithm", "External Script");
         RobotWindow window(nullptr, project);
         const auto closeListeners = qScopeGuard([&] { closeTestNetworkListeners(window); });
-        QCOMPARE(window.ui->cbDetectingAlgorithm->currentText(), QStringLiteral("External Script"));
-        auto* panel = window.ui->fExternalScriptPanel;
+        QCOMPARE(window.m_visionPage->ui->cbDetectingAlgorithm->currentText(), QStringLiteral("External Script"));
+        auto* panel = window.m_visionPage->ui->fExternalScriptPanel;
         auto* interpreter = panel->findChild<QLineEdit*>("externalDetectorPython");
         QVERIFY(interpreter && interpreter->isVisibleTo(panel));
-        QVERIFY(window.ui->cbImageSource->isHidden());
+        QVERIFY(window.m_visionPage->ui->cbImageSource->isHidden());
         interpreter->setText(python);
-        window.ui->lePythonUrl->setText(entry);
-        window.ui->pbRunExternalScript->click();
+        window.m_visionPage->ui->lePythonUrl->setText(entry);
+        window.m_visionPage->ui->pbRunExternalScript->click();
         QTRY_VERIFY_WITH_TIMEOUT(VariableManager::instance().getVarScoped(
             project, "ExternalVision.Connected").toBool(), 10000);
         auto* pipeline = window.findChild<ImagePipelineController*>();
@@ -584,7 +586,7 @@ private slots:
             QCOMPARE(part.width, left ? 12. : 24.);
             QCOMPARE(part.height, left ? 30. : 15.);
         }
-        QCOMPARE(window.ui->lbMatSize->text(), QStringLiteral("160 × 100"));
+        QCOMPARE(window.m_visionPage->ui->lbMatSize->text(), QStringLiteral("160 × 100"));
         pipeline->inputCropArea({4, 15, 50, 32});
         pipeline->configureWarpCrop(false, true);
         ++frame.frameId;
@@ -593,9 +595,9 @@ private slots:
         const auto cropped = views.last().first().value<DetectorViewFrame>();
         QCOMPARE(cropped.image.size(), QSize(50, 32));
         QCOMPARE(cropped.detections.objects.size(), expectedCount ? 1 : 0);
-        QCOMPARE(window.ui->lbMatSize->text(), QStringLiteral("50 × 32"));
-        window.ui->pbRunExternalScript->click();
-        QTRY_VERIFY(window.ui->pbRunExternalScript->isEnabled());
+        QCOMPARE(window.m_visionPage->ui->lbMatSize->text(), QStringLiteral("50 × 32"));
+        window.m_visionPage->ui->pbRunExternalScript->click();
+        QTRY_VERIFY(window.m_visionPage->ui->pbRunExternalScript->isEnabled());
         QTRY_VERIFY(!VariableManager::instance().getVarScoped(project, "ExternalVision.Connected").toBool());
     }
 
@@ -611,7 +613,7 @@ private slots:
         vars.updateVarScoped(project, "detect0.YOLO.ConfidencePercent", 67);
         RobotWindow window(nullptr, project);
         const auto closeListeners = qScopeGuard([&] { closeTestNetworkListeners(window); });
-        QCOMPARE(window.ui->cbDetectingAlgorithm->currentText(), QString("YOLO"));
+        QCOMPARE(window.m_visionPage->ui->cbDetectingAlgorithm->currentText(), QString("YOLO"));
         auto* load = window.findChild<QPushButton*>("loadYoloModel");
         auto* status = window.findChild<QLabel*>("yoloStatus");
         QVERIFY(load && status);
@@ -628,7 +630,7 @@ private slots:
         QCOMPARE(vars.getVarScoped(project, "detect0.YOLO.ConfidencePercent").toInt(), 93);
         QCOMPARE(load->text(), QString("test model.pt"));
         QVERIFY(status->text().contains("unavailable"));
-        QVERIFY(window.ui->fExternalScriptPanel->isHidden());
+        QVERIFY(window.m_visionPage->ui->fExternalScriptPanel->isHidden());
         auto* manager = window.ConnectionManager;
         QTcpSocket other;
         other.connectToHost(QHostAddress::LocalHost, manager->Server->serverPort());
@@ -637,14 +639,14 @@ private slots:
         other.write("ExternalVision DXV2\n");
         QTRY_COMPARE(other.state(), QAbstractSocket::UnconnectedState);
         QVERIFY(!vars.getVarScoped(project, "ExternalVision.Connected").toBool());
-        window.ui->cbDetectingAlgorithm->setCurrentText("External Script");
-        QVERIFY(!window.ui->fExternalScriptPanel->isHidden());
+        window.m_visionPage->ui->cbDetectingAlgorithm->setCurrentText("External Script");
+        QVERIFY(!window.m_visionPage->ui->fExternalScriptPanel->isHidden());
         other.connectToHost(QHostAddress::LocalHost, manager->Server->serverPort());
         QTRY_VERIFY(other.canReadLine());
         other.readAll();
         other.write("ExternalVision DXV2\n");
         QTRY_VERIFY(vars.getVarScoped(project, "ExternalVision.Connected").toBool());
-        window.ui->cbDetectingAlgorithm->setCurrentText("YOLO");
+        window.m_visionPage->ui->cbDetectingAlgorithm->setCurrentText("YOLO");
         QTRY_COMPARE(other.state(), QAbstractSocket::UnconnectedState);
         QCOMPARE(load->text(), QString("test model.pt"));
     }
@@ -934,7 +936,7 @@ private slots:
             apply->click();
             QCOMPARE(dialog->result(), int(QDialog::Accepted));
         });
-        window.ui->pbWarpTool->click();
+        window.m_visionPage->ui->pbWarpTool->click();
         QVERIFY(pipeline->warpEnabled());
         auto& vars = VariableManager::instance();
         const QString key = "Cell.Vision.detect0.media.Perspective.";
@@ -1041,6 +1043,34 @@ private slots:
         QVERIFY(field("leTransmitToMCU")->text().isEmpty());
     }
 
+    void visionImageToolsUpdateTheirPage()
+    {
+        RobotWindow window(nullptr, "vision_page_" + QUuid::createUuid().toString(QUuid::WithoutBraces));
+        closeTestNetworkListeners(window);
+        Ui::VisionPage* vision = window.m_visionPage->ui.get();
+        QCOMPARE(vision->gvImageViewer->window(), &window);
+
+        // A rectangle drawn on the image becomes the size filter of the detector.
+        QSignalSpy filter(&window, &RobotWindow::GotOjectFilterInfo);
+        vision->leMinLRec->setText("0.5");
+        vision->leMaxLRec->setText("2");
+        emit vision->gvImageViewer->changedRect(QRectF(0, 0, 40, 20));
+        QCOMPARE(filter.size(), 1);
+        QCOMPARE(vision->leWRec->text(), QString("40"));
+        QCOMPARE(vision->leLRec->text(), QString("20"));
+
+        // The image size and zoom follow the viewer.
+        QPixmap image(320, 240);
+        image.fill(Qt::gray);
+        vision->gvImageViewer->SetImage(image);
+        vision->lbMatSize->setText("stale");
+        emit vision->gvImageViewer->zoomChanged();
+        QCOMPARE(vision->lbMatSize->text(), QStringLiteral("320 × 240"));
+        vision->lbMatSize->setText("stale");
+        emit vision->gvImageViewer->imageAvailabilityChanged(true);
+        QCOMPARE(vision->lbMatSize->text(), QStringLiteral("320 × 240"));
+    }
+
     void xyCalibrationReopens_data()
     {
         QTest::addColumn<int>("count");
@@ -1092,7 +1122,7 @@ private slots:
                 vars.updateVarScoped(window.ProjectName, inputsKey, stored);
             } else if (pass == 4)
                 vars.removeVarScoped(window.ProjectName, inputsKey);
-            window.ui->pbCalibrateImageMapping->click();
+            window.m_visionPage->ui->pbCalibrateImageMapping->click();
             const auto exercisePage = [&] {
                 auto* dialog = window.ui->tObjectDetecting->findChild<QWidget*>("detectorXYCalibration");
                 QVERIFY(dialog && dialog->isVisible() && !dialog->isWindow());
@@ -1306,9 +1336,9 @@ private slots:
         auto* detected = window.findChild<QTableWidget*>("detectedObjectsTable");
         auto* pipeline = window.findChild<ImagePipelineController*>();
         QVERIFY(freeze && track && state && detected && pipeline);
-        auto* viewer = window.ui->fImageViewer;
+        auto* viewer = window.m_visionPage->ui->fImageViewer;
         // Exercise the preview at exact widths independently of the desktop splitter.
-        window.ui->vlImageViewer->removeWidget(viewer);
+        window.m_visionPage->ui->vlImageViewer->removeWidget(viewer);
         viewer->setParent(&window, Qt::Window);
         viewer->show();
         const auto bounds = [viewer](QWidget* widget) {
@@ -1318,8 +1348,8 @@ private slots:
             viewer->resize(width, 500);
             QCoreApplication::processEvents();
             QTRY_COMPARE(viewer->width() < 520, width < 520);
-            const auto zoom = bounds(window.ui->pbZoomInCameraView);
-            const auto image = bounds(window.ui->gvImageViewer);
+            const auto zoom = bounds(window.m_visionPage->ui->pbZoomInCameraView);
+            const auto image = bounds(window.m_visionPage->ui->gvImageViewer);
             for (auto* control : QList<QWidget*>{state, freeze}) {
                 const auto rect = bounds(control);
                 QVERIFY(control->isVisibleTo(viewer));
@@ -1338,7 +1368,7 @@ private slots:
                 if (auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget()))
                     dialog->reject();
             });
-            window.ui->pbWarpTool->click();
+            window.m_visionPage->ui->pbWarpTool->click();
         };
         closePerspective();
         QVERIFY(window.CameraTimer.isActive());
@@ -2700,11 +2730,11 @@ private slots:
         closeTestNetworkListeners(window);
         auto* savedCameraSelector = window.findChild<QComboBox*>("detectorCamera");
         QVERIFY(savedCameraSelector);
-        QCOMPARE(window.ui->cbSelectedDetecting->currentText(), QStringLiteral("detect1"));
+        QCOMPARE(window.m_visionPage->ui->cbSelectedDetecting->currentText(), QStringLiteral("detect1"));
         QCOMPARE(savedCameraSelector->currentData().toString(), cameraId);
-        QCOMPARE(window.ui->leCaptureInterval->text(), QStringLiteral("50"));
-        QCOMPARE(window.ui->leImageWidth->text(), QStringLiteral("320"));
-        QCOMPARE(window.ui->leImageHeight->text(), QStringLiteral("240"));
+        QCOMPARE(window.m_visionPage->ui->leCaptureInterval->text(), QStringLiteral("50"));
+        QCOMPARE(window.m_visionPage->ui->leImageWidth->text(), QStringLiteral("320"));
+        QCOMPARE(window.m_visionPage->ui->leImageHeight->text(), QStringLiteral("240"));
         auto* inventory = window.findChild<QTabBar*>("devicePills");
         QVERIFY(inventory);
         int savedCamera = -1;
@@ -2723,7 +2753,7 @@ private slots:
         });
         window.restoreLastUsbCamera();
         QVERIFY(!window.isCameraOpenPending && !window.CameraTimer.isActive());
-        window.ui->cbSelectedDetecting->setCurrentText(QStringLiteral("detect0"));
+        window.m_visionPage->ui->cbSelectedDetecting->setCurrentText(QStringLiteral("detect0"));
         QVERIFY(log.toPlainText().contains(
             QStringLiteral("Saved serial port %1 is unavailable").arg(missingPort)));
         QVERIFY(!log.toPlainText().contains(QStringLiteral("Camera mapping invalidated:")));
@@ -2731,16 +2761,16 @@ private slots:
         auto* detectorToggle = window.findChild<QToolButton*>(QStringLiteral("detectorSettingsToggle"));
         QVERIFY(detectorSettings);
         QVERIFY(detectorToggle);
-        QVERIFY(detectorSettings->isAncestorOf(window.ui->gbCameraVariable));
-        QVERIFY(detectorSettings->isAncestorOf(window.ui->saObjectDetecting));
-        QVERIFY(!detectorSettings->isAncestorOf(window.ui->gvImageViewer));
-        QVERIFY(!window.ui->saObjectDetecting->isAncestorOf(window.ui->gvImageViewer));
+        QVERIFY(detectorSettings->isAncestorOf(window.m_visionPage->ui->gbCameraVariable));
+        QVERIFY(detectorSettings->isAncestorOf(window.m_visionPage->ui->saObjectDetecting));
+        QVERIFY(!detectorSettings->isAncestorOf(window.m_visionPage->ui->gvImageViewer));
+        QVERIFY(!window.m_visionPage->ui->saObjectDetecting->isAncestorOf(window.m_visionPage->ui->gvImageViewer));
         detectorToggle->click();
-        QVERIFY(window.ui->fObjectDetectingTool->isHidden());
-        QVERIFY(!window.ui->gbImageViewer->isHidden());
+        QVERIFY(window.m_visionPage->ui->fObjectDetectingTool->isHidden());
+        QVERIFY(!window.m_visionPage->ui->gbImageViewer->isHidden());
         detectorToggle->click();
         auto* objectsScroll = detectorSettings->findChild<QScrollArea*>(QStringLiteral("detectorObjectsScroll"));
-        auto* conveyorMap = window.ui->wConveyorCanvas->findChild<QWidget*>(QStringLiteral("detectorConveyorMap"));
+        auto* conveyorMap = window.m_visionPage->ui->wConveyorCanvas->findChild<QWidget*>(QStringLiteral("detectorConveyorMap"));
         QVERIFY(objectsScroll);
         QVERIFY(conveyorMap);
         QVERIFY(objectsScroll->isAncestorOf(conveyorMap));
@@ -2751,38 +2781,38 @@ private slots:
         QCOMPARE(detectorSettings->count(), 5);
         QCOMPARE(detectorSettings->currentIndex(), 0);
         QVERIFY(steps.at(0)->isChecked());
-        QVERIFY(detectorSettings->widget(0) == window.ui->saObjectDetecting);
+        QVERIFY(detectorSettings->widget(0) == window.m_visionPage->ui->saObjectDetecting);
         QVERIFY(detectorSettings->widget(4) == objectsScroll);
-        QVERIFY(!window.ui->pbCropTool->isHidden() && !window.ui->pbWarpTool->isHidden());
-        QVERIFY(window.ui->pbFilterTool->isHidden() && window.ui->pbCalibrateImageMapping->isHidden() &&
-                window.ui->pbMappingPointTool->isHidden());
+        QVERIFY(!window.m_visionPage->ui->pbCropTool->isHidden() && !window.m_visionPage->ui->pbWarpTool->isHidden());
+        QVERIFY(window.m_visionPage->ui->pbFilterTool->isHidden() && window.m_visionPage->ui->pbCalibrateImageMapping->isHidden() &&
+                window.m_visionPage->ui->pbMappingPointTool->isHidden());
         steps.at(1)->click();
         QCOMPARE(detectorSettings->currentIndex(), 1);
-        QVERIFY(!window.ui->pbFilterTool->isHidden() && window.ui->pbCropTool->isHidden());
+        QVERIFY(!window.m_visionPage->ui->pbFilterTool->isHidden() && window.m_visionPage->ui->pbCropTool->isHidden());
         // Choosing a step brings back a hidden settings panel.
         detectorToggle->click();
-        QVERIFY(window.ui->fObjectDetectingTool->isHidden());
+        QVERIFY(window.m_visionPage->ui->fObjectDetectingTool->isHidden());
         steps.at(4)->click();
-        QVERIFY(!window.ui->fObjectDetectingTool->isHidden());
+        QVERIFY(!window.m_visionPage->ui->fObjectDetectingTool->isHidden());
         QVERIFY(detectorSettings->currentWidget() == objectsScroll);
         QVERIFY(steps.at(4)->isChecked() && !steps.at(1)->isChecked());
-        QVERIFY(!window.ui->pbMappingPointTool->isHidden() && window.ui->pbFilterTool->isHidden());
+        QVERIFY(!window.m_visionPage->ui->pbMappingPointTool->isHidden() && window.m_visionPage->ui->pbFilterTool->isHidden());
         // The job selector sits in the toolbar next to the camera.
         QVERIFY(window.findChild<QWidget*>(QStringLiteral("detectorToolbar"))
-                    ->isAncestorOf(window.ui->cbSelectedDetecting));
-        QCOMPARE(window.ui->label_191->text(), QStringLiteral("Job"));
+                    ->isAncestorOf(window.m_visionPage->ui->cbSelectedDetecting));
+        QCOMPARE(window.m_visionPage->ui->label_191->text(), QStringLiteral("Job"));
         steps.at(0)->click();
         auto* trackedTools = window.findChild<QWidget*>("trackedTools");
         auto* trackedToolsToggle = window.findChild<QToolButton*>("trackedToolsToggle");
         QVERIFY(trackedTools && trackedToolsToggle && trackedTools->isHidden());
-        QVERIFY(!window.ui->lblObjectCount->isHidden());
+        QVERIFY(!window.m_visionPage->ui->lblObjectCount->isHidden());
         trackedToolsToggle->click();
         QVERIFY(!trackedTools->isHidden());
         trackedToolsToggle->click();
-        for (int column = 0; column < window.ui->tvObjectTable->model()->columnCount(); ++column) {
+        for (int column = 0; column < window.m_visionPage->ui->tvObjectTable->model()->columnCount(); ++column) {
             const bool visible = column == ObjectInfoModel::Uid || column == ObjectInfoModel::X ||
                                  column == ObjectInfoModel::Y || column == ObjectInfoModel::State;
-            QCOMPARE(window.ui->tvObjectTable->isColumnHidden(column), !visible);
+            QCOMPARE(window.m_visionPage->ui->tvObjectTable->isColumnHidden(column), !visible);
         }
 
         ObjectInfoModel liveRows;
@@ -2799,7 +2829,7 @@ private slots:
         QCOMPARE(selectedRow.data().toInt(), 2);
         QCOMPARE(liveRows.index(0, ObjectInfoModel::State).data().toString(), QStringLiteral("Claimed"));
         // Reserve space for the margins and vertical scrollbar in the settings column.
-        QVERIFY(window.ui->wConveyorCanvas->minimumWidth() <= 200);
+        QVERIFY(window.m_visionPage->ui->wConveyorCanvas->minimumWidth() <= 200);
         QVERIFY(conveyorMap->minimumWidth() <= 200);
         QSignalSpy connectionRequests(&window, &RobotWindow::ChangeDeviceState);
         window.LoadGeneralSettings();
@@ -2875,7 +2905,7 @@ private slots:
         pipeline->configureAutoResize(false);
         pipeline->configureWarpCrop(false, false);
         // Initialize the viewer's geometry before applying the test detector limits.
-        window.ui->gvImageViewer->SetImage(QPixmap(200, 120));
+        window.m_visionPage->ui->gvImageViewer->SetImage(QPixmap(200, 120));
         pipeline->configureColorFilter({128}, false, 0);
         Object filter;
         filter.Type = QStringLiteral("7");
@@ -2896,7 +2926,7 @@ private slots:
         }, Qt::BlockingQueuedConnection));
         QVERIFY(QMetaObject::invokeMethod(camera, &Camera::GeneralCapture, Qt::QueuedConnection));
         QTRY_COMPARE(detected->rowCount(), 3);
-        QCOMPARE(window.ui->tvObjectTable->model()->rowCount(), 0);
+        QCOMPARE(window.m_visionPage->ui->tvObjectTable->model()->rowCount(), 0);
         detected->selectRow(1);
         QVERIFY(!liveView->isHidden());
         QSignalSpy views(pipeline, &ImagePipelineController::detectorViewReady);
@@ -2911,13 +2941,13 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(target, [target] {
             target->AddObjectDirectly(ObjectInfo(-1, 9, QVector3D(25, 35, 0), 20, 10, 0));
         }, Qt::QueuedConnection));
-        QTRY_COMPARE(window.ui->tvObjectTable->model()->rowCount(), 1);
+        QTRY_COMPARE(window.m_visionPage->ui->tvObjectTable->model()->rowCount(), 1);
         QCOMPARE(detected->rowCount(), 1);
         QVERIFY(QMetaObject::invokeMethod(target, &Tracking::ClearTrackedObjects, Qt::QueuedConnection));
-        QTRY_COMPARE(window.ui->tvObjectTable->model()->rowCount(), 0);
+        QTRY_COMPARE(window.m_visionPage->ui->tvObjectTable->model()->rowCount(), 0);
         pipeline->resetFrameJobs(QStringLiteral("Detector changed"));
         QCOMPARE(detected->rowCount(), 0);
-        window.ui->leCaptureInterval->setText("5000");
+        window.m_visionPage->ui->leCaptureInterval->setText("5000");
         QSignalSpy resumed(worker, &GcodeScript::ResumeCamera);
         QLocalSocket resumeCamera;
         request(resumeCamera, runRequest("M98 PresumeCamera()\nM98 Pdelay(50)"));
@@ -2935,8 +2965,8 @@ private slots:
         QTRY_VERIFY(!window.CameraTimer.isActive());
 
         // Read XY uses the displayed image and keeps the readout stable after pinning.
-        auto* viewer = window.ui->gvImageViewer;
-        auto* readXY = window.ui->pbMappingPointTool;
+        auto* viewer = window.m_visionPage->ui->gvImageViewer;
+        auto* readXY = window.m_visionPage->ui->pbMappingPointTool;
         auto* coordinates = window.findChild<QLabel*>("detectorReadXYReadout");
         auto* preview = window.findChild<QWidget*>("detectorPreview");
         QVERIFY(coordinates && preview && preview->isAncestorOf(coordinates));
@@ -2955,7 +2985,7 @@ private slots:
         QTRY_VERIFY(readXY->isEnabled());
         const auto previewSize = preview->size();
         QVERIFY(coordinates->isHidden());
-        QVERIFY(readXY->geometry().left() >= window.ui->pbCalibrateImageMapping->geometry().right());
+        QVERIFY(readXY->geometry().left() >= window.m_visionPage->ui->pbCalibrateImageMapping->geometry().right());
         readXY->click();
         QVERIFY(coordinates->isVisible());
         QCoreApplication::processEvents();
@@ -3028,7 +3058,7 @@ private slots:
         QMetaObject::invokeMethod(target, [target] {
             target->AddObjectDirectly(ObjectInfo(-1, 9, QVector3D(20, 30, 0), 20, 10, 35));
         }, Qt::QueuedConnection);
-        QTRY_COMPARE(window.ui->tvObjectTable->model()->rowCount(), 1);
+        QTRY_COMPARE(window.m_visionPage->ui->tvObjectTable->model()->rowCount(), 1);
         QMetaObject::invokeMethod(manager, "SetEncoderPosition", Qt::QueuedConnection, Q_ARG(int, 0), Q_ARG(float, 1000));
         QTRY_COMPARE(variables.getVarScoped("cli_test", "#Objects.0.Y").toFloat(), 110.f);
         QCOMPARE(target->getTrackedObjectsCopy().first().center, QVector3D(80, 110, 0));
@@ -3050,9 +3080,9 @@ private slots:
         QCOMPARE(readEvent(processPart).value("event").toString(), "accepted");
         do { result = readEvent(processPart); } while (!result.isEmpty() && result.value("event") != "finished");
         QVERIFY2(result.value("success").toBool(), qPrintable(QString::fromUtf8(QJsonDocument(result).toJson())));
-        QTRY_COMPARE(window.ui->tvObjectTable->model()->rowCount(), 0);
+        QTRY_COMPARE(window.m_visionPage->ui->tvObjectTable->model()->rowCount(), 0);
         QVERIFY(QMetaObject::invokeMethod(target, &Tracking::ClearTrackedObjects, Qt::QueuedConnection));
-        QTRY_COMPARE(window.ui->tvObjectTable->model()->rowCount(), 0);
+        QTRY_COMPARE(window.m_visionPage->ui->tvObjectTable->model()->rowCount(), 0);
         // Restore the legacy direction and encoder scale for the existing CLI fixtures below.
         variables.updateVarScoped("cli_test", "encoder0.Calibration.IsValid", false);
         QMetaObject::invokeMethod(manager, "ReloadEncoderCalibration", Qt::QueuedConnection, Q_ARG(int, 0));
