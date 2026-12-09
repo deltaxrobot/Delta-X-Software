@@ -42,6 +42,7 @@
 #include "ui_FilterWindow.h"
 #include "ui_MainWindow.h"
 #include "ui_RobotWindow.h"
+#include "ui_ConveyorPage.h"
 #include "ui_EncoderPage.h"
 #include "ui_ProgramCodePage.h"
 #include "ui_VisionPage.h"
@@ -1103,6 +1104,8 @@ class UiThemeTest : public QObject
         code.setupUi(ui.tGcodeEditor);
         Ui::EncoderPage encoderUi;
         encoderUi.setupUi(ui.EncoderTab);
+        Ui::ConveyorPage conveyorUi;
+        conveyorUi.setupUi(ui.ConveyorTab);
         UiTheme::prepareForm(&window, {visionUi.wConveyorCanvas});
         DrawingExporter drawing(&window);
         auto* drawingLayout = new QVBoxLayout(ui.tDrawing);

@@ -8,6 +8,8 @@
 #include "ui_SliderPage.h"
 #include "EncoderPage.h"
 #include "ui_EncoderPage.h"
+#include "ConveyorPage.h"
+#include "ui_ConveyorPage.h"
 #include "DevicePillBar.h"
 #include "CellScene.h"
 #include "SerialPortIdentity.h"
@@ -55,7 +57,7 @@ QString friendly(const QString& id)
     return t < 0 ? id : QStringLiteral("%1 %2").arg(labelFor(t)).arg(id.mid(prefixes[t].size()).toInt() + 1);
 }
 
-QList<QLineEdit*> customFields(Ui::RobotWindow* ui)
+QList<QLineEdit*> customFields(Ui::ConveyorPage* ui)
 {
     return {ui->pbStartCustomConveyor1Command, ui->pbStopCustomConveyor1Command,
             ui->pbStartCustomConveyor2Command, ui->pbStopCustomConveyor2Command,
@@ -157,7 +159,7 @@ QComboBox* RobotWindow::deviceSelector(int type) const
 {
     switch (type) {
     case DeviceManager::ROBOT: return ui->cbSelectedRobot;
-    case DeviceManager::CONVEYOR: return ui->cbSelectedConveyor;
+    case DeviceManager::CONVEYOR: return m_conveyorPage->ui->cbSelectedConveyor;
     case DeviceManager::ENCODER: return m_encoderPage->ui->cbSelectedEncoder;
     case DeviceManager::SLIDER: return m_sliderPage->ui->cbSelectedSlider;
     default: return m_externalDevicePage->ui->cbSelectedDevice;
@@ -326,11 +328,11 @@ void RobotWindow::setupDeviceInventory()
         layout->setContentsMargins(0, 0, 0, 0);
         layout->addWidget(scroll);
     }
-    for (auto* field : customFields(ui)) {
+    for (auto* field : customFields(m_conveyorPage->ui.get())) {
         field->setProperty("defaultCommand", field->text());
         connect(field, &QLineEdit::textEdited, this, [this, field](const QString& value) {
             auto& vars = VariableManager::instance();
-            vars.updateVarScoped(ProjectName, ui->cbSelectedConveyor->currentText() + ".Commands." + field->objectName(), value);
+            vars.updateVarScoped(ProjectName, m_conveyorPage->ui->cbSelectedConveyor->currentText() + ".Commands." + field->objectName(), value);
             vars.scheduleSave();
             refreshDeviceInventory();
         });
@@ -432,7 +434,7 @@ void RobotWindow::setupDeviceInventory()
         actions->popup(m_devicePills->mapToGlobal(position));
     });
     applyRemovedSerialDevicesToSelectors();
-    for (auto* combo : {ui->cbRobotModel, m_encoderPage->ui->cbEncoderType, m_encoderPage->ui->cbConveyorLinkToEncoder, ui->cbConveyorType})
+    for (auto* combo : {ui->cbRobotModel, m_encoderPage->ui->cbEncoderType, m_encoderPage->ui->cbConveyorLinkToEncoder, m_conveyorPage->ui->cbConveyorType})
         connect(combo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { refreshDeviceInventory(); });
     connect(m_encoderPage->ui->cbLinkToConveyorX, &QCheckBox::toggled, this, [this] { refreshDeviceInventory(); });
     refreshDeviceInventory();
@@ -477,7 +479,7 @@ void RobotWindow::updateConnectionSummary(const QString& id, const QString& port
 {
     const int type = typeFor(id);
     if (type < 0 || deviceSelector(type)->currentText() != id) return;
-    QLabel* const labels[] = {ui->lbComName, ui->lbConveyorCOMName, m_encoderPage->ui->lbEncoderCOMname,
+    QLabel* const labels[] = {ui->lbComName, m_conveyorPage->ui->lbConveyorCOMName, m_encoderPage->ui->lbEncoderCOMname,
                               m_sliderPage->ui->lbSliderCOMName, m_externalDevicePage->ui->lbExternalCOMName};
     auto* label = labels[type];
     const bool tcp = Device::IsTcpAddress(port);
@@ -512,7 +514,7 @@ void RobotWindow::refreshDeviceInventory()
                 // Custom commands can address different devices. Only claim a
                 // single upstream transport when all configured commands agree.
                 QSet<QString> targets;
-                for (auto* field : customFields(ui)) {
+                for (auto* field : customFields(m_conveyorPage->ui.get())) {
                     const QString command = vars.getVarScoped(ProjectName, id + ".Commands." + field->objectName(),
                                                               field->property("defaultCommand")).toString().simplified();
                     if (!command.isEmpty()) targets.insert(command.section(' ', 0, 0).toLower());

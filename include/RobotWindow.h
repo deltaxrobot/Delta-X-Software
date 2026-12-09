@@ -129,6 +129,7 @@ class QGroupBox;
 class QToolButton;
 class QTabBar;
 struct ActivityEntry;
+class ConveyorPage;
 class DevicePillBar;
 class EncoderPage;
 class ExternalDevicePage;
@@ -279,6 +280,7 @@ public:
     
     Ui::RobotWindow *ui;
     ProgramCodePage* m_programCodePage = nullptr;
+    ConveyorPage* m_conveyorPage = nullptr;
     EncoderPage* m_encoderPage = nullptr;
     SliderPage* m_sliderPage = nullptr;
     ExternalDevicePage* m_externalDevicePage = nullptr;
@@ -374,11 +376,8 @@ public slots:
     void SetConveyorMovingMode(int mode);
     void SetConveyorSpeed();
     void StopConveyor();
-    void ForwardConveyor();
-    void BackwardConveyor();
     void SetConveyorPosition();
     void SetConveyorAbsolutePosition();
-    void TriggedCustomConveyor();
     void ProcessShortcutKey();
 
     // ========== ENCODER CONTROL SLOTS ==========

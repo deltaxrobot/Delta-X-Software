@@ -42,6 +42,8 @@
 #include "ui_ProgramCodePage.h"
 #include "EncoderPage.h"
 #include "ui_EncoderPage.h"
+#include "ConveyorPage.h"
+#include "ui_ConveyorPage.h"
 #include "PluginExtensionRegistry.h"
 #include "DeltaXGScriptProvider.h"
 #include "VariableManager.h"
@@ -757,7 +759,7 @@ private slots:
             QCOMPARE(pills->tabData(pills->currentIndex()).toString(), id);
             QCOMPARE(cameraPage->isVisible(), id == camera);
             if (id == "robot0") QCOMPARE(window.ui->twDevices->currentWidget(), window.ui->tRobot);
-            if (id == "conveyor0") QVERIFY(window.ui->pbConveyorConnect->isVisible());
+            if (id == "conveyor0") QVERIFY(window.m_conveyorPage->ui->pbConveyorConnect->isVisible());
             QVERIFY(add->isVisible());
         }
     }
@@ -792,6 +794,7 @@ private slots:
         RobotWindow window(nullptr, project);
         closeTestNetworkListeners(window);
         auto& ui = *window.ui;
+        auto& conveyorUi = *window.m_conveyorPage->ui;
         auto& encoderUi = *window.m_encoderPage->ui;
         auto* dock = ui.DeviceTabManagerWidget;
         auto* pills = dock->findChild<QTabBar*>("devicePills");
@@ -843,7 +846,7 @@ private slots:
                 const auto typeIndex = devices.indexOf(id);
                 if (typeIndex >= 0) {
                     QCoreApplication::processEvents();
-                    const QList<QWidget*> headers{ui.frame_12, ui.frame_38, encoderUi.frame_40,
+                    const QList<QWidget*> headers{ui.frame_12, conveyorUi.frame_38, encoderUi.frame_40,
                                                    window.findChild<QWidget*>("frame_45"),
                                                    window.findChild<QWidget*>("frame_49")};
                     const auto* header = headers.at(typeIndex);
@@ -866,14 +869,14 @@ private slots:
                         check(label + " " + robotTabs->tabText(n));
                     }
                 } else if (id == "conveyor0" || id == "encoder0") {
-                    auto* types = id == "conveyor0" ? ui.cbConveyorType : encoderUi.cbEncoderType;
+                    auto* types = id == "conveyor0" ? conveyorUi.cbConveyorType : encoderUi.cbEncoderType;
                     for (int n = 0; n < types->count(); ++n) {
                         types->setCurrentIndex(n);
                         const auto type = label + " " + types->currentText();
-                        if (id == "conveyor0" && ui.cbConveyorMode->isVisible()) {
-                            for (int mode = 0; mode < ui.cbConveyorMode->count(); ++mode) {
-                                ui.cbConveyorMode->setCurrentIndex(mode);
-                                check(type + " " + ui.cbConveyorMode->currentText());
+                        if (id == "conveyor0" && conveyorUi.cbConveyorMode->isVisible()) {
+                            for (int mode = 0; mode < conveyorUi.cbConveyorMode->count(); ++mode) {
+                                conveyorUi.cbConveyorMode->setCurrentIndex(mode);
+                                check(type + " " + conveyorUi.cbConveyorMode->currentText());
                             }
                         } else check(type);
                     }
@@ -2374,9 +2377,9 @@ private slots:
         QCOMPARE(history.value(SerialPorts::pathKey(port.portName())).toMap().value("device").toString(),
                  QString("device0"));
 
-        window.ui->cbConveyorType->setCurrentIndex(window.ui->cbConveyorType->findText("X Conveyor"));
-        QVERIFY(!window.ui->cbAutoScanConveyor->isHidden());
-        QVERIFY(!window.ui->cbAutoScanConveyor->isChecked());
+        window.m_conveyorPage->ui->cbConveyorType->setCurrentIndex(window.m_conveyorPage->ui->cbConveyorType->findText("X Conveyor"));
+        QVERIFY(!window.m_conveyorPage->ui->cbAutoScanConveyor->isHidden());
+        QVERIFY(!window.m_conveyorPage->ui->cbAutoScanConveyor->isChecked());
         QStringList choices;
         QStringList serialPorts;
         QTimer::singleShot(0, &window, [&] {
@@ -2392,21 +2395,21 @@ private slots:
                 });
             }
         });
-        window.ui->pbConveyorConnect->click();
+        window.m_conveyorPage->ui->pbConveyorConnect->click();
         QCOMPARE(choices, (QStringList{"Serial", "Socket"}));
         QVERIFY(serialPorts.contains(port.portName() + QStringLiteral("  —  Last used: External device 1")));
 
         // Deliberately use a missing USB identity so this never probes a real port.
         VariableManager::instance().updateVarScoped("serial_history_test", "conveyor0.COM.SerialIdentity",
             QStringLiteral("test-absent-") + QUuid::createUuid().toString());
-        window.ui->cbAutoScanConveyor->setChecked(true);
+        window.m_conveyorPage->ui->cbAutoScanConveyor->setChecked(true);
         QTimer::singleShot(0, &window, [] {
             if (auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget()))
                 dialog->reject();
         });
-        window.ui->pbConveyorConnect->click();
-        QCOMPARE(window.ui->pbConveyorConnect->text(), QString("Cancel Scan"));
-        QTRY_COMPARE(window.ui->pbConveyorConnect->text(), QString("Connect"));
+        window.m_conveyorPage->ui->pbConveyorConnect->click();
+        QCOMPARE(window.m_conveyorPage->ui->pbConveyorConnect->text(), QString("Cancel Scan"));
+        QTRY_COMPARE(window.m_conveyorPage->ui->pbConveyorConnect->text(), QString("Connect"));
     }
 
     void xConveyorPanelUsesConfirmedControllerMode()
@@ -2428,7 +2431,7 @@ private slots:
         QVERIFY(controller.listen(QHostAddress::LocalHost));
         RobotWindow window(nullptr, "x_conveyor_test");
         closeTestNetworkListeners(window);
-        auto* ui = window.ui;
+        auto* ui = window.m_conveyorPage->ui.get();
         ui->cbConveyorType->setCurrentIndex(ui->cbConveyorType->findText("X Conveyor"));
         emit window.ChangeDeviceState("conveyor0", true,
                                       QStringLiteral("127.0.0.1:%1").arg(controller.serverPort()));
@@ -2455,6 +2458,18 @@ private slots:
         QTRY_VERIFY(peer->canReadLine());
         QCOMPARE(peer->readLine().trimmed().simplified(), QByteArray("M311 60.000000"));
         ui->pbStopConveyor->click();
+        peer->write("P0:10.00\nOk\n");
+        QTRY_VERIFY(peer->canReadLine());
+        QCOMPARE(peer->readLine().trimmed(), QByteArray("M311 0"));
+        peer->write("Ok\n");
+        QTRY_VERIFY(ui->pbSetConveyorSpeed->isEnabled());
+        QCOMPARE(ui->leConveyorXSpeed->text(), QString("60"));
+
+        // Holding Forward runs the belt at the typed speed until it is let go.
+        emit ui->pbForwardConveyor->pressed();
+        QTRY_VERIFY(peer->canReadLine());
+        QCOMPARE(peer->readLine().trimmed().simplified(), QByteArray("M311 60.000000"));
+        emit ui->pbForwardConveyor->released();
         peer->write("P0:10.00\nOk\n");
         QTRY_VERIFY(peer->canReadLine());
         QCOMPARE(peer->readLine().trimmed(), QByteArray("M311 0"));
@@ -2508,6 +2523,12 @@ private slots:
         QCOMPARE(peer->readLine().trimmed(), QByteArray("M312 20.000000"));
         peer->write("Ok\n");
         QTRY_VERIFY(ui->pbMoveConveyorPosition->isEnabled());
+
+        // A custom command button sends its field through the broker.
+        ui->pbStopCustomConveyor2Command->setText("conveyor0 M315");
+        ui->pbStopCustomConveyor2->click();
+        QTRY_VERIFY(peer->canReadLine());
+        QCOMPARE(peer->readLine().trimmed(), QByteArray("M315"));
     }
 
     void mcpDiscoversAndExecutesTools()

@@ -16,6 +16,8 @@
 #include "ui_ProgramCodePage.h"
 #include "EncoderPage.h"
 #include "ui_EncoderPage.h"
+#include "ConveyorPage.h"
+#include "ui_ConveyorPage.h"
 #include "WorkerThreadShutdown.h"
 #include "SoftwareManager.h"
 #include "MainWindow.h"
@@ -339,6 +341,7 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
 {
     ui->setupUi(this);
     m_programCodePage = new ProgramCodePage(ui->tGcodeEditor);
+    m_conveyorPage = new ConveyorPage(ui->ConveyorTab);
     m_encoderPage = new EncoderPage(ui->EncoderTab);
     m_sliderPage = new SliderPage(ui->SliderTab);
     m_externalDevicePage = new ExternalDevicePage(ui->MCUTab);
@@ -442,22 +445,22 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     const QList<QWidget*> primaryActions = {
         m_programCodePage->ui->pbExecuteGcodes, m_programCodePage->ui->pbSaveGcode, m_visionPage->ui->pbRunExternalScript,
         m_geometryPage->ui->pbSaveTrackingManager, ui->pbConnectRobot,
-        ui->pbConveyorConnect, m_encoderPage->ui->pbConnectEncoder, m_sliderPage->ui->pbSlidingConnect
+        m_conveyorPage->ui->pbConveyorConnect, m_encoderPage->ui->pbConnectEncoder, m_sliderPage->ui->pbSlidingConnect
     };
     for (QWidget* action : primaryActions)
         UiTheme::setControlRole(action, QStringLiteral("primary"));
 
     const QList<QWidget*> startActions = {
         m_encoderPage->ui->pbStartScheduledEncoder,
-        ui->pbStartCustomConveyor1, ui->pbStartCustomConveyor2,
-        ui->pbStartCustomConveyor3
+        m_conveyorPage->ui->pbStartCustomConveyor1, m_conveyorPage->ui->pbStartCustomConveyor2,
+        m_conveyorPage->ui->pbStartCustomConveyor3
     };
     for (QWidget* action : startActions)
         UiTheme::setControlRole(action, QStringLiteral("success"));
 
     const QList<QWidget*> stopOrDestructiveActions = {
-        ui->pbStopConveyor, ui->pbStopCustomConveyor1,
-        ui->pbStopCustomConveyor2, ui->pbStopCustomConveyor3,
+        m_conveyorPage->ui->pbStopConveyor, m_conveyorPage->ui->pbStopCustomConveyor1,
+        m_conveyorPage->ui->pbStopCustomConveyor2, m_conveyorPage->ui->pbStopCustomConveyor3,
         m_programCodePage->ui->tbDeleteGcodeFile, m_visionPage->ui->pbClearAllObjects,
         m_visionPage->ui->pbClearDetectObjects, m_geometryPage->ui->pbClearCalibrationPoints
     };
@@ -654,7 +657,7 @@ void RobotWindow::InitOtherThreadObjects()
             [this](const QString& device, const QString& error) {
         m_scanningConveyors.remove(device);
         m_openingInventoryDevices.remove(device);
-        if (device == ui->cbSelectedConveyor->currentText())
+        if (device == m_conveyorPage->ui->cbSelectedConveyor->currentText())
             updateConveyorConnectionButton();
         if (!error.isEmpty()) {
             statusBar()->showMessage(error, 7000);
@@ -677,7 +680,7 @@ void RobotWindow::InitOtherThreadObjects()
         }
         if (open)
             m_openingInventoryDevices.insert(id);
-        if (id.startsWith("conveyor") && id == ui->cbSelectedConveyor->currentText())
+        if (id.startsWith("conveyor") && id == m_conveyorPage->ui->cbSelectedConveyor->currentText())
             updateConveyorConnectionButton();
         QMetaObject::invokeMethod(DeviceManagerInstance, "SetDeviceState", Qt::QueuedConnection,
                                   Q_ARG(QString, id), Q_ARG(bool, open),
@@ -739,76 +742,72 @@ void RobotWindow::InitOtherThreadObjects()
     connect(ui->cbRobotModel, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeRobotModel(int)));
 
         //-------- Conveyor --------
-    connect(ui->cbSelectedConveyor, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeSelectedConveyor(int)));
-    connect(ui->pbConveyorConnect, SIGNAL(clicked(bool)), this, SLOT(ConnectConveyor()));
-    connect(ui->cbAutoScanConveyor, &QCheckBox::toggled, this, [this](bool automatic) {
-        const QString conveyor = ui->cbSelectedConveyor->currentText();
+    connect(m_conveyorPage->ui->cbSelectedConveyor, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeSelectedConveyor(int)));
+    connect(m_conveyorPage->ui->pbConveyorConnect, SIGNAL(clicked(bool)), this, SLOT(ConnectConveyor()));
+    connect(m_conveyorPage->ui->cbAutoScanConveyor, &QCheckBox::toggled, this, [this](bool automatic) {
+        const QString conveyor = m_conveyorPage->ui->cbSelectedConveyor->currentText();
         if (!conveyor.startsWith("conveyor"))
             return;
         auto& variables = VariableManager::instance();
         variables.updateVarScoped(ProjectName, conveyor + ".AutoScan", automatic);
         variables.scheduleSave();
     });
-    connect(ui->cbConveyorMode, &QComboBox::currentIndexChanged, this, [this] { updateConveyorControls(); });
-    connect(ui->pbSetConveyorMode, &QPushButton::clicked, [=](bool checked)
+    connect(m_conveyorPage->ui->cbConveyorMode, &QComboBox::currentIndexChanged, this, [this] { updateConveyorControls(); });
+    connect(m_conveyorPage->ui->pbSetConveyorMode, &QPushButton::clicked, [=](bool checked)
     {
-        SetConveyorMode(ui->cbConveyorMode->currentIndex());
+        SetConveyorMode(m_conveyorPage->ui->cbConveyorMode->currentIndex());
     });
 
-    connect(ui->leConveyorXPosition, SIGNAL(returnPressed()), this, SLOT(SetConveyorPosition()));
-    connect(ui->pbMoveConveyorByDistance, SIGNAL(clicked(bool)), this, SLOT(SetConveyorPosition()));
-    connect(ui->leConveyorXAbsolutePosition, SIGNAL(returnPressed()), this, SLOT(SetConveyorAbsolutePosition()));
-    connect(ui->pbMoveConveyorPosition, SIGNAL(clicked(bool)), this, SLOT(SetConveyorAbsolutePosition()));
-    connect(ui->leConveyorXSpeed, SIGNAL(returnPressed()), this, SLOT(SetConveyorSpeed()));
-    connect(ui->pbSetConveyorSpeed, SIGNAL(clicked(bool)), this, SLOT(SetConveyorSpeed()));
-    connect(ui->pbStopConveyor, SIGNAL(clicked(bool)), this, SLOT(StopConveyor()));
-    connect(ui->pbResetConveyorOrigin, &QPushButton::clicked, this, [this] {
-        const QString conveyor = ui->cbSelectedConveyor->currentText();
+    connect(m_conveyorPage->ui->leConveyorXPosition, SIGNAL(returnPressed()), this, SLOT(SetConveyorPosition()));
+    connect(m_conveyorPage->ui->pbMoveConveyorByDistance, SIGNAL(clicked(bool)), this, SLOT(SetConveyorPosition()));
+    connect(m_conveyorPage->ui->leConveyorXAbsolutePosition, SIGNAL(returnPressed()), this, SLOT(SetConveyorAbsolutePosition()));
+    connect(m_conveyorPage->ui->pbMoveConveyorPosition, SIGNAL(clicked(bool)), this, SLOT(SetConveyorAbsolutePosition()));
+    connect(m_conveyorPage->ui->leConveyorXSpeed, SIGNAL(returnPressed()), this, SLOT(SetConveyorSpeed()));
+    connect(m_conveyorPage->ui->pbSetConveyorSpeed, SIGNAL(clicked(bool)), this, SLOT(SetConveyorSpeed()));
+    connect(m_conveyorPage->ui->pbStopConveyor, SIGNAL(clicked(bool)), this, SLOT(StopConveyor()));
+    connect(m_conveyorPage->ui->pbResetConveyorOrigin, &QPushButton::clicked, this, [this] {
+        const QString conveyor = m_conveyorPage->ui->cbSelectedConveyor->currentText();
         if (!m_deviceCommandBroker->resetConveyorPositionOrigin("manual/conveyor-origin", conveyor))
             return;
-        ui->leConveyorXAbsolutePosition->clear();
+        m_conveyorPage->ui->leConveyorXAbsolutePosition->clear();
         auto& variables = VariableManager::instance();
         variables.updateVarScoped(ProjectName, conveyor + ".ConveyorAbsolutePosition", QStringLiteral(""));
         variables.scheduleSave();
     });
-    connect(ui->cbConveyorType, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeConveyorType(int)));
+    connect(m_conveyorPage->ui->cbConveyorType, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeConveyorType(int)));
     ChangeConveyorType(0);
-    connect(ui->pbForwardConveyor, &QPushButton::pressed, this, &RobotWindow::ForwardConveyor);
-    connect(ui->pbForwardConveyor, &QPushButton::released, this, &RobotWindow::StopConveyor);
-    connect(ui->pbBackwardConveyor, &QPushButton::pressed, this, &RobotWindow::BackwardConveyor);
-    connect(ui->pbBackwardConveyor, &QPushButton::released, this, &RobotWindow::StopConveyor);
+    for (const auto& [jog, direction] : {std::pair{m_conveyorPage->ui->pbForwardConveyor, 1},
+                                         std::pair{m_conveyorPage->ui->pbBackwardConveyor, -1}}) {
+        connect(jog, &QPushButton::pressed, this, [this, direction = direction] {
+            if (m_conveyorPage->setJogSpeed(direction))
+                SetConveyorSpeed();
+            else
+                statusBar()->showMessage(tr("Enter a valid conveyor speed."), 5000);
+        });
+        connect(jog, &QPushButton::released, this, &RobotWindow::StopConveyor);
+    }
     const auto setMotorPin = [this](int level) {
         emit Send(DeviceManager::CONVEYOR,
-                  QStringLiteral("M314 P%1 V%2").arg(ui->cbConveyorMotorPin->currentIndex()).arg(level));
+                  QStringLiteral("M314 P%1 V%2").arg(m_conveyorPage->ui->cbConveyorMotorPin->currentIndex()).arg(level));
     };
-    connect(ui->pbConveyorPinLow, &QPushButton::clicked, this, [setMotorPin] { setMotorPin(0); });
-    connect(ui->pbConveyorPinHigh, &QPushButton::clicked, this, [setMotorPin] { setMotorPin(1); });
+    connect(m_conveyorPage->ui->pbConveyorPinLow, &QPushButton::clicked, this, [setMotorPin] { setMotorPin(0); });
+    connect(m_conveyorPage->ui->pbConveyorPinHigh, &QPushButton::clicked, this, [setMotorPin] { setMotorPin(1); });
 
-    connect(ui->leSubConveyor1Speed, SIGNAL(returnPressed()), this, SLOT(SetConveyorSpeed()));
-    connect(ui->leSubConveyor2Speed, SIGNAL(returnPressed()), this, SLOT(SetConveyorSpeed()));
-    connect(ui->leSubConveyor3Speed, SIGNAL(returnPressed()), this, SLOT(SetConveyorSpeed()));
+    connect(m_conveyorPage->ui->leSubConveyor1Speed, SIGNAL(returnPressed()), this, SLOT(SetConveyorSpeed()));
+    connect(m_conveyorPage->ui->leSubConveyor2Speed, SIGNAL(returnPressed()), this, SLOT(SetConveyorSpeed()));
+    connect(m_conveyorPage->ui->leSubConveyor3Speed, SIGNAL(returnPressed()), this, SLOT(SetConveyorSpeed()));
 
-    connect(ui->leSubConveyor1Position, SIGNAL(returnPressed()), this, SLOT(SetConveyorPosition()));
-    connect(ui->leSubConveyor2Position, SIGNAL(returnPressed()), this, SLOT(SetConveyorPosition()));
-    connect(ui->leSubConveyor3Position, SIGNAL(returnPressed()), this, SLOT(SetConveyorPosition()));
+    connect(m_conveyorPage->ui->leSubConveyor1Position, SIGNAL(returnPressed()), this, SLOT(SetConveyorPosition()));
+    connect(m_conveyorPage->ui->leSubConveyor2Position, SIGNAL(returnPressed()), this, SLOT(SetConveyorPosition()));
+    connect(m_conveyorPage->ui->leSubConveyor3Position, SIGNAL(returnPressed()), this, SLOT(SetConveyorPosition()));
 
-    connect(ui->cbSubConveyor1Mode, SIGNAL(currentIndexChanged(int)), this, SLOT(SetConveyorMovingMode(int)));
-    connect(ui->cbSubConveyor2Mode, SIGNAL(currentIndexChanged(int)), this, SLOT(SetConveyorMovingMode(int)));
-    connect(ui->cbSubConveyor3Mode, SIGNAL(currentIndexChanged(int)), this, SLOT(SetConveyorMovingMode(int)));
+    connect(m_conveyorPage->ui->cbSubConveyor1Mode, SIGNAL(currentIndexChanged(int)), this, SLOT(SetConveyorMovingMode(int)));
+    connect(m_conveyorPage->ui->cbSubConveyor2Mode, SIGNAL(currentIndexChanged(int)), this, SLOT(SetConveyorMovingMode(int)));
+    connect(m_conveyorPage->ui->cbSubConveyor3Mode, SIGNAL(currentIndexChanged(int)), this, SLOT(SetConveyorMovingMode(int)));
 
-    connect(ui->pbStartCustomConveyor1, SIGNAL(clicked(bool)), this, SLOT(TriggedCustomConveyor()));
-    connect(ui->pbStartCustomConveyor1Command, SIGNAL(returnPressed()), this, SLOT(TriggedCustomConveyor()));
-    connect(ui->pbStartCustomConveyor2, SIGNAL(clicked(bool)), this, SLOT(TriggedCustomConveyor()));
-    connect(ui->pbStartCustomConveyor2Command, SIGNAL(returnPressed()), this, SLOT(TriggedCustomConveyor()));
-    connect(ui->pbStartCustomConveyor3, SIGNAL(clicked(bool)), this, SLOT(TriggedCustomConveyor()));
-    connect(ui->pbStartCustomConveyor3Command, SIGNAL(returnPressed()), this, SLOT(TriggedCustomConveyor()));
-
-    connect(ui->pbStopCustomConveyor1, SIGNAL(clicked(bool)), this, SLOT(TriggedCustomConveyor()));
-    connect(ui->pbStopCustomConveyor1Command, SIGNAL(returnPressed()), this, SLOT(TriggedCustomConveyor()));
-    connect(ui->pbStopCustomConveyor2, SIGNAL(clicked(bool)), this, SLOT(TriggedCustomConveyor()));
-    connect(ui->pbStopCustomConveyor2Command, SIGNAL(returnPressed()), this, SLOT(TriggedCustomConveyor()));
-    connect(ui->pbStopCustomConveyor3, SIGNAL(clicked(bool)), this, SLOT(TriggedCustomConveyor()));
-    connect(ui->pbStopCustomConveyor3Command, SIGNAL(returnPressed()), this, SLOT(TriggedCustomConveyor()));
+    connect(m_conveyorPage, &ConveyorPage::customCommandRequested, this, [this](const QString& command) {
+        submitManualDeviceCommand(command, QStringLiteral("manual/custom-conveyor"));
+    });
 
 
 
@@ -946,16 +945,16 @@ void RobotWindow::InitControlPlane()
             m_deviceCommandBroker, &DeviceCommandBroker::HandleDeviceUnavailable,
             Qt::QueuedConnection);
     const auto refreshConveyor = [this](const QString& device) {
-        if (device == ui->cbSelectedConveyor->currentText())
+        if (device == m_conveyorPage->ui->cbSelectedConveyor->currentText())
             updateConveyorControls();
     };
     connect(m_deviceCommandBroker, &DeviceCommandBroker::ConveyorModeChanged, this, [this](const QString& device) {
-        if (device != ui->cbSelectedConveyor->currentText())
+        if (device != m_conveyorPage->ui->cbSelectedConveyor->currentText())
             return;
         const int mode = m_deviceCommandBroker->conveyorMode(device);
         if (mode >= 0 && ConveyorProtocol::hasModeQuery(conveyorProfile(device))) {
-            const QSignalBlocker blocker(ui->cbConveyorMode);
-            ui->cbConveyorMode->setCurrentIndex(ConveyorProtocol::Outputs - mode);
+            const QSignalBlocker blocker(m_conveyorPage->ui->cbConveyorMode);
+            m_conveyorPage->ui->cbConveyorMode->setCurrentIndex(ConveyorProtocol::Outputs - mode);
         }
         updateConveyorControls();
     });
@@ -1047,7 +1046,7 @@ void RobotWindow::InitControlPlane()
         }
         if (owner == "manual/vacuum" && response.trimmed().compare("Ok", Qt::CaseInsensitive) != 0)
             statusBar()->showMessage(tr("Vacuum not confirmed (%1): %2").arg(device, response), 8000);
-        if (owner == "manual/conveyor-origin" && device == ui->cbSelectedConveyor->currentText()) {
+        if (owner == "manual/conveyor-origin" && device == m_conveyorPage->ui->cbSelectedConveyor->currentText()) {
             const bool reset = response.trimmed().compare("Ok", Qt::CaseInsensitive) == 0;
             QString message = tr("Position reset interrupted. %1").arg(response);
             if (reset)
@@ -1120,7 +1119,7 @@ QString RobotWindow::selectedDeviceName(int deviceType) const
         break;
     case DeviceManager::CONVEYOR:
         prefix = QStringLiteral("conveyor");
-        combo = ui->cbSelectedConveyor;
+        combo = m_conveyorPage->ui->cbSelectedConveyor;
         break;
     case DeviceManager::ENCODER:
         prefix = QStringLiteral("encoder");
@@ -3913,7 +3912,7 @@ bool RobotWindow::startGScript(int workerIndex, const QString& source,
         worker->SetProgramPath(QString());
     if (ui) {
         worker->DefaultRobot = targetRobot;
-        worker->DefaultConveyor = ui->cbSelectedConveyor->currentText();
+        worker->DefaultConveyor = m_conveyorPage->ui->cbSelectedConveyor->currentText();
         worker->DefaultEncoder = m_encoderPage->ui->cbSelectedEncoder->currentText();
         worker->DefaultSlider = m_sliderPage->ui->cbSelectedSlider->currentText();
         worker->DefaultDevice = m_externalDevicePage->ui->cbSelectedDevice->currentText();
@@ -4759,26 +4758,26 @@ void RobotWindow::LoadExternalDeviceSettings()
 void RobotWindow::loadConveyorSettings()
 {
     //---- Conveyor -----
-    QString prefix = ProjectName + "." + ui->cbSelectedConveyor->currentText() + ".";
+    QString prefix = ProjectName + "." + m_conveyorPage->ui->cbSelectedConveyor->currentText() + ".";
 
-    const QSignalBlocker blockType(ui->cbConveyorType);
-    ui->cbConveyorType->setCurrentIndex(conveyorProfile(ui->cbSelectedConveyor->currentText()));
-    const QSignalBlocker blockAuto(ui->cbAutoScanConveyor);
-    ui->cbAutoScanConveyor->setChecked(VariableManager::instance().getVar(prefix + "AutoScan", false).toBool());
+    const QSignalBlocker blockType(m_conveyorPage->ui->cbConveyorType);
+    m_conveyorPage->ui->cbConveyorType->setCurrentIndex(conveyorProfile(m_conveyorPage->ui->cbSelectedConveyor->currentText()));
+    const QSignalBlocker blockAuto(m_conveyorPage->ui->cbAutoScanConveyor);
+    m_conveyorPage->ui->cbAutoScanConveyor->setChecked(VariableManager::instance().getVar(prefix + "AutoScan", false).toBool());
     // Loading a device's saved mode must never send M310 to the conveyor.
-    const QSignalBlocker blockMode(ui->cbConveyorMode);
-    ui->cbConveyorMode->setCurrentIndex(VariableManager::instance().getVar(prefix + "ConveyorMode").toInt());
-    ui->leConveyorXSpeed->setText(VariableManager::instance().getVar(prefix + "ConveyorSpeed", 50).toString());
-    ui->leConveyorXPosition->setText(VariableManager::instance().getVar(prefix + "ConveyorPosition", 0).toString());
-    ui->leConveyorXAbsolutePosition->setText(VariableManager::instance().getVar(prefix + "ConveyorAbsolutePosition", 0).toString());
-    for (auto* field : {ui->pbStartCustomConveyor1Command, ui->pbStopCustomConveyor1Command,
-                        ui->pbStartCustomConveyor2Command, ui->pbStopCustomConveyor2Command,
-                        ui->pbStartCustomConveyor3Command, ui->pbStopCustomConveyor3Command}) {
+    const QSignalBlocker blockMode(m_conveyorPage->ui->cbConveyorMode);
+    m_conveyorPage->ui->cbConveyorMode->setCurrentIndex(VariableManager::instance().getVar(prefix + "ConveyorMode").toInt());
+    m_conveyorPage->ui->leConveyorXSpeed->setText(VariableManager::instance().getVar(prefix + "ConveyorSpeed", 50).toString());
+    m_conveyorPage->ui->leConveyorXPosition->setText(VariableManager::instance().getVar(prefix + "ConveyorPosition", 0).toString());
+    m_conveyorPage->ui->leConveyorXAbsolutePosition->setText(VariableManager::instance().getVar(prefix + "ConveyorAbsolutePosition", 0).toString());
+    for (auto* field : {m_conveyorPage->ui->pbStartCustomConveyor1Command, m_conveyorPage->ui->pbStopCustomConveyor1Command,
+                        m_conveyorPage->ui->pbStartCustomConveyor2Command, m_conveyorPage->ui->pbStopCustomConveyor2Command,
+                        m_conveyorPage->ui->pbStartCustomConveyor3Command, m_conveyorPage->ui->pbStopCustomConveyor3Command}) {
         if (field->property("defaultCommand").isValid())
             field->setText(VariableManager::instance().getVar(prefix + "Commands." + field->objectName(),
                                                               field->property("defaultCommand")).toString());
     }
-    ChangeConveyorType(ui->cbConveyorType->currentIndex());
+    ChangeConveyorType(m_conveyorPage->ui->cbConveyorType->currentIndex());
 }
 
 void RobotWindow::loadEncoderSettings()
@@ -6070,7 +6069,7 @@ void RobotWindow::GetDeviceInfo(QString json)
 
     }
 
-    else if (device == "conveyor" && id == getIDfromName(ui->cbSelectedConveyor->currentText()))
+    else if (device == "conveyor" && id == getIDfromName(m_conveyorPage->ui->cbSelectedConveyor->currentText()))
     {
         updateConveyorConnectionButton();
 
@@ -7674,10 +7673,10 @@ void RobotWindow::readConveyorMode(const QString& conveyor)
 void RobotWindow::ChangeConveyorType(int index)
 {
     using namespace ConveyorProtocol;
-    const QString conveyor = ui->cbSelectedConveyor->currentText();
+    const QString conveyor = m_conveyorPage->ui->cbSelectedConveyor->currentText();
     if (conveyor.isEmpty() || index < Desktop)
         return;
-    if (sender() == ui->cbConveyorType) {
+    if (sender() == m_conveyorPage->ui->cbConveyorType) {
         auto& variables = VariableManager::instance();
         variables.updateVarScoped(ProjectName, conveyor + ".ConveyorType", index);
         variables.scheduleSave();
@@ -7692,28 +7691,28 @@ void RobotWindow::ChangeConveyorType(int index)
             readConveyorMode(conveyor);
     }
     m_deviceCommandBroker->setConveyorProfile(conveyor, index);
-    ui->fConveyorX->setVisible(index == Desktop || index == XConveyor);
-    ui->fConveyorXHub->setVisible(index == Hub);
-    ui->fConveyorCustom->setVisible(index == Custom);
-    ui->cbConveyorMode->setItemText(Local, tr("Potentiometer"));
-    ui->cbConveyorMode->setItemData(Local, tr("Use the onboard speed knob."), Qt::ToolTipRole);
-    if (auto* model = qobject_cast<QStandardItemModel*>(ui->cbConveyorMode->model()))
+    m_conveyorPage->ui->fConveyorX->setVisible(index == Desktop || index == XConveyor);
+    m_conveyorPage->ui->fConveyorXHub->setVisible(index == Hub);
+    m_conveyorPage->ui->fConveyorCustom->setVisible(index == Custom);
+    m_conveyorPage->ui->cbConveyorMode->setItemText(Local, tr("Potentiometer"));
+    m_conveyorPage->ui->cbConveyorMode->setItemData(Local, tr("Use the onboard speed knob."), Qt::ToolTipRole);
+    if (auto* model = qobject_cast<QStandardItemModel*>(m_conveyorPage->ui->cbConveyorMode->model()))
         model->item(Outputs)->setEnabled(index != Desktop);
     const int mode = m_deviceCommandBroker->conveyorMode(conveyor);
-    const QSignalBlocker blocker(ui->cbConveyorMode);
+    const QSignalBlocker blocker(m_conveyorPage->ui->cbConveyorMode);
     if (mode >= 0 && hasModeQuery(index))
-        ui->cbConveyorMode->setCurrentIndex(Outputs - mode);
-    else if (index == Desktop && ui->cbConveyorMode->currentIndex() == Outputs)
-        ui->cbConveyorMode->setCurrentIndex(Local);
+        m_conveyorPage->ui->cbConveyorMode->setCurrentIndex(Outputs - mode);
+    else if (index == Desktop && m_conveyorPage->ui->cbConveyorMode->currentIndex() == Outputs)
+        m_conveyorPage->ui->cbConveyorMode->setCurrentIndex(Local);
     updateConveyorControls();
 }
 
 void RobotWindow::updateConveyorControls()
 {
     using namespace ConveyorProtocol;
-    const int profile = ui->cbConveyorType->currentIndex();
-    const int selected = ui->cbConveyorMode->currentIndex();
-    const QString conveyor = ui->cbSelectedConveyor->currentText();
+    const int profile = m_conveyorPage->ui->cbConveyorType->currentIndex();
+    const int selected = m_conveyorPage->ui->cbConveyorMode->currentIndex();
+    const QString conveyor = m_conveyorPage->ui->cbSelectedConveyor->currentText();
     const bool connected = m_onlineDevices.contains(conveyor);
     const int actual = m_deviceCommandBroker->conveyorMode(conveyor);
     const bool applied = connected && (profile == Desktop ||
@@ -7728,48 +7727,48 @@ void RobotWindow::updateConveyorControls()
     const bool resetting = m_deviceCommandBroker->conveyorPositionResetActive(conveyor);
 
     const bool opening = m_openingInventoryDevices.contains(conveyor);
-    ui->cbAutoScanConveyor->setVisible(profile == XConveyor);
-    ui->cbAutoScanConveyor->setEnabled(!opening);
-    ui->cbConveyorType->setEnabled(!opening &&
+    m_conveyorPage->ui->cbAutoScanConveyor->setVisible(profile == XConveyor);
+    m_conveyorPage->ui->cbAutoScanConveyor->setEnabled(!opening);
+    m_conveyorPage->ui->cbConveyorType->setEnabled(!opening &&
                                    !m_deviceCommandBroker->hasActiveCommand(conveyor));
-    ui->cbConveyorMode->setEnabled(!positionActive && !resetting);
-    ui->pbSetConveyorMode->setEnabled(connected && !m_deviceCommandBroker->hasActiveCommand(conveyor));
-    ui->pbSetConveyorMode->setToolTip(hasModeQuery(profile)
+    m_conveyorPage->ui->cbConveyorMode->setEnabled(!positionActive && !resetting);
+    m_conveyorPage->ui->pbSetConveyorMode->setEnabled(connected && !m_deviceCommandBroker->hasActiveCommand(conveyor));
+    m_conveyorPage->ui->pbSetConveyorMode->setToolTip(hasModeQuery(profile)
         ? tr("Apply the selected mode. A mode change stops motion and resets the motor position to zero.")
         : tr("Apply the selected control mode."));
-    ui->leConveyorXSpeed->setVisible(velocity || position);
-    ui->lbSpeedOfPositionMode->setVisible(velocity || position);
-    ui->pbSetConveyorSpeed->setVisible(velocity || position);
-    ui->pbSetConveyorSpeed->setText(position ? tr("Set Move Speed") : tr("Run at Speed"));
-    ui->leConveyorXSpeed->setEnabled(available);
-    ui->pbSetConveyorSpeed->setEnabled(available);
-    for (auto* jog : {ui->pbForwardConveyor, ui->pbBackwardConveyor}) {
+    m_conveyorPage->ui->leConveyorXSpeed->setVisible(velocity || position);
+    m_conveyorPage->ui->lbSpeedOfPositionMode->setVisible(velocity || position);
+    m_conveyorPage->ui->pbSetConveyorSpeed->setVisible(velocity || position);
+    m_conveyorPage->ui->pbSetConveyorSpeed->setText(position ? tr("Set Move Speed") : tr("Run at Speed"));
+    m_conveyorPage->ui->leConveyorXSpeed->setEnabled(available);
+    m_conveyorPage->ui->pbSetConveyorSpeed->setEnabled(available);
+    for (auto* jog : {m_conveyorPage->ui->pbForwardConveyor, m_conveyorPage->ui->pbBackwardConveyor}) {
         jog->setVisible(velocity);
         jog->setEnabled(applied);
         jog->setToolTip(tr("Hold to jog. Release to stop."));
     }
-    ui->pbStopConveyor->setVisible(canStopVelocity || velocity || (position && hasModeQuery(profile)));
-    ui->pbStopConveyor->setEnabled(!resetting && (canStopVelocity || (positionActive && hasModeQuery(profile))));
-    ui->pbStopConveyor->setToolTip(positionActive && hasModeQuery(profile)
+    m_conveyorPage->ui->pbStopConveyor->setVisible(canStopVelocity || velocity || (position && hasModeQuery(profile)));
+    m_conveyorPage->ui->pbStopConveyor->setEnabled(!resetting && (canStopVelocity || (positionActive && hasModeQuery(profile))));
+    m_conveyorPage->ui->pbStopConveyor->setToolTip(positionActive && hasModeQuery(profile)
         ? tr("Stop this move. Use Reset Position Origin before starting another move.")
         : tr("Stop the conveyor."));
-    ui->pbResetConveyorOrigin->setVisible(connected && hasModeQuery(profile) && changeMode);
-    ui->pbResetConveyorOrigin->setEnabled(connected && changeMode &&
+    m_conveyorPage->ui->pbResetConveyorOrigin->setVisible(connected && hasModeQuery(profile) && changeMode);
+    m_conveyorPage->ui->pbResetConveyorOrigin->setEnabled(connected && changeMode &&
         !m_deviceCommandBroker->hasActiveCommand(conveyor) && m_deviceCommandBroker->cellState() == "Ready");
-    ui->pbResetConveyorOrigin->setText(resetting ? tr("Resetting Origin…") : tr("Reset Position Origin"));
-    for (QWidget* w : QList<QWidget*>{ui->leConveyorXPosition, ui->lbUnitOfConveyorMoving, ui->pbMoveConveyorByDistance}) {
+    m_conveyorPage->ui->pbResetConveyorOrigin->setText(resetting ? tr("Resetting Origin…") : tr("Reset Position Origin"));
+    for (QWidget* w : QList<QWidget*>{m_conveyorPage->ui->leConveyorXPosition, m_conveyorPage->ui->lbUnitOfConveyorMoving, m_conveyorPage->ui->pbMoveConveyorByDistance}) {
         w->setVisible(position && profile == Desktop);
         w->setEnabled(available);
     }
-    for (QWidget* w : QList<QWidget*>{ui->leConveyorXAbsolutePosition, ui->lbUnitOfConveyorMoving2, ui->pbMoveConveyorPosition}) {
+    for (QWidget* w : QList<QWidget*>{m_conveyorPage->ui->leConveyorXAbsolutePosition, m_conveyorPage->ui->lbUnitOfConveyorMoving2, m_conveyorPage->ui->pbMoveConveyorPosition}) {
         w->setVisible(position && hasModeQuery(profile));
         w->setEnabled(available && !changeMode);
         w->setToolTip(changeMode
             ? tr("Use Reset Position Origin to re-enable position moves.")
             : tr("Absolute motor position from startup or the last mode change."));
     }
-    ui->fConveyorMotorPins->setVisible(selected == Outputs && hasModeQuery(profile));
-    ui->fConveyorMotorPins->setEnabled(available);
+    m_conveyorPage->ui->fConveyorMotorPins->setVisible(selected == Outputs && hasModeQuery(profile));
+    m_conveyorPage->ui->fConveyorMotorPins->setEnabled(available);
 }
 
 void RobotWindow::updateEncoderChannelControl()
@@ -8502,7 +8501,7 @@ void RobotWindow::EditImage(bool isWarp, bool isCropTool)
 
 void RobotWindow::ConnectConveyor()
 {
-    const QString conveyor = ui->cbSelectedConveyor->currentText();
+    const QString conveyor = m_conveyorPage->ui->cbSelectedConveyor->currentText();
     if (m_scanningConveyors.contains(conveyor)) {
         QMetaObject::invokeMethod(DeviceManagerInstance, "CancelConveyorSerialScan",
                                   Qt::QueuedConnection, Q_ARG(QString, conveyor));
@@ -8514,7 +8513,7 @@ void RobotWindow::ConnectConveyor()
     }
 
     const bool xConveyor = conveyorProfile(conveyor) == ConveyorProtocol::XConveyor;
-    if (xConveyor && ui->cbAutoScanConveyor->isChecked()) {
+    if (xConveyor && m_conveyorPage->ui->cbAutoScanConveyor->isChecked()) {
         startConveyorSerialScan(conveyor);
         return;
     }
@@ -8544,12 +8543,12 @@ void RobotWindow::ConnectConveyor()
 
 void RobotWindow::updateConveyorConnectionButton()
 {
-    const QString conveyor = ui->cbSelectedConveyor->currentText();
+    const QString conveyor = m_conveyorPage->ui->cbSelectedConveyor->currentText();
     const bool scanning = m_scanningConveyors.contains(conveyor);
     const bool opening = m_openingInventoryDevices.contains(conveyor);
-    ui->pbConveyorConnect->setText(scanning ? tr("Cancel Scan") :
+    m_conveyorPage->ui->pbConveyorConnect->setText(scanning ? tr("Cancel Scan") :
         (opening ? tr("Connecting…") : (m_onlineDevices.contains(conveyor) ? tr("Disconnect") : tr("Connect"))));
-    ui->pbConveyorConnect->setEnabled(scanning || !opening);
+    m_conveyorPage->ui->pbConveyorConnect->setEnabled(scanning || !opening);
     updateConveyorControls();
 }
 
@@ -8587,11 +8586,11 @@ void RobotWindow::startConveyorSerialScan(const QString& conveyor)
 
 void RobotWindow::SetConveyorMode(int mode)
 {
-    const QString conveyor = ui->cbSelectedConveyor->currentText();
+    const QString conveyor = m_conveyorPage->ui->cbSelectedConveyor->currentText();
     if (!m_onlineDevices.contains(conveyor) || mode < 0)
         return;
     const QString command = QStringLiteral("M310 %1").arg(
-        ConveyorProtocol::firmwareMode(ui->cbConveyorType->currentIndex(), mode));
+        ConveyorProtocol::firmwareMode(m_conveyorPage->ui->cbConveyorType->currentIndex(), mode));
     if (m_deviceCommandBroker->Submit(QStringLiteral("manual/ui"), conveyor, command,
                                       DeviceCommandBroker::Origin::Manual, true, 5000))
         UpdateVariable(ProjectName + "." + conveyor + ".ConveyorMode", mode);
@@ -8599,31 +8598,31 @@ void RobotWindow::SetConveyorMode(int mode)
 
 void RobotWindow::SetConveyorMovingMode(int mode)
 {
-    if (ui->cbConveyorType->currentText() == "Desktop Conveyor")
+    if (m_conveyorPage->ui->cbConveyorType->currentText() == "Desktop Conveyor")
     {
         if (mode == 0)
         {
-            ui->leConveyorXPosition->setEnabled(false);
+            m_conveyorPage->ui->leConveyorXPosition->setEnabled(false);
         }
         else
         {
-            ui->leConveyorXPosition->setEnabled(true);
+            m_conveyorPage->ui->leConveyorXPosition->setEnabled(true);
         }
     }
-    else if (ui->cbConveyorType->currentText() == "Conveyor Hub X")
+    else if (m_conveyorPage->ui->cbConveyorType->currentText() == "Conveyor Hub X")
     {
         mode = (mode == 0)?1:0;
 
         QComboBox *cb = qobject_cast<QComboBox *>(sender());
-        if (cb == ui->cbSubConveyor1Mode)
+        if (cb == m_conveyorPage->ui->cbSubConveyor1Mode)
         {
             emit Send(DeviceManager::CONVEYOR, QString("M400 C1:") + QString::number(mode));
         }
-        if (cb == ui->cbSubConveyor2Mode)
+        if (cb == m_conveyorPage->ui->cbSubConveyor2Mode)
         {
             emit Send(DeviceManager::CONVEYOR, QString("M400 C2:") + QString::number(mode));
         }
-        if (cb == ui->cbSubConveyor3Mode)
+        if (cb == m_conveyorPage->ui->cbSubConveyor3Mode)
         {
             emit Send(DeviceManager::CONVEYOR, QString("M400 C3:") + QString::number(mode));
         }
@@ -8633,14 +8632,14 @@ void RobotWindow::SetConveyorMovingMode(int mode)
 void RobotWindow::SetConveyorSpeed()
 {
     using namespace ConveyorProtocol;
-    const int profile = ui->cbConveyorType->currentIndex();
+    const int profile = m_conveyorPage->ui->cbConveyorType->currentIndex();
     if (hasModeQuery(profile) || profile == Desktop)
     {
-        const int mode = ui->cbConveyorMode->currentIndex();
+        const int mode = m_conveyorPage->ui->cbConveyorMode->currentIndex();
         if (mode != Velocity && mode != Position)
             return;
         bool ok = false;
-        double speed = ui->leConveyorXSpeed->text().toDouble(&ok);
+        double speed = m_conveyorPage->ui->leConveyorXSpeed->text().toDouble(&ok);
         if (!ok || !qIsFinite(speed) || (mode == Position && qFuzzyIsNull(speed))) {
             statusBar()->showMessage(tr("Enter a valid conveyor speed."), 5000);
             return;
@@ -8648,7 +8647,7 @@ void RobotWindow::SetConveyorSpeed()
         if (mode == Position)
             speed = qAbs(speed);
         const QString value = QString::number(speed, 'f', 6);
-        const QString conveyor = ui->cbSelectedConveyor->currentText();
+        const QString conveyor = m_conveyorPage->ui->cbSelectedConveyor->currentText();
         const QString command = (mode == Velocity ? QStringLiteral("M311 ") : QStringLiteral("M313 ")) + value;
         if (m_deviceCommandBroker->Submit(QStringLiteral("manual/ui"), conveyor, command,
                                           DeviceCommandBroker::Origin::Manual, true, 5000)) {
@@ -8661,15 +8660,15 @@ void RobotWindow::SetConveyorSpeed()
             }
         }
     }
-    else if (ui->cbConveyorType->currentText() == "Conveyor Hub X")
+    else if (m_conveyorPage->ui->cbConveyorType->currentText() == "Conveyor Hub X")
     {
         QLineEdit *le = qobject_cast<QLineEdit *>(sender());
 
-        if (le == ui->leSubConveyor1Speed)
+        if (le == m_conveyorPage->ui->leSubConveyor1Speed)
         {
-            QString speed = ui->leSubConveyor1Speed->text();
+            QString speed = m_conveyorPage->ui->leSubConveyor1Speed->text();
 
-            if (ui->cbSubConveyor1Mode->currentText() == "Continuous")
+            if (m_conveyorPage->ui->cbSubConveyor1Mode->currentText() == "Continuous")
             {
 
                 emit Send(DeviceManager::CONVEYOR, QString("M401 C1:") + speed);
@@ -8680,11 +8679,11 @@ void RobotWindow::SetConveyorSpeed()
             }
 
         }
-        if (le == ui->leSubConveyor2Speed)
+        if (le == m_conveyorPage->ui->leSubConveyor2Speed)
         {
-            QString speed = ui->leSubConveyor2Speed->text();
+            QString speed = m_conveyorPage->ui->leSubConveyor2Speed->text();
 
-            if (ui->cbSubConveyor2Mode->currentText() == "Continuous")
+            if (m_conveyorPage->ui->cbSubConveyor2Mode->currentText() == "Continuous")
             {
 
                 emit Send(DeviceManager::CONVEYOR, QString("M401 C2:") + speed);
@@ -8695,11 +8694,11 @@ void RobotWindow::SetConveyorSpeed()
             }
 
         }
-        if (le == ui->leSubConveyor3Speed)
+        if (le == m_conveyorPage->ui->leSubConveyor3Speed)
         {
-            QString speed = ui->leSubConveyor3Speed->text();
+            QString speed = m_conveyorPage->ui->leSubConveyor3Speed->text();
 
-            if (ui->cbSubConveyor3Mode->currentText() == "Continuous")
+            if (m_conveyorPage->ui->cbSubConveyor3Mode->currentText() == "Continuous")
             {
 
                 emit Send(DeviceManager::CONVEYOR, QString("M401 C3:") + speed);
@@ -8717,15 +8716,15 @@ void RobotWindow::SetConveyorSpeed()
 void RobotWindow::StopConveyor()
 {
     using namespace ConveyorProtocol;
-    const QString conveyor = ui->cbSelectedConveyor->currentText();
-    const int profile = ui->cbConveyorType->currentIndex();
+    const QString conveyor = m_conveyorPage->ui->cbSelectedConveyor->currentText();
+    const int profile = m_conveyorPage->ui->cbConveyorType->currentIndex();
     if (m_deviceCommandBroker->conveyorPositionMoveActive(conveyor) && hasModeQuery(profile)) {
         emit Send(DeviceManager::CONVEYOR, QStringLiteral("M315 P"));
         return;
     }
     if (hasModeQuery(profile)
         ? m_deviceCommandBroker->conveyorMode(conveyor) != firmwareMode(profile, Velocity)
-        : ui->cbConveyorMode->currentIndex() != Velocity)
+        : m_conveyorPage->ui->cbConveyorMode->currentIndex() != Velocity)
         return;
     if (m_deviceCommandBroker->Submit(QStringLiteral("manual/ui"), conveyor, QStringLiteral("M311 0"),
                                       DeviceCommandBroker::Origin::Manual, true, 5000) &&
@@ -8736,49 +8735,14 @@ void RobotWindow::StopConveyor()
     }
 }
 
-void RobotWindow::ForwardConveyor()
-{
-    bool valid = false;
-    double speed = ui->leConveyorXSpeed->text().toDouble(&valid);
-    if (!valid || !qIsFinite(speed)) {
-        statusBar()->showMessage(tr("Enter a valid conveyor speed."), 5000);
-        return;
-    }
-    if (speed == 0)
-    {
-        speed = 50;
-    }
-
-    ui->leConveyorXSpeed->setText(QString::number(qAbs(speed)));
-
-    SetConveyorSpeed();
-}
-
-void RobotWindow::BackwardConveyor()
-{
-    bool valid = false;
-    double speed = ui->leConveyorXSpeed->text().toDouble(&valid);
-    if (!valid || !qIsFinite(speed)) {
-        statusBar()->showMessage(tr("Enter a valid conveyor speed."), 5000);
-        return;
-    }
-    if (speed == 0)
-    {
-        speed = 50;
-    }
-
-    ui->leConveyorXSpeed->setText(QString::number(-qAbs(speed)));
-    SetConveyorSpeed();
-}
-
 void RobotWindow::SetConveyorPosition()
 {
-    QString prefix = ProjectName + "." + ui->cbSelectedConveyor->currentText() + ".";
-    UpdateVariable(prefix + "ConveyorPosition", ui->leConveyorXPosition->text());
+    QString prefix = ProjectName + "." + m_conveyorPage->ui->cbSelectedConveyor->currentText() + ".";
+    UpdateVariable(prefix + "ConveyorPosition", m_conveyorPage->ui->leConveyorXPosition->text());
 
     if (m_encoderPage->ui->cbLinkToConveyorX->isChecked() == true && m_encoderPage->ui->cbEncoderType->currentText() == "Virtual Encoder")
     {
-        float moving = ui->leConveyorXPosition->text().toFloat();
+        float moving = m_conveyorPage->ui->leConveyorXPosition->text().toFloat();
         float currentPos = m_encoderPage->ui->leEncoderCurrentPosition->text().toFloat() + moving;
         m_encoderPage->ui->leEncoderCurrentPosition->setText(QString::number(currentPos));
 
@@ -8790,27 +8754,27 @@ void RobotWindow::SetConveyorPosition()
         }
     }
 
-    if (ui->cbConveyorType->currentIndex() == ConveyorProtocol::Desktop)
+    if (m_conveyorPage->ui->cbConveyorType->currentIndex() == ConveyorProtocol::Desktop)
     {
-        emit Send(DeviceManager::CONVEYOR, QString("M312 ") + ui->leConveyorXPosition->text());
+        emit Send(DeviceManager::CONVEYOR, QString("M312 ") + m_conveyorPage->ui->leConveyorXPosition->text());
     }
-    else if (ui->cbConveyorType->currentText() == "Conveyor Hub X")
+    else if (m_conveyorPage->ui->cbConveyorType->currentText() == "Conveyor Hub X")
     {
         QLineEdit *le = qobject_cast<QLineEdit *>(sender());
 
-        if (le == ui->leSubConveyor1Position)
+        if (le == m_conveyorPage->ui->leSubConveyor1Position)
         {
-            QString position = ui->leSubConveyor1Position->text();
+            QString position = m_conveyorPage->ui->leSubConveyor1Position->text();
             emit Send(DeviceManager::CONVEYOR, QString("M403 C1:") + position);
         }
-        if (le == ui->leSubConveyor2Position)
+        if (le == m_conveyorPage->ui->leSubConveyor2Position)
         {
-            QString position = ui->leSubConveyor2Position->text();
+            QString position = m_conveyorPage->ui->leSubConveyor2Position->text();
             emit Send(DeviceManager::CONVEYOR, QString("M403 C2:") + position);
         }
-        if (le == ui->leSubConveyor3Position)
+        if (le == m_conveyorPage->ui->leSubConveyor3Position)
         {
-            QString position = ui->leSubConveyor3Position->text();
+            QString position = m_conveyorPage->ui->leSubConveyor3Position->text();
             emit Send(DeviceManager::CONVEYOR, QString("M403 C3:") + position);
         }
     }
@@ -8819,50 +8783,14 @@ void RobotWindow::SetConveyorPosition()
 void RobotWindow::SetConveyorAbsolutePosition()
 {
     bool ok = false;
-    const double target = ui->leConveyorXAbsolutePosition->text().toDouble(&ok);
+    const double target = m_conveyorPage->ui->leConveyorXAbsolutePosition->text().toDouble(&ok);
     if (!ok || !qIsFinite(target)) {
         statusBar()->showMessage(tr("Enter a valid target position."), 5000);
         return;
     }
-    UpdateVariable(ProjectName + "." + ui->cbSelectedConveyor->currentText() + ".ConveyorAbsolutePosition",
+    UpdateVariable(ProjectName + "." + m_conveyorPage->ui->cbSelectedConveyor->currentText() + ".ConveyorAbsolutePosition",
                    QString::number(target));
     emit Send(DeviceManager::CONVEYOR, QStringLiteral("M312 ") + QString::number(target, 'f', 6));
-}
-
-void RobotWindow::TriggedCustomConveyor()
-{
-    QObject *senderObj = sender(); // L?y d?i tu?ng k�ch ho?t
-
-    if (qobject_cast<QPushButton*>(senderObj) == ui->pbStartCustomConveyor1 || qobject_cast<QLineEdit*>(senderObj) == ui->pbStartCustomConveyor1Command)
-    {
-        submitManualDeviceCommand(ui->pbStartCustomConveyor1Command->text(),
-                                  QStringLiteral("manual/custom-conveyor"));
-
-    }
-    else if (qobject_cast<QPushButton*>(senderObj) == ui->pbStartCustomConveyor2 || qobject_cast<QLineEdit*>(senderObj) == ui->pbStartCustomConveyor2Command)
-    {
-        submitManualDeviceCommand(ui->pbStartCustomConveyor2Command->text(),
-                                  QStringLiteral("manual/custom-conveyor"));
-    }
-    else if (qobject_cast<QPushButton*>(senderObj) == ui->pbStartCustomConveyor3 || qobject_cast<QLineEdit*>(senderObj) == ui->pbStartCustomConveyor3Command)
-    {
-        submitManualDeviceCommand(ui->pbStartCustomConveyor3Command->text(),
-                                  QStringLiteral("manual/custom-conveyor"));
-    }
-    if (qobject_cast<QPushButton*>(senderObj) == ui->pbStopCustomConveyor1 || qobject_cast<QLineEdit*>(senderObj) == ui->pbStopCustomConveyor1Command)
-    {
-        submitManualDeviceCommand(ui->pbStopCustomConveyor1Command->text(),
-                                  QStringLiteral("manual/custom-conveyor"));
-
-    } else if (qobject_cast<QPushButton*>(senderObj) == ui->pbStopCustomConveyor2 || qobject_cast<QLineEdit*>(senderObj) == ui->pbStopCustomConveyor2Command)
-    {
-        submitManualDeviceCommand(ui->pbStopCustomConveyor2Command->text(),
-                                  QStringLiteral("manual/custom-conveyor"));
-    } else if (qobject_cast<QPushButton*>(senderObj) == ui->pbStopCustomConveyor3 || qobject_cast<QLineEdit*>(senderObj) == ui->pbStopCustomConveyor3Command)
-    {
-        submitManualDeviceCommand(ui->pbStopCustomConveyor3Command->text(),
-                                  QStringLiteral("manual/custom-conveyor"));
-    }
 }
 
 void RobotWindow::ProcessShortcutKey()
@@ -9918,7 +9846,7 @@ QString RobotWindow::getSelectedDevicePrefix(const QString& deviceType) const
 {
     QString deviceName;
     if (deviceType == "Conveyor")
-        deviceName = ui->cbSelectedConveyor->currentText();
+        deviceName = m_conveyorPage->ui->cbSelectedConveyor->currentText();
     else if (deviceType == "Encoder")
         deviceName = m_encoderPage->ui->cbSelectedEncoder->currentText();
     else if (deviceType == "Detecting")

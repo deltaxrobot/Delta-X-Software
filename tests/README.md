@@ -212,16 +212,20 @@ These tests never connect to or move a robot.
 ## Device pages suite
 
 `python tools/run-tests.py --test device_pages` builds the **Slider**,
-**External device** and **Encoder** pages from their own forms. It checks the
-control names the device inventory looks up, the form margins, that Return in
-the slider speed and position fields reports the text, that the external device field
-sends its text and is then cleared, and that the receive view starts again
+**External device**, **Encoder** and **Conveyor** pages from their own forms.
+It checks the control names the device inventory looks up, the form margins,
+that Return in the slider speed and position fields reports the text, that the
+external device field sends its text and is then cleared, and that the receive view starts again
 after 50 lines. The commands these fields send (`M320` to `M323` and the raw
 external device text) are checked in `cli_integration` with a signal spy.
 For the **Encoder** page it checks the names, the margins, which controls each
 encoder type shows, and the velocity measured from two readings.
 `cli_integration` checks that a type change and encoder readings in
-`RobotWindow` reach the page. No device is connected.
+`RobotWindow` reach the page. For the **Conveyor** page it checks the names,
+the margins, that each custom start and stop button and field asks for its own
+command, and the jog speed for each direction, including the 50 used for 0 and
+the fields it refuses. The X conveyor test in `cli_integration` holds Forward
+and sends a custom command to a fake controller. No device is connected.
 
 ## Geometry page suite
 
