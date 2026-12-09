@@ -850,8 +850,14 @@ class UiThemeTest : public QObject
         QVERIFY(!qr.isNull());
         cv::Mat pixels(qr.height(), qr.width(), CV_8UC1, const_cast<uchar*>(qr.constBits()),
                        qr.bytesPerLine());
-        QCOMPARE(QString::fromStdString(cv::QRCodeDetector().detectAndDecode(pixels)),
-                 server.pairingUrl());
+        // The classic detector misreads about 3% of these codes; the ArUco
+        // based one (OpenCV 4.8+) reads them all.
+#if CV_VERSION_MAJOR > 4 || (CV_VERSION_MAJOR == 4 && CV_VERSION_MINOR >= 8)
+        cv::QRCodeDetectorAruco detector;
+#else
+        cv::QRCodeDetector detector;
+#endif
+        QCOMPARE(QString::fromStdString(detector.detectAndDecode(pixels)), server.pairingUrl());
         snapshot(dialog, "phone-camera-qr");
 #else
         QVERIFY(dialog.findChild<QLabel*>("phoneCameraQr")->text().contains("copied link"));
