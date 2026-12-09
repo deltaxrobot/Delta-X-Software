@@ -1,16 +1,17 @@
 #include "PointToolController.h"
 #include <QRegularExpression>
 #include "RobotWindow.h"
-#include "ui_RobotWindow.h"
+#include "ui_GeometryPage.h"
 #include "VariableManager.h"
 #include <QMessageBox>
 #include <QDateTime>
 #include <QStatusBar>
 #include <QtMath>
 
-PointToolController::PointToolController(RobotWindow* parent)
+PointToolController::PointToolController(RobotWindow* parent, Ui::GeometryPage* form)
     : QObject(parent)
     , m_parent(parent)
+    , m_form(form)
     , m_calculator(new PointCalculator())
     , m_cloudPointController(new CloudPointToolController(parent))
     , m_clipboard(QApplication::clipboard())
@@ -22,6 +23,21 @@ PointToolController::PointToolController(RobotWindow* parent)
 
     // Follows CloudPointMapper::mappingUpdated.
     setupCloudMappingIntegration();
+}
+
+void PointToolController::bindCalculationButtons()
+{
+    if (!m_form)
+        return;
+    connect(m_form->pbCalculateMappingMatrixTool, &QPushButton::clicked, this,
+            [this] { m_form->pbAddMappingMatrix->setEnabled(calculateMappingMatrix()); });
+    connect(m_form->pbCalculateTestPoint, &QPushButton::clicked, this, [this] {
+        m_form->leTargetTestPointX->clear();
+        m_form->leTargetTestPointY->clear();
+        calculateTestPoint();
+    });
+    connect(m_form->pbCalVector, &QPushButton::clicked, this,
+            [this] { m_form->pbAddVector->setEnabled(calculateVector()); });
 }
 
 PointToolController::~PointToolController()
@@ -64,28 +80,28 @@ CloudPointToolController* PointToolController::getCloudPointController() const
 
 bool PointToolController::calculateMappingMatrix()
 {
-    if (!m_parent) {
+    if (!m_parent || !m_form) {
         showError("Controller not properly initialized");
         return false;
     }
 
-    // Get UI controls (we'll need to access them through m_parent->ui)
+    // The controls are on the Geometry page form.
     QPointF sourcePoint1, sourcePoint2, targetPoint1, targetPoint2;
     
     // Validate and extract points
-    if (!validateAndExtractPoint2D(m_parent->ui->leMappingSourcePoint1X, m_parent->ui->leMappingSourcePoint1Y, sourcePoint1, "Camera-image reference 1")) {
+    if (!validateAndExtractPoint2D(m_form->leMappingSourcePoint1X, m_form->leMappingSourcePoint1Y, sourcePoint1, "Camera-image reference 1")) {
         return false;
     }
     
-    if (!validateAndExtractPoint2D(m_parent->ui->leMappingSourcePoint2X, m_parent->ui->leMappingSourcePoint2Y, sourcePoint2, "Camera-image reference 2")) {
+    if (!validateAndExtractPoint2D(m_form->leMappingSourcePoint2X, m_form->leMappingSourcePoint2Y, sourcePoint2, "Camera-image reference 2")) {
         return false;
     }
     
-    if (!validateAndExtractPoint2D(m_parent->ui->leMappingDestinationPoint1X, m_parent->ui->leMappingDestinationPoint1Y, targetPoint1, "Robot-workspace reference 1")) {
+    if (!validateAndExtractPoint2D(m_form->leMappingDestinationPoint1X, m_form->leMappingDestinationPoint1Y, targetPoint1, "Robot-workspace reference 1")) {
         return false;
     }
     
-    if (!validateAndExtractPoint2D(m_parent->ui->leMappingDestinationPoint2X, m_parent->ui->leMappingDestinationPoint2Y, targetPoint2, "Robot-workspace reference 2")) {
+    if (!validateAndExtractPoint2D(m_form->leMappingDestinationPoint2X, m_form->leMappingDestinationPoint2Y, targetPoint2, "Robot-workspace reference 2")) {
         return false;
     }
 
@@ -102,7 +118,7 @@ bool PointToolController::calculateMappingMatrix()
     m_lastMappingMatrix = result.matrix;
     
     // Update display
-    updateDisplayLabel(m_parent->ui->lbMatrixDisplay, result.displayText);
+    updateDisplayLabel(m_form->lbMatrixDisplay, result.displayText);
     
     showSuccess(QString("Similarity transform solved: scale %1, rotation %2 deg")
                     .arg(result.scale, 0, 'f', 6)
@@ -112,7 +128,7 @@ bool PointToolController::calculateMappingMatrix()
 
 bool PointToolController::calculateVector()
 {
-    if (!m_parent) {
+    if (!m_parent || !m_form) {
         showError("Controller not properly initialized");
         return false;
     }
@@ -121,9 +137,9 @@ bool PointToolController::calculateVector()
     float magnitude;
     
     // Validate and extract points and magnitude
-    if (!validateAndExtractPoint3D(m_parent->ui->leVectorPoint1X, m_parent->ui->leVectorPoint1Y, m_parent->ui->leVectorPoint1Z, point1, "Start position") ||
-        !validateAndExtractPoint3D(m_parent->ui->leVectorPoint2X, m_parent->ui->leVectorPoint2Y, m_parent->ui->leVectorPoint2Z, point2, "End position") ||
-        !validateAndExtractFloat(m_parent->ui->leVectorValue, magnitude, "Output magnitude")) {
+    if (!validateAndExtractPoint3D(m_form->leVectorPoint1X, m_form->leVectorPoint1Y, m_form->leVectorPoint1Z, point1, "Start position") ||
+        !validateAndExtractPoint3D(m_form->leVectorPoint2X, m_form->leVectorPoint2Y, m_form->leVectorPoint2Z, point2, "End position") ||
+        !validateAndExtractFloat(m_form->leVectorValue, magnitude, "Output magnitude")) {
         return false;
     }
 
@@ -139,9 +155,9 @@ bool PointToolController::calculateVector()
     m_lastCalculatedVector = result.vector;
     
     // Update UI with results
-    setFormattedValue(m_parent->ui->leVectorX, result.vector.x());
-    setFormattedValue(m_parent->ui->leVectorY, result.vector.y());
-    setFormattedValue(m_parent->ui->leVectorZ, result.vector.z());
+    setFormattedValue(m_form->leVectorX, result.vector.x());
+    setFormattedValue(m_form->leVectorY, result.vector.y());
+    setFormattedValue(m_form->leVectorZ, result.vector.z());
     
     showSuccess("Scaled direction vector calculated");
     return true;
@@ -149,16 +165,16 @@ bool PointToolController::calculateVector()
 
 bool PointToolController::calculateTestPoint()
 {
-    if (!m_parent) {
+    if (!m_parent || !m_form) {
         showError("Controller not properly initialized");
         return false;
     }
 
     // Get matrix name and test point
-    QString matrixName = m_parent->ui->leTestMatrixName->text().trimmed();
+    QString matrixName = m_form->leTestMatrixName->text().trimmed();
     QPointF testPoint;
     
-    if (!validateAndExtractPoint2D(m_parent->ui->leTestPointX, m_parent->ui->leTestPointY, testPoint, "Source test point")) {
+    if (!validateAndExtractPoint2D(m_form->leTestPointX, m_form->leTestPointY, testPoint, "Source test point")) {
         return false;
     }
 
@@ -169,8 +185,8 @@ bool PointToolController::calculateTestPoint()
         const CloudPointMapper::MappingResult cloudResult = mapper->transformImageToReal(
             testPoint3D, mapper->defaultInterpolationMethod());
         if (cloudResult.isValid) {
-            setFormattedValue(m_parent->ui->leTargetTestPointX, cloudResult.transformedPoint.x());
-            setFormattedValue(m_parent->ui->leTargetTestPointY, cloudResult.transformedPoint.y());
+            setFormattedValue(m_form->leTargetTestPointX, cloudResult.transformedPoint.x());
+            setFormattedValue(m_form->leTargetTestPointY, cloudResult.transformedPoint.y());
             showSuccess(QString("Interpolated point mapped (confidence %1, estimated error %2 mm)")
                             .arg(cloudResult.confidence, 0, 'f', 3)
                             .arg(cloudResult.estimatedError, 0, 'f', 3));
@@ -205,8 +221,8 @@ bool PointToolController::calculateTestPoint()
     }
 
     // Update UI with result
-    setFormattedValue(m_parent->ui->leTargetTestPointX, result.transformedPoint.x());
-    setFormattedValue(m_parent->ui->leTargetTestPointY, result.transformedPoint.y());
+    setFormattedValue(m_form->leTargetTestPointX, result.transformedPoint.x());
+    setFormattedValue(m_form->leTargetTestPointY, result.transformedPoint.y());
     
     showSuccess("Test point transformed");
     return true;
@@ -304,35 +320,35 @@ bool PointToolController::importCloudMappingFromVariables(const QString& variabl
 
 void PointToolController::updateTestPoint(const QVector3D& testPoint)
 {
-    if (!m_parent || !m_parent->ui->tbAutoMove->isChecked()) {
+    if (!m_parent || !m_form || !m_form->tbAutoMove->isChecked()) {
         return;
     }
 
     QVector3D currentPoint;
-    if (!validateAndExtractPoint3D(m_parent->ui->leTestTrackingPointX, m_parent->ui->leTestTrackingPointY, m_parent->ui->leTestTrackingPointZ, currentPoint, "Current Point")) {
+    if (!validateAndExtractPoint3D(m_form->leTestTrackingPointX, m_form->leTestTrackingPointY, m_form->leTestTrackingPointZ, currentPoint, "Current Point")) {
         return;
     }
 
     QVector3D newPoint = currentPoint + testPoint;
     
-    setFormattedValue(m_parent->ui->leTestTrackingPointX, newPoint.x());
-    setFormattedValue(m_parent->ui->leTestTrackingPointY, newPoint.y());
-    setFormattedValue(m_parent->ui->leTestTrackingPointZ, newPoint.z());
+    setFormattedValue(m_form->leTestTrackingPointX, newPoint.x());
+    setFormattedValue(m_form->leTestTrackingPointY, newPoint.y());
+    setFormattedValue(m_form->leTestTrackingPointZ, newPoint.z());
 }
 
 void PointToolController::moveTestTrackingPoint()
 {
-    if (!m_parent) {
+    if (!m_parent || !m_form) {
         return;
     }
 
     QVector3D initialPoint;
     float distance;
-    QString vectorName = m_parent->ui->leVelocityVector->text().trimmed();
+    QString vectorName = m_form->leVelocityVector->text().trimmed();
 
     // Validate inputs
-    if (!validateAndExtractPoint3D(m_parent->ui->leTestTrackingPointX, m_parent->ui->leTestTrackingPointY, m_parent->ui->leTestTrackingPointZ, initialPoint, "Initial Point") ||
-        !validateAndExtractFloat(m_parent->ui->leMovingValue, distance, "Moving Distance")) {
+    if (!validateAndExtractPoint3D(m_form->leTestTrackingPointX, m_form->leTestTrackingPointY, m_form->leTestTrackingPointZ, initialPoint, "Initial Point") ||
+        !validateAndExtractFloat(m_form->leMovingValue, distance, "Moving Distance")) {
         return;
     }
 
@@ -352,9 +368,9 @@ void PointToolController::moveTestTrackingPoint()
     QVector3D newPoint = m_calculator->updatePointPosition(initialPoint, direction, distance);
     
     // Update UI
-    setFormattedValue(m_parent->ui->leTestTrackingPointX, newPoint.x());
-    setFormattedValue(m_parent->ui->leTestTrackingPointY, newPoint.y());
-    setFormattedValue(m_parent->ui->leTestTrackingPointZ, newPoint.z());
+    setFormattedValue(m_form->leTestTrackingPointX, newPoint.x());
+    setFormattedValue(m_form->leTestTrackingPointY, newPoint.y());
+    setFormattedValue(m_form->leTestTrackingPointZ, newPoint.z());
 }
 
 void PointToolController::pastePointValues(QLineEdit* xEdit, QLineEdit* yEdit, QLineEdit* zEdit)

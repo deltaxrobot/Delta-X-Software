@@ -1,6 +1,8 @@
 #include "RobotWindow.h"
 #include "UiTheme.h"
 #include "ui_RobotWindow.h"
+#include "GeometryPage.h"
+#include "ui_GeometryPage.h"
 
 #include <QButtonGroup>
 #include <QFontDatabase>
@@ -206,7 +208,7 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
             this, &RobotWindow::updateCameraInfoDisplay);
     updateCameraInfoDisplay();
 
-    ui->cbTrackingEncoderSource->addItem(tr("Camera motion"), Tracking::cameraMotionSource());
+    m_geometryPage->ui->cbTrackingEncoderSource->addItem(tr("Camera motion"), Tracking::cameraMotionSource());
     auto* settings = new QTabWidget(ui->fObjectDetectingTool);
     settings->setObjectName(QStringLiteral("detectorSettingsTabs"));
     settings->tabBar()->hide();
@@ -387,10 +389,10 @@ void RobotWindow::setupDetectorWorkspace(QWidget* toolbar)
     auto* runtimeScroll = new QScrollArea(runtimeDialog);
     runtimeScroll->setWidgetResizable(true);
     runtimeScroll->setFrameShape(QFrame::NoFrame);
-    ui->gbTrackingManager->setChecked(true);
-    ui->gbTrackingManager->setCheckable(false);
-    ui->fTrackingManager->show();
-    runtimeScroll->setWidget(ui->gbTrackingManager);
+    m_geometryPage->ui->gbTrackingManager->setChecked(true);
+    m_geometryPage->ui->gbTrackingManager->setCheckable(false);
+    m_geometryPage->ui->fTrackingManager->show();
+    runtimeScroll->setWidget(m_geometryPage->ui->gbTrackingManager);
     runtimeLayout->addWidget(runtimeScroll);
     auto* closeRuntime = new QPushButton(tr("Close"), runtimeDialog);
     runtimeLayout->addWidget(closeRuntime, 0, Qt::AlignRight);

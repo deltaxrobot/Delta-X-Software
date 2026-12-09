@@ -962,6 +962,50 @@ private slots:
         QVERIFY(!tool.cloudMappingEnabled());
     }
 
+    void geometryToolsReadAndWriteTheirPage()
+    {
+        RobotWindow window(nullptr, "geometry_page_" + QUuid::createUuid().toString(QUuid::WithoutBraces));
+        closeTestNetworkListeners(window);
+        const auto field = [&window](const char* name) {
+            auto* edit = window.findChild<QLineEdit*>(name);
+            if (!edit) qWarning("missing %s", name);
+            return edit;
+        };
+        const QList<QPair<const char*, QString>> inputs{
+            {"leVectorPoint1X", "1"}, {"leVectorPoint1Y", "2"}, {"leVectorPoint1Z", "3"},
+            {"leVectorPoint2X", "4"}, {"leVectorPoint2Y", "6"}, {"leVectorPoint2Z", "3"},
+            {"leVectorValue", "10"}};
+        for (const auto& [name, value] : inputs)
+        {
+            QVERIFY2(field(name), name);
+            field(name)->setText(value);
+        }
+        auto* calculate = window.findChild<QPushButton*>("pbCalVector");
+        QVERIFY(calculate);
+        calculate->click();
+        // (3, 4, 0) scaled to a length of 10.
+        QCOMPARE(field("leVectorX")->text().toDouble(), 6.0);
+        QCOMPARE(field("leVectorY")->text().toDouble(), 8.0);
+        QCOMPARE(field("leVectorZ")->text().toDouble(), 0.0);
+        QVERIFY(window.findChild<QPushButton*>("pbAddVector")->isEnabled());
+
+        // Two references solve a similarity; Save is enabled only after that.
+        const QList<QPair<const char*, QString>> references{
+            {"leMappingSourcePoint1X", "0"}, {"leMappingSourcePoint1Y", "0"},
+            {"leMappingSourcePoint2X", "10"}, {"leMappingSourcePoint2Y", "0"},
+            {"leMappingDestinationPoint1X", "100"}, {"leMappingDestinationPoint1Y", "50"},
+            {"leMappingDestinationPoint2X", "120"}, {"leMappingDestinationPoint2Y", "50"}};
+        for (const auto& [name, value] : references)
+        {
+            QVERIFY2(field(name), name);
+            field(name)->setText(value);
+        }
+        auto* save = window.findChild<QPushButton*>("pbAddMappingMatrix");
+        save->setEnabled(false);
+        window.findChild<QPushButton*>("pbCalculateMappingMatrixTool")->click();
+        QVERIFY(save->isEnabled());
+    }
+
     void sliderAndExternalDeviceFieldsSendCommands()
     {
         // No device is connected: the commands only reach the signal spy.

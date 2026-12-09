@@ -8,6 +8,8 @@
 #include "ui_SliderPage.h"
 #include "RobotWindow.h"
 #include "ui_RobotWindow.h"
+#include "GeometryPage.h"
+#include "ui_GeometryPage.h"
 #include "SoftwareManager.h"
 #include "MainWindow.h"
 #include "ModernDialog.h"
@@ -331,6 +333,7 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     ui->setupUi(this);
     m_sliderPage = new SliderPage(ui->SliderTab);
     m_externalDevicePage = new ExternalDevicePage(ui->MCUTab);
+    m_geometryPage = new GeometryPage(ui->tPointTool);
     // Shared controls are styled globally by UiTheme. Clear the legacy
     // Designer presentation rules as well as the window-level stylesheet.
     // Preserve only domain canvases; jogging uses its own shared-theme rules.
@@ -428,7 +431,7 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
     connect(ui->twModule, &QTabWidget::currentChanged, m_mouseJog, &MouseJogPanel::stop);
     const QList<QWidget*> primaryActions = {
         ui->pbExecuteGcodes, ui->pbSaveGcode, ui->pbRunExternalScript,
-        ui->pbSaveTrackingManager, ui->pbConnectRobot,
+        m_geometryPage->ui->pbSaveTrackingManager, ui->pbConnectRobot,
         ui->pbConveyorConnect, ui->pbConnectEncoder, m_sliderPage->ui->pbSlidingConnect
     };
     for (QWidget* action : primaryActions)
@@ -446,7 +449,7 @@ RobotWindow::RobotWindow(QWidget *parent, QString projectName) :
         ui->pbStopConveyor, ui->pbStopCustomConveyor1,
         ui->pbStopCustomConveyor2, ui->pbStopCustomConveyor3,
         ui->tbDeleteGcodeFile, ui->pbClearAllObjects,
-        ui->pbClearDetectObjects, ui->pbClearCalibrationPoints
+        ui->pbClearDetectObjects, m_geometryPage->ui->pbClearCalibrationPoints
     };
     for (QWidget* action : stopOrDestructiveActions)
         UiTheme::setControlRole(action, QStringLiteral("danger"));
@@ -636,7 +639,7 @@ void RobotWindow::InitVariables()
     //---------- Object Detector Init -------------
 
     // Initialize Point Tool Controller
-    m_pointToolController = new PointToolController(this);
+    m_pointToolController = new PointToolController(this, m_geometryPage->ui.get());
 }
 
 void RobotWindow::InitOtherThreadObjects()
@@ -886,10 +889,10 @@ void RobotWindow::InitOtherThreadObjects()
 
     //----- Tracking -----
     InitTrackingThread();
-    connect(ui->cbSelectedTracking, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeSelectedTracking(int)));
-    connect(ui->cbTrackingEncoderSource, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeSelectedTrackingEncoder(int)));
-    connect(ui->cbReverseEncoderValue, &QCheckBox::clicked, this, [this](bool reverse) {
-        const int id = ui->cbSelectedTracking->currentIndex();
+    connect(m_geometryPage->ui->cbSelectedTracking, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeSelectedTracking(int)));
+    connect(m_geometryPage->ui->cbTrackingEncoderSource, SIGNAL(currentIndexChanged(int)), this, SLOT(ChangeSelectedTrackingEncoder(int)));
+    connect(m_geometryPage->ui->cbReverseEncoderValue, &QCheckBox::clicked, this, [this](bool reverse) {
+        const int id = m_geometryPage->ui->cbSelectedTracking->currentIndex();
         if (auto* tracking = TrackingManagerInstance->Trackings.value(id)) {
             VariableManager::instance().updateVarScoped(ProjectName,
                 QStringLiteral("tracking%1.ReverseEncoder").arg(id), reverse);
@@ -1667,7 +1670,7 @@ void RobotWindow::InitObjectDetectingModule()
     {
         if (!TrackingManagerInstance)
             return;
-        int index = ui->cbSelectedTracking->currentIndex();
+        int index = m_geometryPage->ui->cbSelectedTracking->currentIndex();
         if (index < 0 || index >= TrackingManagerInstance->Trackings.count())
             return;
         QMetaObject::invokeMethod(
@@ -3026,25 +3029,25 @@ void RobotWindow::InitEvents()
 
     });
 
-    connect(ui->tbCopyTestTrackingPoint, &QPushButton::clicked, [=]()
+    connect(m_geometryPage->ui->tbCopyTestTrackingPoint, &QPushButton::clicked, [=]()
     {
         // Copy gi� tr? v�o clipboard
-        QString text = QString("%1, %2, %3").arg(ui->leTestTrackingPointX->text()).arg(ui->leTestTrackingPointY->text()).arg(ui->leTestTrackingPointZ->text());
+        QString text = QString("%1, %2, %3").arg(m_geometryPage->ui->leTestTrackingPointX->text()).arg(m_geometryPage->ui->leTestTrackingPointY->text()).arg(m_geometryPage->ui->leTestTrackingPointZ->text());
         QClipboard *clipboard = QApplication::clipboard();
         clipboard->setText(text);
 
     });
 
-    connect(ui->tbPasteTestTrackingPoint, &QPushButton::clicked, [=]()
+    connect(m_geometryPage->ui->tbPasteTestTrackingPoint, &QPushButton::clicked, [=]()
     {
         if (m_pointToolController) {
-            m_pointToolController->pastePointValues(ui->leTestTrackingPointX, ui->leTestTrackingPointY, ui->leTestTrackingPointZ);
+            m_pointToolController->pastePointValues(m_geometryPage->ui->leTestTrackingPointX, m_geometryPage->ui->leTestTrackingPointY, m_geometryPage->ui->leTestTrackingPointZ);
         }
     });
 
-    connect(ui->pbMoveTestTrackingPoint, &QPushButton::clicked, this, &RobotWindow::MoveTestTrackingPoint);
+    connect(m_geometryPage->ui->pbMoveTestTrackingPoint, &QPushButton::clicked, this, &RobotWindow::MoveTestTrackingPoint);
 
-    connect(ui->tbAutoMove, &QToolButton::toggled, [=](bool checked)
+    connect(m_geometryPage->ui->tbAutoMove, &QToolButton::toggled, [=](bool checked)
     {
         if (TrackingManagerInstance && !TrackingManagerInstance->Trackings.isEmpty()) {
             QMetaObject::invokeMethod(
@@ -3054,57 +3057,55 @@ void RobotWindow::InitEvents()
         }
     });
 
-    connect(ui->pbCalculateMappingMatrixTool, SIGNAL(clicked(bool)), this, SLOT(CalculateMappingMatrixTool()));
-    connect(ui->pbCalculateTestPoint, SIGNAL(clicked(bool)), this, SLOT(CalculateTestPoint()));
-    connect(ui->pbCalVector, SIGNAL(clicked(bool)), this, SLOT(CalculateVector()));
+    m_pointToolController->bindCalculationButtons();
 
-    connect(ui->pbAnglePoint1, &QPushButton::clicked, [=](){
+    connect(m_geometryPage->ui->pbAnglePoint1, &QPushButton::clicked, [=](){
         if (m_pointToolController) {
-            m_pointToolController->setCurrentRobotPosition(ui->leVectorPoint1X, ui->leVectorPoint1Y, ui->leVectorPoint1Z);
+            m_pointToolController->setCurrentRobotPosition(m_geometryPage->ui->leVectorPoint1X, m_geometryPage->ui->leVectorPoint1Y, m_geometryPage->ui->leVectorPoint1Z);
         }
     });
-    connect(ui->pbAnglePoint2, &QPushButton::clicked, [=](){
+    connect(m_geometryPage->ui->pbAnglePoint2, &QPushButton::clicked, [=](){
         if (m_pointToolController) {
-            m_pointToolController->setCurrentRobotPosition(ui->leVectorPoint2X, ui->leVectorPoint2Y, ui->leVectorPoint2Z);
+            m_pointToolController->setCurrentRobotPosition(m_geometryPage->ui->leVectorPoint2X, m_geometryPage->ui->leVectorPoint2Y, m_geometryPage->ui->leVectorPoint2Z);
         }
     });
 
-    connect(ui->tbPasteVectorPoint1, &QPushButton::clicked, [=]()
+    connect(m_geometryPage->ui->tbPasteVectorPoint1, &QPushButton::clicked, [=]()
     {
         if (m_pointToolController) {
-            m_pointToolController->pastePointValues(ui->leVectorPoint1X, ui->leVectorPoint1Y, ui->leVectorPoint1Z);
+            m_pointToolController->pastePointValues(m_geometryPage->ui->leVectorPoint1X, m_geometryPage->ui->leVectorPoint1Y, m_geometryPage->ui->leVectorPoint1Z);
         }
     });
 
-    connect(ui->tbPasteVectorPoint2, &QPushButton::clicked, [=]()
+    connect(m_geometryPage->ui->tbPasteVectorPoint2, &QPushButton::clicked, [=]()
     {
         if (m_pointToolController) {
-            m_pointToolController->pastePointValues(ui->leVectorPoint2X, ui->leVectorPoint2Y, ui->leVectorPoint2Z);
+            m_pointToolController->pastePointValues(m_geometryPage->ui->leVectorPoint2X, m_geometryPage->ui->leVectorPoint2Y, m_geometryPage->ui->leVectorPoint2Z);
         }
     });
 
-    connect(ui->tbPasteSourcePoint1, &QPushButton::clicked, [=]()
+    connect(m_geometryPage->ui->tbPasteSourcePoint1, &QPushButton::clicked, [=]()
     {
         if (m_pointToolController) {
-            m_pointToolController->pastePointValues(ui->leMappingSourcePoint1X, ui->leMappingSourcePoint1Y, nullptr);
+            m_pointToolController->pastePointValues(m_geometryPage->ui->leMappingSourcePoint1X, m_geometryPage->ui->leMappingSourcePoint1Y, nullptr);
         }
     });
-    connect(ui->tbPasteSourcePoint2, &QPushButton::clicked, [=]()
+    connect(m_geometryPage->ui->tbPasteSourcePoint2, &QPushButton::clicked, [=]()
     {
         if (m_pointToolController) {
-            m_pointToolController->pastePointValues(ui->leMappingSourcePoint2X, ui->leMappingSourcePoint2Y, nullptr);
+            m_pointToolController->pastePointValues(m_geometryPage->ui->leMappingSourcePoint2X, m_geometryPage->ui->leMappingSourcePoint2Y, nullptr);
         }
     });
-    connect(ui->tbPasteDestinationPoint1, &QPushButton::clicked, [=]()
+    connect(m_geometryPage->ui->tbPasteDestinationPoint1, &QPushButton::clicked, [=]()
     {
         if (m_pointToolController) {
-            m_pointToolController->pastePointValues(ui->leMappingDestinationPoint1X, ui->leMappingDestinationPoint1Y, nullptr);
+            m_pointToolController->pastePointValues(m_geometryPage->ui->leMappingDestinationPoint1X, m_geometryPage->ui->leMappingDestinationPoint1Y, nullptr);
         }
     });
-    connect(ui->tbPasteDestinationPoint2, &QPushButton::clicked, [=]()
+    connect(m_geometryPage->ui->tbPasteDestinationPoint2, &QPushButton::clicked, [=]()
     {
         if (m_pointToolController) {
-            m_pointToolController->pastePointValues(ui->leMappingDestinationPoint2X, ui->leMappingDestinationPoint2Y, nullptr);
+            m_pointToolController->pastePointValues(m_geometryPage->ui->leMappingDestinationPoint2X, m_geometryPage->ui->leMappingDestinationPoint2Y, nullptr);
         }
     });
 
@@ -4549,7 +4550,7 @@ void RobotWindow::AddTrackingThread()
             tracking, &Tracking::StartRealtimeMonitor);
 
 
-    connect(ui->pbSaveTrackingManager, &QPushButton::clicked, this, &RobotWindow::SaveTrackingManager,
+    connect(m_geometryPage->ui->pbSaveTrackingManager, &QPushButton::clicked, this, &RobotWindow::SaveTrackingManager,
             Qt::UniqueConnection);
 
     const QString trackingOwner = QString("tracking/%1").arg(tracking->ID);
@@ -4579,7 +4580,7 @@ void RobotWindow::AddTrackingThread()
             }
             refreshCameraMotionReadout();
         }
-        if (!ui || ui->cbSelectedTracking->currentIndex() != id)
+        if (!ui || m_geometryPage->ui->cbSelectedTracking->currentIndex() != id)
             return;
         if (m_scene)
             m_scene->setTrackingObjects(objects, QStringLiteral("robot0"));
@@ -4593,7 +4594,7 @@ void RobotWindow::AddTrackingThread()
         const int pendingEncoder = variables.getVarScoped(ProjectName, prefix + "PendingEncoderReads", 0).toInt();
         const qint64 latency = variables.getVarScoped(ProjectName, prefix + "LastCommitLatencyMs", 0).toLongLong();
         const QString lastFault = variables.getVarScoped(ProjectName, prefix + "LastFault").toString();
-        ui->lbTrackingRealtimeState->setText(
+        m_geometryPage->ui->lbTrackingRealtimeState->setText(
             tr("Tracking status: %1 | encoder age %2 ms | camera age %3 ms | "
                "queued frames %4 | queued encoder samples %5 | commit latency %6 ms%7")
                 .arg(state).arg(encoderAge).arg(visionAge).arg(pendingFrames)
@@ -4638,21 +4639,21 @@ void RobotWindow::AddTrackingThread()
 
 void RobotWindow::LoadTrackingThread()
 {
-    int id = ui->cbSelectedTracking->currentIndex();
+    int id = m_geometryPage->ui->cbSelectedTracking->currentIndex();
     if (!TrackingManagerInstance || id < 0 || id >= TrackingManagerInstance->Trackings.count())
         return;
     Tracking* tracking = TrackingManagerInstance->Trackings.at(id);
-    ui->leSelectedTrackingObjectList->setText(tracking->GetListName());
-    const QSignalBlocker encoderSignals(ui->cbTrackingEncoderSource);
+    m_geometryPage->ui->leSelectedTrackingObjectList->setText(tracking->GetListName());
+    const QSignalBlocker encoderSignals(m_geometryPage->ui->cbTrackingEncoderSource);
     const QString encoder = tracking->GetEncoderName();
-    const int sourceIndex = ui->cbTrackingEncoderSource->findData(encoder);
+    const int sourceIndex = m_geometryPage->ui->cbTrackingEncoderSource->findData(encoder);
     if (sourceIndex >= 0)
-        ui->cbTrackingEncoderSource->setCurrentIndex(sourceIndex);
+        m_geometryPage->ui->cbTrackingEncoderSource->setCurrentIndex(sourceIndex);
     else
-        ui->cbTrackingEncoderSource->setCurrentText(encoder);
-    ui->cbReverseEncoderValue->setChecked(VariableManager::instance().getVarScoped(
+        m_geometryPage->ui->cbTrackingEncoderSource->setCurrentText(encoder);
+    m_geometryPage->ui->cbReverseEncoderValue->setChecked(VariableManager::instance().getVarScoped(
         ProjectName, QStringLiteral("tracking%1.ReverseEncoder").arg(id), false).toBool());
-    ui->leVelocityVector->setText(VariableManager::instance().getVarScoped(
+    m_geometryPage->ui->leVelocityVector->setText(VariableManager::instance().getVarScoped(
         ProjectName, QStringLiteral("tracking%1.DirectionVariable").arg(id),
         QStringLiteral("#tracking0.Vector1")).toString());
     if (m_scene) {
@@ -4662,21 +4663,21 @@ void RobotWindow::LoadTrackingThread()
 
     const QString prefix = QString("tracking%1.Realtime.").arg(id);
     VariableManager& variables = VariableManager::instance();
-    ui->sbTrackingPublishInterval->setValue(
+    m_geometryPage->ui->sbTrackingPublishInterval->setValue(
         variables.getVarScoped(ProjectName, prefix + "PublishIntervalMs", 50).toInt());
-    ui->sbTrackingVisionStale->setValue(
+    m_geometryPage->ui->sbTrackingVisionStale->setValue(
         variables.getVarScoped(ProjectName, prefix + "VisionStaleMs", 2000).toInt());
-    ui->sbTrackingEncoderStale->setValue(
+    m_geometryPage->ui->sbTrackingEncoderStale->setValue(
         variables.getVarScoped(ProjectName, prefix + "EncoderStaleMs", 2000).toInt());
-    ui->sbTrackingFrameTimeout->setValue(
+    m_geometryPage->ui->sbTrackingFrameTimeout->setValue(
         variables.getVarScoped(ProjectName, prefix + "FrameTimeoutMs", 3000).toInt());
-    ui->sbTrackingMaxFrames->setValue(
+    m_geometryPage->ui->sbTrackingMaxFrames->setValue(
         variables.getVarScoped(ProjectName, prefix + "MaxPendingFrames", 8).toInt());
-    ui->sbTrackingMaxEncoderReads->setValue(
+    m_geometryPage->ui->sbTrackingMaxEncoderReads->setValue(
         variables.getVarScoped(ProjectName, prefix + "MaxPendingEncoderReads", 24).toInt());
-    ui->sbTrackingConfirmationFrames->setValue(
+    m_geometryPage->ui->sbTrackingConfirmationFrames->setValue(
         variables.getVarScoped(ProjectName, prefix + "ConfirmationFrames", 2).toInt());
-    ui->sbTrackingDuplicateRadius->setValue(
+    m_geometryPage->ui->sbTrackingDuplicateRadius->setValue(
         variables.getVarScoped(ProjectName, prefix + "DuplicateRadiusMm", 5.0).toDouble());
 
 }
@@ -4942,7 +4943,7 @@ void RobotWindow::LoadObjectDetectorSetting()
     // Push thresholds from UI to current tracking instance
     if (TrackingManagerInstance)
     {
-        int idx = ui->cbSelectedTracking->currentIndex();
+        int idx = m_geometryPage->ui->cbSelectedTracking->currentIndex();
         if (idx >= 0 && idx < TrackingManagerInstance->Trackings.count())
         {
             QMetaObject::invokeMethod(
@@ -5099,7 +5100,7 @@ void RobotWindow::InitDefaultValue()
 {
     ChangeEncoderType(ui->cbEncoderType->currentIndex());
 
-    ui->pbSaveTrackingManager->click();
+    m_geometryPage->ui->pbSaveTrackingManager->click();
 
     ui->twModule->setCurrentIndex(0);
     ui->twDevices->setCurrentIndex(0);
@@ -5335,122 +5336,122 @@ void RobotWindow::makeCollapsibleGroup(QGroupBox* group,
 
 void RobotWindow::setupPointToolWorkspace()
 {
-    if (!ui || !ui->fPointTool || m_geometryPages)
+    if (!ui || !m_geometryPage->ui->fPointTool || m_geometryPages)
         return;
-    ui->label_165->setText(tr("Transform variable"));
-    ui->label_166->setText(tr("Camera image (px)"));
-    ui->label_200->setText(tr("Robot workspace (mm)"));
-    ui->label_203->setText(tr("Reference 1"));
-    ui->label_201->setText(tr("Reference 2"));
-    ui->label_204->setText(tr("Reference 1"));
-    ui->label_205->setText(tr("Reference 2"));
+    m_geometryPage->ui->label_165->setText(tr("Transform variable"));
+    m_geometryPage->ui->label_166->setText(tr("Camera image (px)"));
+    m_geometryPage->ui->label_200->setText(tr("Robot workspace (mm)"));
+    m_geometryPage->ui->label_203->setText(tr("Reference 1"));
+    m_geometryPage->ui->label_201->setText(tr("Reference 2"));
+    m_geometryPage->ui->label_204->setText(tr("Reference 1"));
+    m_geometryPage->ui->label_205->setText(tr("Reference 2"));
 
     // Homography terminology.
-    ui->label_216->setText(tr("Transform variable"));
-    ui->label_167->setText(tr("Camera image (px)"));
-    ui->label_207->setText(tr("Robot workspace (mm)"));
-    for (QLabel* label : {ui->label_211, ui->label_220})
+    m_geometryPage->ui->label_216->setText(tr("Transform variable"));
+    m_geometryPage->ui->label_167->setText(tr("Camera image (px)"));
+    m_geometryPage->ui->label_207->setText(tr("Robot workspace (mm)"));
+    for (QLabel* label : {m_geometryPage->ui->label_211, m_geometryPage->ui->label_220})
         label->setText(tr("Reference 1"));
-    for (QLabel* label : {ui->label_217, ui->label_233})
+    for (QLabel* label : {m_geometryPage->ui->label_217, m_geometryPage->ui->label_233})
         label->setText(tr("Reference 2"));
-    for (QLabel* label : {ui->label_234, ui->label_212})
+    for (QLabel* label : {m_geometryPage->ui->label_234, m_geometryPage->ui->label_212})
         label->setText(tr("Reference 3"));
-    for (QLabel* label : {ui->label_235, ui->label_219})
+    for (QLabel* label : {m_geometryPage->ui->label_235, m_geometryPage->ui->label_219})
         label->setText(tr("Reference 4"));
 
     // Test-point transformation terminology.
-    ui->label_239->setText(tr("Source X"));
-    ui->label_240->setText(tr("Source Y"));
-    ui->label_223->setText(tr("Apply transform"));
-    ui->label_222->setText(tr("Transform variable"));
-    ui->label_241->setText(QString::fromUtf8("\xE2\x86\x92"));
-    ui->label_221->setText(tr("Target X"));
-    ui->label_214->setText(tr("Target Y"));
+    m_geometryPage->ui->label_239->setText(tr("Source X"));
+    m_geometryPage->ui->label_240->setText(tr("Source Y"));
+    m_geometryPage->ui->label_223->setText(tr("Apply transform"));
+    m_geometryPage->ui->label_222->setText(tr("Transform variable"));
+    m_geometryPage->ui->label_241->setText(QString::fromUtf8("\xE2\x86\x92"));
+    m_geometryPage->ui->label_221->setText(tr("Target X"));
+    m_geometryPage->ui->label_214->setText(tr("Target Y"));
 
     // Scaled-vector terminology.
-    ui->label_229->setText(tr("Vector variable"));
-    ui->label_213->setText(tr("Start position"));
-    ui->label_231->setText(tr("End position"));
-    ui->label_197->setText(tr("Output magnitude"));
-    ui->pbAnglePoint1->setToolTip(tr("Capture the current robot position as the start"));
-    ui->pbAnglePoint2->setToolTip(tr("Capture the current robot position as the end"));
-    ui->leVectorValue->setToolTip(
+    m_geometryPage->ui->label_229->setText(tr("Vector variable"));
+    m_geometryPage->ui->label_213->setText(tr("Start position"));
+    m_geometryPage->ui->label_231->setText(tr("End position"));
+    m_geometryPage->ui->label_197->setText(tr("Output magnitude"));
+    m_geometryPage->ui->pbAnglePoint1->setToolTip(tr("Capture the current robot position as the start"));
+    m_geometryPage->ui->pbAnglePoint2->setToolTip(tr("Capture the current robot position as the end"));
+    m_geometryPage->ui->leVectorValue->setToolTip(
         tr("Length of the output vector after the direction is normalized"));
 
     // Position-list and tracking-runtime terminology.
-    ui->label_136->setText(tr("Position list variable"));
-    ui->label_137->setText(tr("Robot X (mm)"));
-    ui->label_138->setText(tr("Robot Y (mm)"));
-    ui->label_143->setText(tr("Robot Z (mm)"));
-    ui->label_160->setText(tr("Tracking instance"));
-    ui->label_144->setText(tr("Tracked-object list"));
-    ui->label_164->setText(tr("Encoder source"));
-    ui->label_168->setText(tr("Direction-vector variable"));
-    ui->label_169->setText(tr("Reverse encoder direction"));
-    ui->label_180->setText(tr("Continuously update test position"));
-    ui->label_11->setText(tr("Test X (mm)"));
-    ui->label_230->setText(tr("Test Y (mm)"));
-    ui->label_236->setText(tr("Test Z (mm)"));
-    ui->labelTrackingPublishInterval->setText(tr("Publish period (ms)"));
-    ui->labelTrackingVisionStale->setText(tr("Maximum camera age (ms)"));
-    ui->labelTrackingEncoderStale->setText(tr("Maximum encoder age (ms)"));
-    ui->labelTrackingFrameTimeout->setText(tr("Frame completion timeout (ms)"));
-    ui->labelTrackingMaxFrames->setText(tr("Maximum queued frames"));
-    ui->labelTrackingMaxEncoderReads->setText(
+    m_geometryPage->ui->label_136->setText(tr("Position list variable"));
+    m_geometryPage->ui->label_137->setText(tr("Robot X (mm)"));
+    m_geometryPage->ui->label_138->setText(tr("Robot Y (mm)"));
+    m_geometryPage->ui->label_143->setText(tr("Robot Z (mm)"));
+    m_geometryPage->ui->label_160->setText(tr("Tracking instance"));
+    m_geometryPage->ui->label_144->setText(tr("Tracked-object list"));
+    m_geometryPage->ui->label_164->setText(tr("Encoder source"));
+    m_geometryPage->ui->label_168->setText(tr("Direction-vector variable"));
+    m_geometryPage->ui->label_169->setText(tr("Reverse encoder direction"));
+    m_geometryPage->ui->label_180->setText(tr("Continuously update test position"));
+    m_geometryPage->ui->label_11->setText(tr("Test X (mm)"));
+    m_geometryPage->ui->label_230->setText(tr("Test Y (mm)"));
+    m_geometryPage->ui->label_236->setText(tr("Test Z (mm)"));
+    m_geometryPage->ui->labelTrackingPublishInterval->setText(tr("Publish period (ms)"));
+    m_geometryPage->ui->labelTrackingVisionStale->setText(tr("Maximum camera age (ms)"));
+    m_geometryPage->ui->labelTrackingEncoderStale->setText(tr("Maximum encoder age (ms)"));
+    m_geometryPage->ui->labelTrackingFrameTimeout->setText(tr("Frame completion timeout (ms)"));
+    m_geometryPage->ui->labelTrackingMaxFrames->setText(tr("Maximum queued frames"));
+    m_geometryPage->ui->labelTrackingMaxEncoderReads->setText(
         tr("Maximum queued encoder samples"));
-    ui->lbTrackingRealtimeState->setText(tr("Tracking status: not started"));
-    ui->pbMoveTestTrackingPoint->setText(tr("Advance test position"));
-    ui->pbMoveTestTrackingPoint->setToolTip(
+    m_geometryPage->ui->lbTrackingRealtimeState->setText(tr("Tracking status: not started"));
+    m_geometryPage->ui->pbMoveTestTrackingPoint->setText(tr("Advance test position"));
+    m_geometryPage->ui->pbMoveTestTrackingPoint->setToolTip(
         tr("Move the test position by the distance entered on this row"));
-    ui->leMovingValue->setToolTip(tr("Test-position travel distance in millimeters"));
-    ui->tbAutoMove->setToolTip(
+    m_geometryPage->ui->leMovingValue->setToolTip(tr("Test-position travel distance in millimeters"));
+    m_geometryPage->ui->tbAutoMove->setToolTip(
         tr("Continuously refresh the test position from the tracking runtime"));
-    ui->tbAutoMove->setAccessibleName(
+    m_geometryPage->ui->tbAutoMove->setAccessibleName(
         tr("Toggle continuous test-position updates"));
-    ui->cbReverseEncoderValue->setToolTip(
+    m_geometryPage->ui->cbReverseEncoderValue->setToolTip(
         tr("Invert the encoder sign used by this tracking instance"));
-    ui->tbPasteTestTrackingPoint->setText(tr("Paste position"));
-    ui->tbPasteTestTrackingPoint->setToolButtonStyle(
+    m_geometryPage->ui->tbPasteTestTrackingPoint->setText(tr("Paste position"));
+    m_geometryPage->ui->tbPasteTestTrackingPoint->setToolButtonStyle(
         Qt::ToolButtonTextBesideIcon);
-    ui->tbPasteTestTrackingPoint->setToolTip(
+    m_geometryPage->ui->tbPasteTestTrackingPoint->setToolTip(
         tr("Paste a three-axis robot test position from the clipboard"));
-    ui->tbPasteTestTrackingPoint->setAccessibleName(
+    m_geometryPage->ui->tbPasteTestTrackingPoint->setAccessibleName(
         tr("Paste tracking test position"));
-    ui->tbCopyTestTrackingPoint->setText(tr("Copy position"));
-    ui->tbCopyTestTrackingPoint->setToolButtonStyle(
+    m_geometryPage->ui->tbCopyTestTrackingPoint->setText(tr("Copy position"));
+    m_geometryPage->ui->tbCopyTestTrackingPoint->setToolButtonStyle(
         Qt::ToolButtonTextBesideIcon);
-    ui->tbCopyTestTrackingPoint->setToolTip(
+    m_geometryPage->ui->tbCopyTestTrackingPoint->setToolTip(
         tr("Copy the tracking test position to the clipboard"));
-    ui->tbCopyTestTrackingPoint->setAccessibleName(
+    m_geometryPage->ui->tbCopyTestTrackingPoint->setAccessibleName(
         tr("Copy tracking test position"));
 
     // Interpolated multi-point terminology.
-    ui->label_242->setText(tr("Interpolation algorithm"));
-    ui->label_243->setText(tr("Image grid cell size"));
-    ui->sbGridResolution->setSuffix(tr(" px"));
-    ui->cbAutoRebuild->setText(tr("Rebuild grid automatically"));
-    ui->label_244->setText(tr("Camera-to-robot reference pairs"));
-    ui->label_245->setText(tr("Test image X (px)"));
-    ui->label_246->setText(tr("Test image Y (px)"));
-    ui->label_247->setText(tr("Mapped robot X (mm)"));
-    ui->label_248->setText(tr("Mapped robot Y (mm)"));
-    ui->label_249->setText(tr("Confidence score"));
-    ui->label_250->setText(tr("Estimated error (mm)"));
-    ui->label_251->setText(tr("Reference count:"));
-    ui->label_252->setText(tr("Mean residual (mm):"));
-    ui->label_253->setText(tr("Maximum residual (mm):"));
-    ui->label_254->setText(tr("Image-area coverage:"));
-    ui->labelCloudMappingStatus->setText(tr("Validation status:"));
-    ui->lbCloudMappingStatus->setText(tr("Not validated"));
+    m_geometryPage->ui->label_242->setText(tr("Interpolation algorithm"));
+    m_geometryPage->ui->label_243->setText(tr("Image grid cell size"));
+    m_geometryPage->ui->sbGridResolution->setSuffix(tr(" px"));
+    m_geometryPage->ui->cbAutoRebuild->setText(tr("Rebuild grid automatically"));
+    m_geometryPage->ui->label_244->setText(tr("Camera-to-robot reference pairs"));
+    m_geometryPage->ui->label_245->setText(tr("Test image X (px)"));
+    m_geometryPage->ui->label_246->setText(tr("Test image Y (px)"));
+    m_geometryPage->ui->label_247->setText(tr("Mapped robot X (mm)"));
+    m_geometryPage->ui->label_248->setText(tr("Mapped robot Y (mm)"));
+    m_geometryPage->ui->label_249->setText(tr("Confidence score"));
+    m_geometryPage->ui->label_250->setText(tr("Estimated error (mm)"));
+    m_geometryPage->ui->label_251->setText(tr("Reference count:"));
+    m_geometryPage->ui->label_252->setText(tr("Mean residual (mm):"));
+    m_geometryPage->ui->label_253->setText(tr("Maximum residual (mm):"));
+    m_geometryPage->ui->label_254->setText(tr("Image-area coverage:"));
+    m_geometryPage->ui->labelCloudMappingStatus->setText(tr("Validation status:"));
+    m_geometryPage->ui->lbCloudMappingStatus->setText(tr("Not validated"));
 
     const QList<QLineEdit*> imageInputs = {
-        ui->leMappingSourcePoint1X, ui->leMappingSourcePoint1Y,
-        ui->leMappingSourcePoint2X, ui->leMappingSourcePoint2Y,
-        ui->lePerspectiveSourcePoint1X, ui->lePerspectiveSourcePoint1Y,
-        ui->lePerspectiveSourcePoint2X, ui->lePerspectiveSourcePoint2Y,
-        ui->lePerspectiveSourcePoint3X, ui->lePerspectiveSourcePoint3Y,
-        ui->lePerspectiveSourcePoint4X, ui->lePerspectiveSourcePoint4Y,
-        ui->leCloudTestInputX, ui->leCloudTestInputY,
+        m_geometryPage->ui->leMappingSourcePoint1X, m_geometryPage->ui->leMappingSourcePoint1Y,
+        m_geometryPage->ui->leMappingSourcePoint2X, m_geometryPage->ui->leMappingSourcePoint2Y,
+        m_geometryPage->ui->lePerspectiveSourcePoint1X, m_geometryPage->ui->lePerspectiveSourcePoint1Y,
+        m_geometryPage->ui->lePerspectiveSourcePoint2X, m_geometryPage->ui->lePerspectiveSourcePoint2Y,
+        m_geometryPage->ui->lePerspectiveSourcePoint3X, m_geometryPage->ui->lePerspectiveSourcePoint3Y,
+        m_geometryPage->ui->lePerspectiveSourcePoint4X, m_geometryPage->ui->lePerspectiveSourcePoint4Y,
+        m_geometryPage->ui->leCloudTestInputX, m_geometryPage->ui->leCloudTestInputY,
     };
     for (QLineEdit* edit : imageInputs) {
         if (edit)
@@ -5458,88 +5459,88 @@ void RobotWindow::setupPointToolWorkspace()
     }
 
     const QList<QLineEdit*> robotInputs = {
-        ui->leMappingDestinationPoint1X, ui->leMappingDestinationPoint1Y,
-        ui->leMappingDestinationPoint2X, ui->leMappingDestinationPoint2Y,
-        ui->lePerspectiveDestinationPoint1X, ui->lePerspectiveDestinationPoint1Y,
-        ui->lePerspectiveDestinationPoint2X, ui->lePerspectiveDestinationPoint2Y,
-        ui->lePerspectiveDestinationPoint3X, ui->lePerspectiveDestinationPoint3Y,
-        ui->lePerspectiveDestinationPoint4X, ui->lePerspectiveDestinationPoint4Y,
-        ui->leVectorPoint1X, ui->leVectorPoint1Y, ui->leVectorPoint1Z,
-        ui->leVectorPoint2X, ui->leVectorPoint2Y, ui->leVectorPoint2Z,
-        ui->leObjectX, ui->leObjectY, ui->leObjectZ,
+        m_geometryPage->ui->leMappingDestinationPoint1X, m_geometryPage->ui->leMappingDestinationPoint1Y,
+        m_geometryPage->ui->leMappingDestinationPoint2X, m_geometryPage->ui->leMappingDestinationPoint2Y,
+        m_geometryPage->ui->lePerspectiveDestinationPoint1X, m_geometryPage->ui->lePerspectiveDestinationPoint1Y,
+        m_geometryPage->ui->lePerspectiveDestinationPoint2X, m_geometryPage->ui->lePerspectiveDestinationPoint2Y,
+        m_geometryPage->ui->lePerspectiveDestinationPoint3X, m_geometryPage->ui->lePerspectiveDestinationPoint3Y,
+        m_geometryPage->ui->lePerspectiveDestinationPoint4X, m_geometryPage->ui->lePerspectiveDestinationPoint4Y,
+        m_geometryPage->ui->leVectorPoint1X, m_geometryPage->ui->leVectorPoint1Y, m_geometryPage->ui->leVectorPoint1Z,
+        m_geometryPage->ui->leVectorPoint2X, m_geometryPage->ui->leVectorPoint2Y, m_geometryPage->ui->leVectorPoint2Z,
+        m_geometryPage->ui->leObjectX, m_geometryPage->ui->leObjectY, m_geometryPage->ui->leObjectZ,
     };
     for (QLineEdit* edit : robotInputs) {
         if (edit)
             edit->setToolTip(tr("Robot-workspace coordinate in millimeters"));
     }
 
-    ui->leMatrixName->setToolTip(
+    m_geometryPage->ui->leMatrixName->setToolTip(
         tr("Variable name used to store the solved similarity transform"));
-    ui->lePointMatrixName->setToolTip(
+    m_geometryPage->ui->lePointMatrixName->setToolTip(
         tr("Variable name used to store the solved planar homography"));
-    ui->leTestMatrixName->setToolTip(
+    m_geometryPage->ui->leTestMatrixName->setToolTip(
         tr("Saved 2D transform variable to apply to the test point"));
-    ui->leObjectListName->setToolTip(
+    m_geometryPage->ui->leObjectListName->setToolTip(
         tr("Position-list variable that will receive the robot position"));
-    ui->pbAddVariablePoint->setToolTip(
+    m_geometryPage->ui->pbAddVariablePoint->setToolTip(
         tr("Append this robot position to the selected position list"));
 
-    ui->pbCalculateMappingMatrixTool->setText(tr("Solve Similarity Transform"));
-    ui->pbAddMappingMatrix->setText(tr("Save Transform Variable"));
-    ui->pbCalculatePointMatrixTool->setText(tr("Solve Homography"));
-    ui->pbAddPointMatrix->setText(tr("Save Homography Variable"));
-    ui->pbCalVector->setText(tr("Calculate Scaled Vector"));
-    ui->pbAddVector->setText(tr("Save Vector Variable"));
-    ui->pbCalculateTestPoint->setText(tr("Transform Test Point"));
-    ui->pbAddVariablePoint->setText(tr("Append Robot Position"));
-    ui->pbSaveTrackingManager->setText(tr("Apply Tracking Settings"));
-    ui->pbAddCalibrationPoint->setText(tr("Add Pair"));
-    ui->pbUpdateCalibrationPoint->setText(tr("Edit Pair"));
-    ui->pbRemoveCalibrationPoint->setText(tr("Delete Pair"));
-    ui->pbClearCalibrationPoints->setText(tr("Clear Pairs"));
-    ui->pbRebuildMapping->setText(tr("Build Grid"));
-    ui->pbValidateMapping->setText(tr("Cross-Validate"));
-    ui->pbTransformCloudPoint->setText(tr("Map Test Point"));
-    ui->pbSaveCloudMapping->setText(tr("Save Profile"));
-    ui->pbLoadCloudMapping->setText(tr("Load Profile"));
-    ui->pbExportToVariables->setText(tr("Export Variable"));
-    ui->pbImportFromVariables->setText(tr("Import Variable"));
+    m_geometryPage->ui->pbCalculateMappingMatrixTool->setText(tr("Solve Similarity Transform"));
+    m_geometryPage->ui->pbAddMappingMatrix->setText(tr("Save Transform Variable"));
+    m_geometryPage->ui->pbCalculatePointMatrixTool->setText(tr("Solve Homography"));
+    m_geometryPage->ui->pbAddPointMatrix->setText(tr("Save Homography Variable"));
+    m_geometryPage->ui->pbCalVector->setText(tr("Calculate Scaled Vector"));
+    m_geometryPage->ui->pbAddVector->setText(tr("Save Vector Variable"));
+    m_geometryPage->ui->pbCalculateTestPoint->setText(tr("Transform Test Point"));
+    m_geometryPage->ui->pbAddVariablePoint->setText(tr("Append Robot Position"));
+    m_geometryPage->ui->pbSaveTrackingManager->setText(tr("Apply Tracking Settings"));
+    m_geometryPage->ui->pbAddCalibrationPoint->setText(tr("Add Pair"));
+    m_geometryPage->ui->pbUpdateCalibrationPoint->setText(tr("Edit Pair"));
+    m_geometryPage->ui->pbRemoveCalibrationPoint->setText(tr("Delete Pair"));
+    m_geometryPage->ui->pbClearCalibrationPoints->setText(tr("Clear Pairs"));
+    m_geometryPage->ui->pbRebuildMapping->setText(tr("Build Grid"));
+    m_geometryPage->ui->pbValidateMapping->setText(tr("Cross-Validate"));
+    m_geometryPage->ui->pbTransformCloudPoint->setText(tr("Map Test Point"));
+    m_geometryPage->ui->pbSaveCloudMapping->setText(tr("Save Profile"));
+    m_geometryPage->ui->pbLoadCloudMapping->setText(tr("Load Profile"));
+    m_geometryPage->ui->pbExportToVariables->setText(tr("Export Variable"));
+    m_geometryPage->ui->pbImportFromVariables->setText(tr("Import Variable"));
 
-    ui->pbAddCalibrationPoint->setToolTip(
+    m_geometryPage->ui->pbAddCalibrationPoint->setToolTip(
         tr("Add one measured camera-image and robot-workspace reference pair"));
-    ui->pbUpdateCalibrationPoint->setToolTip(tr("Edit the selected reference pair"));
-    ui->pbRemoveCalibrationPoint->setToolTip(tr("Delete the selected reference pair"));
-    ui->pbClearCalibrationPoints->setToolTip(tr("Delete every reference pair"));
-    ui->pbRebuildMapping->setToolTip(
+    m_geometryPage->ui->pbUpdateCalibrationPoint->setToolTip(tr("Edit the selected reference pair"));
+    m_geometryPage->ui->pbRemoveCalibrationPoint->setToolTip(tr("Delete the selected reference pair"));
+    m_geometryPage->ui->pbClearCalibrationPoints->setToolTip(tr("Delete every reference pair"));
+    m_geometryPage->ui->pbRebuildMapping->setToolTip(
         tr("Rebuild the interpolation grid; at least three pairs are required"));
-    ui->pbValidateMapping->setToolTip(
+    m_geometryPage->ui->pbValidateMapping->setToolTip(
         tr("Run leave-one-out validation; at least four pairs are required"));
-    ui->pbTransformCloudPoint->setToolTip(
+    m_geometryPage->ui->pbTransformCloudPoint->setToolTip(
         tr("Map the test image point into robot-workspace coordinates"));
-    ui->pbSaveCloudMapping->setToolTip(tr("Save the mapping profile as JSON"));
-    ui->pbLoadCloudMapping->setToolTip(tr("Load a mapping profile from JSON"));
-    ui->pbExportToVariables->setToolTip(
+    m_geometryPage->ui->pbSaveCloudMapping->setToolTip(tr("Save the mapping profile as JSON"));
+    m_geometryPage->ui->pbLoadCloudMapping->setToolTip(tr("Load a mapping profile from JSON"));
+    m_geometryPage->ui->pbExportToVariables->setToolTip(
         tr("Export this mapping profile to the project variable store"));
-    ui->pbImportFromVariables->setToolTip(
+    m_geometryPage->ui->pbImportFromVariables->setToolTip(
         tr("Import a mapping profile from the project variable store"));
 
-    for (QListWidget* list : {ui->lwMappingMatrixList, ui->lwPointMatrixList}) {
+    for (QListWidget* list : {m_geometryPage->ui->lwMappingMatrixList, m_geometryPage->ui->lwPointMatrixList}) {
         list->setMinimumHeight(54);
         list->setMaximumHeight(84);
     }
-    ui->lwMappingMatrixList->setToolTip(
+    m_geometryPage->ui->lwMappingMatrixList->setToolTip(
         tr("Saved 2-point similarity-transform variables in this project"));
-    ui->lwMappingMatrixList->setAccessibleName(
+    m_geometryPage->ui->lwMappingMatrixList->setAccessibleName(
         tr("Saved similarity-transform variables"));
-    ui->lwPointMatrixList->setToolTip(
+    m_geometryPage->ui->lwPointMatrixList->setToolTip(
         tr("Saved 4-point planar-homography variables in this project"));
-    ui->lwPointMatrixList->setAccessibleName(tr("Saved homography variables"));
+    m_geometryPage->ui->lwPointMatrixList->setAccessibleName(tr("Saved homography variables"));
 
     // The controller stores eleven fields per reference pair. Configure the
     // Designer-owned table to match that data model instead of the legacy
     // eight-column source/target view.
-    ui->tableCalibrationPoints->setColumnCount(11);
-    ui->tableCalibrationPoints->setHorizontalHeaderLabels({
+    m_geometryPage->ui->tableCalibrationPoints->setColumnCount(11);
+    m_geometryPage->ui->tableCalibrationPoints->setHorizontalHeaderLabels({
         tr("#"),
         tr("Image X (px)"),
         tr("Image Y (px)"),
@@ -5552,13 +5553,13 @@ void RobotWindow::setupPointToolWorkspace()
         tr("Residual (mm)"),
         tr("Captured at"),
     });
-    ui->tableCalibrationPoints->horizontalHeader()->setStretchLastSection(true);
-    ui->tableCalibrationPoints->setAlternatingRowColors(true);
-    ui->tableCalibrationPoints->setAccessibleName(
+    m_geometryPage->ui->tableCalibrationPoints->horizontalHeader()->setStretchLastSection(true);
+    m_geometryPage->ui->tableCalibrationPoints->setAlternatingRowColors(true);
+    m_geometryPage->ui->tableCalibrationPoints->setAccessibleName(
         tr("Camera-to-robot reference pairs"));
-    ui->tableCalibrationPoints->setToolTip(
+    m_geometryPage->ui->tableCalibrationPoints->setToolTip(
         tr("Measured camera-image and robot-workspace pairs used by interpolation"));
-    for (QLabel* preview : {ui->lbMatrixDisplay, ui->lbPointMatrixDisplay}) {
+    for (QLabel* preview : {m_geometryPage->ui->lbMatrixDisplay, m_geometryPage->ui->lbPointMatrixDisplay}) {
         preview->setProperty("previewField", true);
         preview->setTextFormat(Qt::PlainText);
         preview->setText(QStringLiteral(
@@ -5567,22 +5568,22 @@ void RobotWindow::setupPointToolWorkspace()
         preview->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     }
 
-    ui->leMappingSourcePoint1X->setPlaceholderText(tr("X px"));
-    ui->leMappingSourcePoint1Y->setPlaceholderText(tr("Y px"));
-    ui->leMappingSourcePoint2X->setPlaceholderText(tr("X px"));
-    ui->leMappingSourcePoint2Y->setPlaceholderText(tr("Y px"));
-    ui->leMappingDestinationPoint1X->setPlaceholderText(tr("X mm"));
-    ui->leMappingDestinationPoint1Y->setPlaceholderText(tr("Y mm"));
-    ui->leMappingDestinationPoint2X->setPlaceholderText(tr("X mm"));
-    ui->leMappingDestinationPoint2Y->setPlaceholderText(tr("Y mm"));
-    ui->leTestPointX->setPlaceholderText(tr("Source X"));
-    ui->leTestPointY->setPlaceholderText(tr("Source Y"));
-    ui->leTargetTestPointX->setPlaceholderText(tr("Target X"));
-    ui->leTargetTestPointY->setPlaceholderText(tr("Target Y"));
-    ui->leCloudTestInputX->setPlaceholderText(tr("Image X px"));
-    ui->leCloudTestInputY->setPlaceholderText(tr("Image Y px"));
-    ui->leCloudTestOutputX->setPlaceholderText(tr("Robot X mm"));
-    ui->leCloudTestOutputY->setPlaceholderText(tr("Robot Y mm"));
+    m_geometryPage->ui->leMappingSourcePoint1X->setPlaceholderText(tr("X px"));
+    m_geometryPage->ui->leMappingSourcePoint1Y->setPlaceholderText(tr("Y px"));
+    m_geometryPage->ui->leMappingSourcePoint2X->setPlaceholderText(tr("X px"));
+    m_geometryPage->ui->leMappingSourcePoint2Y->setPlaceholderText(tr("Y px"));
+    m_geometryPage->ui->leMappingDestinationPoint1X->setPlaceholderText(tr("X mm"));
+    m_geometryPage->ui->leMappingDestinationPoint1Y->setPlaceholderText(tr("Y mm"));
+    m_geometryPage->ui->leMappingDestinationPoint2X->setPlaceholderText(tr("X mm"));
+    m_geometryPage->ui->leMappingDestinationPoint2Y->setPlaceholderText(tr("Y mm"));
+    m_geometryPage->ui->leTestPointX->setPlaceholderText(tr("Source X"));
+    m_geometryPage->ui->leTestPointY->setPlaceholderText(tr("Source Y"));
+    m_geometryPage->ui->leTargetTestPointX->setPlaceholderText(tr("Target X"));
+    m_geometryPage->ui->leTargetTestPointY->setPlaceholderText(tr("Target Y"));
+    m_geometryPage->ui->leCloudTestInputX->setPlaceholderText(tr("Image X px"));
+    m_geometryPage->ui->leCloudTestInputY->setPlaceholderText(tr("Image Y px"));
+    m_geometryPage->ui->leCloudTestOutputX->setPlaceholderText(tr("Robot X mm"));
+    m_geometryPage->ui->leCloudTestOutputY->setPlaceholderText(tr("Robot Y mm"));
     buildGeometryPages();
 }
 
@@ -6215,28 +6216,28 @@ void RobotWindow::Load3DComponents()
         if (owners.isEmpty())
             refreshSceneTracking();
     });
-    m_trackingConveyor = new QComboBox(ui->fTrackingManager);
+    m_trackingConveyor = new QComboBox(m_geometryPage->ui->fTrackingManager);
     m_trackingConveyor->setObjectName("trackingSceneConveyor");
     m_trackingConveyor->setToolTip(tr("Choose how Tracking determines the conveyor direction."));
-    auto* label = new QLabel(tr("Conveyor direction"), ui->fTrackingManager);
+    auto* label = new QLabel(tr("Conveyor direction"), m_geometryPage->ui->fTrackingManager);
     label->setBuddy(m_trackingConveyor);
-    const int row = ui->gridLayout_16->rowCount();
-    ui->gridLayout_16->addWidget(label, row, 0);
-    ui->gridLayout_16->addWidget(m_trackingConveyor, row, 1, 1, 2);
+    const int row = m_geometryPage->ui->gridLayout_16->rowCount();
+    m_geometryPage->ui->gridLayout_16->addWidget(label, row, 0);
+    m_geometryPage->ui->gridLayout_16->addWidget(m_trackingConveyor, row, 1, 1, 2);
     connect(m_trackingConveyor, qOverload<int>(&QComboBox::activated), this, [this](int n) {
         if (!cameraEditsAllowed() || m_detectorTracking)
             return;
         auto& vars=VariableManager::instance();
         vars.updateVarScoped(ProjectName, QString("tracking%1.CellConveyor")
-            .arg(ui->cbSelectedTracking->currentIndex()), m_trackingConveyor->itemData(n));
+            .arg(m_geometryPage->ui->cbSelectedTracking->currentIndex()), m_trackingConveyor->itemData(n));
         vars.scheduleSave();
         refreshSceneTracking();
     });
-    auto* calibrate = new QPushButton(tr("Calibrate belt…"), ui->fTrackingManager);
+    auto* calibrate = new QPushButton(tr("Calibrate belt…"), m_geometryPage->ui->fTrackingManager);
     calibrate->setObjectName(QStringLiteral("trackingCalibrateBelt"));
-    ui->gridLayout_16->addWidget(calibrate, row + 1, 1, 1, 2);
+    m_geometryPage->ui->gridLayout_16->addWidget(calibrate, row + 1, 1, 1, 2);
     connect(calibrate, &QPushButton::clicked, this,
-            [this] { openBeltCalibration(ui->cbSelectedTracking->currentIndex()); });
+            [this] { openBeltCalibration(m_geometryPage->ui->cbSelectedTracking->currentIndex()); });
     connect(m_imagePipelineController,&ImagePipelineController::detectorImageReady,
             m_scene,[this](const QPixmap& image) {
         if (!m_detectorFault.isEmpty()) {
@@ -6293,10 +6294,10 @@ void RobotWindow::refreshSceneTrackingSelector()
         return;
     const QSignalBlocker block(m_trackingConveyor);
     const auto selected = VariableManager::instance().getVarScoped(ProjectName,
-        QString("tracking%1.CellConveyor").arg(ui->cbSelectedTracking->currentIndex())).toString();
+        QString("tracking%1.CellConveyor").arg(m_geometryPage->ui->cbSelectedTracking->currentIndex())).toString();
     m_trackingConveyor->clear();
     m_trackingConveyor->addItem(tr("Automatic"), QString());
-    const auto measuredKey = QStringLiteral("tracking%1.Belt.Direction").arg(ui->cbSelectedTracking->currentIndex());
+    const auto measuredKey = QStringLiteral("tracking%1.Belt.Direction").arg(m_geometryPage->ui->cbSelectedTracking->currentIndex());
     if (VariableManager::instance().getVarScoped(ProjectName, measuredKey).isValid())
         m_trackingConveyor->addItem(tr("Measured belt"), QStringLiteral("measured"));
     m_trackingConveyor->addItem(tr("Direction-vector variable"), QStringLiteral("manual"));
@@ -6311,8 +6312,8 @@ void RobotWindow::refreshSceneTrackingSelector()
         m_trackingConveyor->addItem(tr("%1 (unavailable)").arg(selected), selected);
     m_trackingConveyor->setCurrentIndex(selected.isEmpty() ? 0 : m_trackingConveyor->findData(selected));
     m_trackingConveyor->setEnabled(cameraEditsAllowed() && !m_detectorTracking);
-    ui->cbReverseEncoderValue->setEnabled(cameraEditsAllowed() && !m_detectorTracking &&
-                                         !usesCameraMotion(ui->cbSelectedTracking->currentIndex()) &&
+    m_geometryPage->ui->cbReverseEncoderValue->setEnabled(cameraEditsAllowed() && !m_detectorTracking &&
+                                         !usesCameraMotion(m_geometryPage->ui->cbSelectedTracking->currentIndex()) &&
                                          selected != QStringLiteral("measured"));
 }
 
@@ -8985,15 +8986,15 @@ After software send image to external script. AI will detect objects and send in
 
 void RobotWindow::ChangeSelectedTracking(int id)
 {
-    if (ui->cbSelectedTracking->currentText() == "+")
+    if (m_geometryPage->ui->cbSelectedTracking->currentText() == "+")
     {
-        QStandardItemModel *model = qobject_cast<QStandardItemModel*>(ui->cbSelectedTracking->model());
+        QStandardItemModel *model = qobject_cast<QStandardItemModel*>(m_geometryPage->ui->cbSelectedTracking->model());
         QStandardItem *item = model->item(id);
         item->setText(QString::number(id));
 
         AddTrackingThread();
 
-        ui->cbSelectedTracking->addItem("+");
+        m_geometryPage->ui->cbSelectedTracking->addItem("+");
     }
 
     LoadTrackingThread();
@@ -9026,31 +9027,31 @@ void RobotWindow::ChangeSelectedTracking(int id)
 
 void RobotWindow::ChangeSelectedTrackingEncoder(int id)
 {
-    const auto source = ui->cbTrackingEncoderSource->itemData(id);
-    setTrackingEncoder(ui->cbSelectedTracking->currentIndex(),
-                       source.isValid() ? source.toString() : ui->cbTrackingEncoderSource->itemText(id));
+    const auto source = m_geometryPage->ui->cbTrackingEncoderSource->itemData(id);
+    setTrackingEncoder(m_geometryPage->ui->cbSelectedTracking->currentIndex(),
+                       source.isValid() ? source.toString() : m_geometryPage->ui->cbTrackingEncoderSource->itemText(id));
 }
 
 void RobotWindow::SaveTrackingManager()
 {
-    const int selectedEncoderID = ui->cbSelectedTracking->currentIndex();
+    const int selectedEncoderID = m_geometryPage->ui->cbSelectedTracking->currentIndex();
     if (!TrackingManagerInstance || selectedEncoderID < 0 ||
         selectedEncoderID >= TrackingManagerInstance->Trackings.count())
         return;
 
     Tracking* tracking = TrackingManagerInstance->Trackings.at(selectedEncoderID);
-    const QString vectorName = ui->leVelocityVector->text().trimmed();
+    const QString vectorName = m_geometryPage->ui->leVelocityVector->text().trimmed();
     auto& variables = VariableManager::instance();
     const QVector3D velocityVector = variables.getVarScoped(ProjectName, vectorName).value<QVector3D>();
-    const QString listName = ui->leSelectedTrackingObjectList->text().trimmed();
-    const int publishMs = ui->sbTrackingPublishInterval->value();
-    const int visionStaleMs = ui->sbTrackingVisionStale->value();
-    const int encoderStaleMs = ui->sbTrackingEncoderStale->value();
-    const int frameTimeoutMs = ui->sbTrackingFrameTimeout->value();
-    const int maxFrames = ui->sbTrackingMaxFrames->value();
-    const int maxEncoderReads = ui->sbTrackingMaxEncoderReads->value();
-    const int confirmationFrames = ui->sbTrackingConfirmationFrames->value();
-    const double duplicateRadiusMm = ui->sbTrackingDuplicateRadius->value();
+    const QString listName = m_geometryPage->ui->leSelectedTrackingObjectList->text().trimmed();
+    const int publishMs = m_geometryPage->ui->sbTrackingPublishInterval->value();
+    const int visionStaleMs = m_geometryPage->ui->sbTrackingVisionStale->value();
+    const int encoderStaleMs = m_geometryPage->ui->sbTrackingEncoderStale->value();
+    const int frameTimeoutMs = m_geometryPage->ui->sbTrackingFrameTimeout->value();
+    const int maxFrames = m_geometryPage->ui->sbTrackingMaxFrames->value();
+    const int maxEncoderReads = m_geometryPage->ui->sbTrackingMaxEncoderReads->value();
+    const int confirmationFrames = m_geometryPage->ui->sbTrackingConfirmationFrames->value();
+    const double duplicateRadiusMm = m_geometryPage->ui->sbTrackingDuplicateRadius->value();
 
     QMetaObject::invokeMethod(tracking,
         [tracking, velocityVector, vectorName, listName,
@@ -9078,11 +9079,6 @@ void RobotWindow::SaveTrackingManager()
         {prefix + "DuplicateRadiusMm", duplicateRadiusMm}
     }, VariableManager::Persistence::Persistent);
     VariableManager::instance().scheduleSave();
-}
-
-void RobotWindow::CalculateMappingMatrixTool()
-{
-    ui->pbAddMappingMatrix->setEnabled(m_pointToolController && m_pointToolController->calculateMappingMatrix());
 }
 
 void RobotWindow::CalibrateCameraIntrinsics()
@@ -9132,20 +9128,6 @@ void RobotWindow::CalibrateCameraIntrinsics()
                 .arg(profile.maximumViewErrorPx, 0, 'f', 3));
     }
     disconnect(frameConnection);
-}
-
-void RobotWindow::CalculateTestPoint()
-{
-    ui->leTargetTestPointX->clear();
-    ui->leTargetTestPointY->clear();
-    if (m_pointToolController) {
-        m_pointToolController->calculateTestPoint();
-    }
-}
-
-void RobotWindow::CalculateVector()
-{
-    ui->pbAddVector->setEnabled(m_pointToolController && m_pointToolController->calculateVector());
 }
 
 void RobotWindow::UpdateTestPoint(QVector3D testPoint)
@@ -10032,7 +10014,7 @@ QString RobotWindow::getSelectedDevicePrefix(const QString& deviceType) const
     else if (deviceType == "Detecting")
         deviceName = ui->cbSelectedDetecting->currentText();
     else if (deviceType == "Tracking")
-        deviceName = ui->cbSelectedTracking->currentText();
+        deviceName = m_geometryPage->ui->cbSelectedTracking->currentText();
     else
         deviceName = deviceType;
 

@@ -15,6 +15,10 @@
 
 // Forward declarations
 class RobotWindow;
+namespace Ui
+{
+class GeometryPage;
+}
 
 // Declare cv::Mat as Qt metatype
 Q_DECLARE_METATYPE(cv::Mat)
@@ -31,8 +35,15 @@ class PointToolController : public QObject
     Q_OBJECT
 
 public:
-    explicit PointToolController(RobotWindow* parent = nullptr);
+    explicit PointToolController(RobotWindow* parent = nullptr, Ui::GeometryPage* form = nullptr);
     ~PointToolController() override;
+
+    /**
+     * @brief Connects the page's Solve, Transform Test Point and Calculate
+     * Vector buttons. Each Save button is enabled only after its result
+     * was calculated.
+     */
+    void bindCalculationButtons();
 
     /**
      * @brief Sets the parent RobotWindow instance
@@ -150,6 +161,7 @@ private slots:
 
 private:
     RobotWindow* m_parent;                          ///< Parent window
+    Ui::GeometryPage* m_form;                       ///< Geometry page controls
     PointCalculator* m_calculator;                  ///< Business logic calculator
     CloudPointToolController* m_cloudPointController; ///< Cloud point mapping controller
     QClipboard* m_clipboard;                        ///< System clipboard

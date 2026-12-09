@@ -1,5 +1,7 @@
 #include "RobotWindow.h"
 #include "ui_RobotWindow.h"
+#include "GeometryPage.h"
+#include "ui_GeometryPage.h"
 #include "ExternalDevicePage.h"
 #include "SliderPage.h"
 #include "ui_ExternalDevicePage.h"
@@ -234,7 +236,7 @@ QString RobotWindow::inventoryRemovalBlock(const QString& id) const
 
 void RobotWindow::applyRemovedSerialDevicesToSelectors()
 {
-    for (auto* selector : {ui->cbConveyorLinkToEncoder, ui->cbTrackingEncoderSource}) {
+    for (auto* selector : {ui->cbConveyorLinkToEncoder, m_geometryPage->ui->cbTrackingEncoderSource}) {
         auto* model = qobject_cast<QStandardItemModel*>(selector->model());
         if (!model)
             continue;

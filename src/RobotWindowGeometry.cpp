@@ -1,6 +1,8 @@
 #include "RobotWindow.h"
 #include "FrameTransformEditor.h"
 #include "ui_RobotWindow.h"
+#include "GeometryPage.h"
+#include "ui_GeometryPage.h"
 
 #include <QButtonGroup>
 #include <QFormLayout>
@@ -54,10 +56,10 @@ void RobotWindow::buildGeometryPages()
     auto* shell = new QHBoxLayout;
     shell->setContentsMargins(0, 0, 0, 0);
     shell->setSpacing(9);
-    ui->verticalLayout_14->removeWidget(ui->saPointTool);
-    ui->saPointTool->hide();
-    ui->verticalLayout_14->setContentsMargins(8, 8, 8, 8);
-    ui->verticalLayout_14->addLayout(shell, 1);
+    m_geometryPage->ui->verticalLayout_14->removeWidget(m_geometryPage->ui->saPointTool);
+    m_geometryPage->ui->saPointTool->hide();
+    m_geometryPage->ui->verticalLayout_14->setContentsMargins(8, 8, 8, 8);
+    m_geometryPage->ui->verticalLayout_14->addLayout(shell, 1);
     auto* nav = new QWidget(ui->tPointTool);
     nav->setObjectName(QStringLiteral("geometryNavigation"));
     auto* rail = new QVBoxLayout(nav);
@@ -112,13 +114,13 @@ void RobotWindow::buildGeometryPages()
     };
 
     setupGeometryPointList();
-    ui->gbCameraObject_2->setTitle(tr("Point Lists"));
-    ui->gbCameraCalibration_3->setTitle(tr("Vector from Two Points"));
-    ui->gbCameraObject_4->setTitle(tr("Apply a Saved Transform"));
-    ui->gbCloudPointMapping->setTitle(tr("Interpolated Multi-Point Mapping"));
-    ui->gbCameraCalibration_2->setTitle(tr("2-Point Numeric Transform"));
-    m_geometryPages->addWidget(section(ui->gbCameraObject_2, true));
-    m_geometryPages->addWidget(section(ui->gbCameraCalibration_3));
+    m_geometryPage->ui->gbCameraObject_2->setTitle(tr("Point Lists"));
+    m_geometryPage->ui->gbCameraCalibration_3->setTitle(tr("Vector from Two Points"));
+    m_geometryPage->ui->gbCameraObject_4->setTitle(tr("Apply a Saved Transform"));
+    m_geometryPage->ui->gbCloudPointMapping->setTitle(tr("Interpolated Multi-Point Mapping"));
+    m_geometryPage->ui->gbCameraCalibration_2->setTitle(tr("2-Point Numeric Transform"));
+    m_geometryPages->addWidget(section(m_geometryPage->ui->gbCameraObject_2, true));
+    m_geometryPages->addWidget(section(m_geometryPage->ui->gbCameraCalibration_3));
 
     auto* editor = new FrameTransformEditor;
     auto* scroll = new QScrollArea;
@@ -129,10 +131,10 @@ void RobotWindow::buildGeometryPages()
     connect(editor, &FrameTransformEditor::saveRequested, this,
             [this](const QString& name, const QTransform& transform, const QVariantMap& details) {
         if (saveGeometryVariable("Transforms", name, QVariant::fromValue(transform), details))
-            ui->leTestMatrixName->setText("Geometry.Transforms." + name);
+            m_geometryPage->ui->leTestMatrixName->setText("Geometry.Transforms." + name);
     });
-    m_geometryPages->addWidget(section(ui->gbCameraObject_4));
-    m_geometryPages->addWidget(section(ui->gbCloudPointMapping));
+    m_geometryPages->addWidget(section(m_geometryPage->ui->gbCameraObject_4));
+    m_geometryPages->addWidget(section(m_geometryPage->ui->gbCloudPointMapping));
     connect(m_geometryPages, &QStackedWidget::currentChanged, this, [choices](int index) {
         if (auto* button = choices->button(index)) button->setChecked(true);
     });
@@ -140,76 +142,76 @@ void RobotWindow::buildGeometryPages()
         connect(choices->button(i), &QAbstractButton::clicked, this, [this, i] { m_geometryPages->setCurrentIndex(i); });
     m_geometryPages->setCurrentIndex(2);
 
-    ui->leVectorName->setText(QStringLiteral("TravelVector"));
-    ui->pbAddVector->setText(tr("Save as variable"));
-    ui->pbAddVector->setEnabled(false);
-    for (auto* field : {ui->leVectorPoint1X, ui->leVectorPoint1Y, ui->leVectorPoint1Z,
-                        ui->leVectorPoint2X, ui->leVectorPoint2Y, ui->leVectorPoint2Z, ui->leVectorValue})
-        connect(field, &QLineEdit::textChanged, this, [this] { ui->pbAddVector->setEnabled(false); });
-    connect(ui->pbAddVector, &QPushButton::clicked, this, [this] {
-        const auto name = ui->leVectorName->text().trimmed();
+    m_geometryPage->ui->leVectorName->setText(QStringLiteral("TravelVector"));
+    m_geometryPage->ui->pbAddVector->setText(tr("Save as variable"));
+    m_geometryPage->ui->pbAddVector->setEnabled(false);
+    for (auto* field : {m_geometryPage->ui->leVectorPoint1X, m_geometryPage->ui->leVectorPoint1Y, m_geometryPage->ui->leVectorPoint1Z,
+                        m_geometryPage->ui->leVectorPoint2X, m_geometryPage->ui->leVectorPoint2Y, m_geometryPage->ui->leVectorPoint2Z, m_geometryPage->ui->leVectorValue})
+        connect(field, &QLineEdit::textChanged, this, [this] { m_geometryPage->ui->pbAddVector->setEnabled(false); });
+    connect(m_geometryPage->ui->pbAddVector, &QPushButton::clicked, this, [this] {
+        const auto name = m_geometryPage->ui->leVectorName->text().trimmed();
         if (m_pointToolController && saveGeometryVariable("Vectors", name,
                 QVariant::fromValue(m_pointToolController->vectorDraft())))
-            addSavedName(ui->lwVectorList, QStringLiteral("Geometry.Vectors.") + name);
+            addSavedName(m_geometryPage->ui->lwVectorList, QStringLiteral("Geometry.Vectors.") + name);
     });
 
-    auto* form = qobject_cast<QBoxLayout*>(ui->gbCameraObject_4->layout());
+    auto* form = qobject_cast<QBoxLayout*>(m_geometryPage->ui->gbCameraObject_4->layout());
     if (form) {
         auto* frames = new QLabel;
         frames->setTextFormat(Qt::PlainText);
         form->insertWidget(0, frames);
         const auto refreshFrames = [this, frames] {
             const auto info = VariableManager::instance().getVarScoped(ProjectName,
-                ui->leTestMatrixName->text().trimmed() + ".Frames").toMap();
+                m_geometryPage->ui->leTestMatrixName->text().trimmed() + ".Frames").toMap();
             frames->setText(info.isEmpty() ? QString() : tr("Source: %1 (%2)   Target: %3 (%4)")
                 .arg(info.value("source").toString(), info.value("sourceUnit").toString(),
                      info.value("target").toString(), info.value("targetUnit").toString()));
         };
-        connect(ui->leTestMatrixName, &QLineEdit::textChanged, this, refreshFrames);
+        connect(m_geometryPage->ui->leTestMatrixName, &QLineEdit::textChanged, this, refreshFrames);
         connect(m_geometryPages, &QStackedWidget::currentChanged, this, refreshFrames);
         auto* check = new QHBoxLayout;
-        auto* measuredX = new QLineEdit(ui->gbCameraObject_4);
-        auto* measuredY = new QLineEdit(ui->gbCameraObject_4);
+        auto* measuredX = new QLineEdit(m_geometryPage->ui->gbCameraObject_4);
+        auto* measuredY = new QLineEdit(m_geometryPage->ui->gbCameraObject_4);
         measuredX->setPlaceholderText(tr("Measured target X"));
         measuredY->setPlaceholderText(tr("Measured target Y"));
         measuredX->setAccessibleName(measuredX->placeholderText());
         measuredY->setAccessibleName(measuredY->placeholderText());
-        auto* error = new QLabel(ui->gbCameraObject_4);
+        auto* error = new QLabel(m_geometryPage->ui->gbCameraObject_4);
         check->addWidget(measuredX);
         check->addWidget(measuredY);
         check->addWidget(error, 1);
         form->addLayout(check);
         const auto refresh = [this, measuredX, measuredY, error] {
             bool ax, ay, bx, by;
-            const QPointF mapped(ui->leTargetTestPointX->text().toDouble(&ax), ui->leTargetTestPointY->text().toDouble(&ay));
+            const QPointF mapped(m_geometryPage->ui->leTargetTestPointX->text().toDouble(&ax), m_geometryPage->ui->leTargetTestPointY->text().toDouble(&ay));
             const QPointF measured(measuredX->text().toDouble(&bx), measuredY->text().toDouble(&by));
             error->setText(ax && ay && bx && by && std::isfinite(measured.x()) && std::isfinite(measured.y())
                 ? tr("XY error: %1").arg(QLineF(mapped, measured).length(), 0, 'g', 8) : QString());
         };
-        for (auto* field : {measuredX, measuredY, ui->leTargetTestPointX, ui->leTargetTestPointY})
+        for (auto* field : {measuredX, measuredY, m_geometryPage->ui->leTargetTestPointX, m_geometryPage->ui->leTargetTestPointY})
             connect(field, &QLineEdit::textChanged, this, refresh);
-        ui->leTargetTestPointX->setReadOnly(true);
-        ui->leTargetTestPointY->setReadOnly(true);
-        for (auto* input : {ui->leTestMatrixName, ui->leTestPointX, ui->leTestPointY})
+        m_geometryPage->ui->leTargetTestPointX->setReadOnly(true);
+        m_geometryPage->ui->leTargetTestPointY->setReadOnly(true);
+        for (auto* input : {m_geometryPage->ui->leTestMatrixName, m_geometryPage->ui->leTestPointX, m_geometryPage->ui->leTestPointY})
             connect(input, &QLineEdit::textChanged, this, [this] {
-                ui->leTargetTestPointX->clear();
-                ui->leTargetTestPointY->clear();
+                m_geometryPage->ui->leTargetTestPointX->clear();
+                m_geometryPage->ui->leTargetTestPointY->clear();
             });
     }
 }
 
 void RobotWindow::setupGeometryPointList()
 {
-    auto* group = ui->gbCameraObject_2;
+    auto* group = m_geometryPage->ui->gbCameraObject_2;
     auto* root = qobject_cast<QBoxLayout*>(group->layout());
     if (!root) return;
     auto* controls = new QWidget(group);
     auto* grid = new QGridLayout(controls);
     grid->setContentsMargins(0, 0, 0, 0);
     grid->addWidget(new QLabel(tr("List name"), controls), 0, 0);
-    grid->addWidget(ui->leObjectListName, 0, 1, 1, 3);
-    ui->leObjectListName->setText(QStringLiteral("Points"));
-    const std::array<QLineEdit*, 3> fields{ui->leObjectX, ui->leObjectY, ui->leObjectZ};
+    grid->addWidget(m_geometryPage->ui->leObjectListName, 0, 1, 1, 3);
+    m_geometryPage->ui->leObjectListName->setText(QStringLiteral("Points"));
+    const std::array<QLineEdit*, 3> fields{m_geometryPage->ui->leObjectX, m_geometryPage->ui->leObjectY, m_geometryPage->ui->leObjectZ};
     const QStringList axes{tr("X (mm)"), tr("Y (mm)"), tr("Z (mm)")};
     for (int i = 0; i < 3; ++i) {
         fields[i]->setPlaceholderText(axes[i]);
@@ -220,9 +222,9 @@ void RobotWindow::setupGeometryPointList()
     auto* update = new QPushButton(tr("Update selected"), controls);
     grid->addWidget(usePosition, 2, 0, 1, 2);
     grid->addWidget(update, 2, 2);
-    grid->addWidget(ui->pbAddVariablePoint, 2, 3);
-    ui->pbAddVariablePoint->setText(tr("Append point"));
-    ui->pbAddVariablePoint->setMinimumWidth(0);
+    grid->addWidget(m_geometryPage->ui->pbAddVariablePoint, 2, 3);
+    m_geometryPage->ui->pbAddVariablePoint->setText(tr("Append point"));
+    m_geometryPage->ui->pbAddVariablePoint->setMinimumWidth(0);
     // Only the replacement controls and table remain visible in this group.
     for (int i = 0; i < root->count(); ++i)
         if (auto* child = root->itemAt(i)->widget()) child->hide();
@@ -237,9 +239,9 @@ void RobotWindow::setupGeometryPointList()
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
     table->setAlternatingRowColors(true);
     root->addWidget(table, 1);
-    const auto prefix = [this] { return QStringLiteral("Geometry.Points.") + ui->leObjectListName->text().trimmed(); };
+    const auto prefix = [this] { return QStringLiteral("Geometry.Points.") + m_geometryPage->ui->leObjectListName->text().trimmed(); };
     const auto refresh = [this, table, update, prefix] {
-        const auto name = ui->leObjectListName->text().trimmed();
+        const auto name = m_geometryPage->ui->leObjectListName->text().trimmed();
         const auto values = validName(name)
             ? VariableManager::instance().readGroupScoped(ProjectName, prefix()) : QHash<QString,QVariant>();
         const int count = qBound(0, values.value("Count").toInt(), 1000);
@@ -251,10 +253,10 @@ void RobotWindow::setupGeometryPointList()
             for (const auto* axis : {"X", "Y", "Z"})
                 table->setItem(row, col++, new QTableWidgetItem(values.value(QString::number(row) + '.' + axis).toString()));
         }
-        ui->pbAddVariablePoint->setEnabled(validName(name) && count < 1000);
+        m_geometryPage->ui->pbAddVariablePoint->setEnabled(validName(name) && count < 1000);
         update->setEnabled(false);
     };
-    connect(ui->leObjectListName, &QLineEdit::textChanged, this, refresh);
+    connect(m_geometryPage->ui->leObjectListName, &QLineEdit::textChanged, this, refresh);
     connect(table, &QTableWidget::itemSelectionChanged, this, [table, update, fields] {
         const bool selected = !table->selectedItems().isEmpty();
         update->setEnabled(selected);
@@ -266,7 +268,7 @@ void RobotWindow::setupGeometryPointList()
         if (m_pointToolController) m_pointToolController->setCurrentRobotPosition(fields[0], fields[1], fields[2]);
     });
     const auto write = [this, table, fields, prefix, refresh](bool append) {
-        if (!validName(ui->leObjectListName->text().trimmed())) return;
+        if (!validName(m_geometryPage->ui->leObjectListName->text().trimmed())) return;
         const int count = table->rowCount();
         if (append ? count >= 1000 : table->selectedItems().isEmpty()) return;
         const int row = append ? count : table->currentRow();
@@ -289,7 +291,7 @@ void RobotWindow::setupGeometryPointList()
         refresh();
         table->selectRow(row);
     };
-    connect(ui->pbAddVariablePoint, &QPushButton::clicked, this, [write] { write(true); });
+    connect(m_geometryPage->ui->pbAddVariablePoint, &QPushButton::clicked, this, [write] { write(true); });
     connect(update, &QPushButton::clicked, this, [write] { write(false); });
     refresh();
 }

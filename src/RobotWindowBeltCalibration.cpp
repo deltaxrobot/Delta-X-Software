@@ -6,6 +6,8 @@
 #include "HomographyImageView.h"
 #include "UiTheme.h"
 #include "ui_RobotWindow.h"
+#include "GeometryPage.h"
+#include "ui_GeometryPage.h"
 
 #include <QDialogButtonBox>
 #include <QDoubleValidator>
@@ -192,13 +194,13 @@ void RobotWindow::setTrackingEncoder(int target, const QString& encoder)
         tracking->SetVirtualEncoderVelocity(speed);
         tracking->SetEncoderSourceType(type);
     }, Qt::QueuedConnection);
-    if (ui->cbSelectedTracking->currentIndex() == target) {
-        const QSignalBlocker block(ui->cbTrackingEncoderSource);
-        const int cameraIndex = ui->cbTrackingEncoderSource->findData(encoder);
+    if (m_geometryPage->ui->cbSelectedTracking->currentIndex() == target) {
+        const QSignalBlocker block(m_geometryPage->ui->cbTrackingEncoderSource);
+        const int cameraIndex = m_geometryPage->ui->cbTrackingEncoderSource->findData(encoder);
         if (cameraIndex >= 0)
-            ui->cbTrackingEncoderSource->setCurrentIndex(cameraIndex);
+            m_geometryPage->ui->cbTrackingEncoderSource->setCurrentIndex(cameraIndex);
         else
-            ui->cbTrackingEncoderSource->setCurrentText(encoder);
+            m_geometryPage->ui->cbTrackingEncoderSource->setCurrentText(encoder);
     }
     refreshSceneTracking();
 }
@@ -215,8 +217,8 @@ void RobotWindow::refreshBeltTrackingControls()
     const bool camera = usesCameraMotion(target);
     const QSignalBlocker block(m_beltEncoder);
     m_beltEncoder->clear();
-    for (int i = 0; i < ui->cbTrackingEncoderSource->count(); ++i) {
-        const QString id = ui->cbTrackingEncoderSource->itemText(i);
+    for (int i = 0; i < m_geometryPage->ui->cbTrackingEncoderSource->count(); ++i) {
+        const QString id = m_geometryPage->ui->cbTrackingEncoderSource->itemText(i);
         bool valid = false;
         const int index = id.mid(7).toInt(&valid);
         if (id.startsWith(QStringLiteral("encoder")) && valid)

@@ -34,6 +34,7 @@ SUBDIRS += \
     xy_calibration_editor \
     program_find_bar \
     device_pages \
+    geometry_page \
     external_vision_process \
     socket_vision_protocol \
     gscript_runtime \
@@ -73,6 +74,7 @@ detector_tools_dialog.file = $$PWD/detector_tools_dialog/detector_tools_dialog.p
 xy_calibration_editor.file = $$PWD/xy_calibration_editor/xy_calibration_editor.pro
 program_find_bar.file = $$PWD/program_find_bar/program_find_bar.pro
 device_pages.file = $$PWD/device_pages/device_pages.pro
+geometry_page.file = $$PWD/geometry_page/geometry_page.pro
 external_vision_process.file = $$PWD/external_vision_process/external_vision_process.pro
 socket_vision_protocol.file = $$PWD/socket_vision_protocol/socket_vision_protocol.pro
 gscript_runtime.file = $$PWD/gscript_runtime/gscript_runtime.pro

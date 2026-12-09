@@ -219,3 +219,13 @@ sends its text and is then cleared, and that the receive view starts again
 after 50 lines. The commands these fields send (`M320` to `M323` and the raw
 external device text) are checked in `cli_integration` with a signal spy. No
 device is connected.
+
+## Geometry page suite
+
+`python tools/run-tests.py --test geometry_page` builds the **Geometry** page
+from `ui/GeometryPage.ui`. It checks the control names that the interpolated
+mapping controller looks up, the form margins, and that the tracking manager
+and interpolated mapping group boxes show and hide their frames.
+`cli_integration` checks that **Calculate Scaled Vector** and **Solve
+Similarity Transform** read and write the fields of this page, and that each
+Save button is enabled only after its result was calculated.

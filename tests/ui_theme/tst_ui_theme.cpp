@@ -26,6 +26,7 @@
 #include "UiTheme.h"
 #include "DrawingPage.h"
 #include "ExternalDevicePage.h"
+#include "GeometryPage.h"
 #include "SliderPage.h"
 #include <QSslSocket>
 #include <QXmlStreamReader>
@@ -1089,6 +1090,7 @@ class UiThemeTest : public QObject
         ui.setupUi(&window);
         new SliderPage(ui.SliderTab);
         new ExternalDevicePage(ui.MCUTab);
+        new GeometryPage(ui.tPointTool);
         UiTheme::prepareForm(&window, {ui.wConveyorCanvas});
         DrawingExporter drawing(&window);
         auto* drawingLayout = new QVBoxLayout(ui.tDrawing);

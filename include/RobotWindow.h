@@ -131,6 +131,7 @@ class QTabBar;
 struct ActivityEntry;
 class DevicePillBar;
 class ExternalDevicePage;
+class GeometryPage;
 class SliderPage;
 
 namespace Ui {
@@ -276,6 +277,7 @@ public:
     Ui::RobotWindow *ui;
     SliderPage* m_sliderPage = nullptr;
     ExternalDevicePage* m_externalDevicePage = nullptr;
+    GeometryPage* m_geometryPage = nullptr;
 
 public slots:
     // ========== EXTERNAL CONTROL SLOTS ==========
@@ -443,10 +445,7 @@ public slots:
     void ClearAllTrackedObjects();
 
     // ========== POINT TOOL SLOTS ==========
-    void CalculateMappingMatrixTool();
     void CalibrateCameraIntrinsics();
-    void CalculateTestPoint();
-    void CalculateVector();
     void UpdateTestPoint(QVector3D testPoint);
     void MoveTestTrackingPoint();
 

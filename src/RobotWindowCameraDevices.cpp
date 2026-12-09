@@ -8,6 +8,8 @@
 #include "RobotWindow.h"
 #include "UiTheme.h"
 #include "ui_RobotWindow.h"
+#include "GeometryPage.h"
+#include "ui_GeometryPage.h"
 
 #include <QDoubleSpinBox>
 #include <QFormLayout>
@@ -494,12 +496,12 @@ void RobotWindow::setupCameraDevices(QMenu* menu)
         refreshDetectorTrackingTargets();
     });
     auto* calibrationRow = new QHBoxLayout;
-    m_calibrationCamera = new QLabel(ui->fPointTool);
+    m_calibrationCamera = new QLabel(m_geometryPage->ui->fPointTool);
     m_calibrationCamera->setObjectName("calibrationCamera");
     calibrationRow->addWidget(m_calibrationCamera, 1);
     calibrationRow->addWidget(ui->pbIntrinsicCalibration);
     ui->pbIntrinsicCalibration->setText(tr("Lens calibration"));
-    qobject_cast<QVBoxLayout*>(ui->fPointTool->layout())->insertLayout(1, calibrationRow);
+    qobject_cast<QVBoxLayout*>(m_geometryPage->ui->fPointTool->layout())->insertLayout(1, calibrationRow);
     setupDetectorWorkspace(runControls);
     connect(m_detectorCamera, &QComboBox::currentIndexChanged, this,
             [this]
