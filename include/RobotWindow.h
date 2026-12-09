@@ -6,6 +6,7 @@ class ExternalVisionProcess;
 
 // ========== SYSTEM INCLUDES ==========
 class MouseJogPanel;
+class XYCalibrationEditor;
 
 #include <stdio.h>
 #include <optional>
@@ -671,25 +672,11 @@ private:
     QStackedWidget* m_geometryPages = nullptr;
     bool saveGeometryVariable(const QString& category, const QString& name, const QVariant& value,
                               const QVariantMap& details = {});
-    class HomographyEditorState;
     QStackedWidget* m_visionWorkspace = nullptr;
-    HomographyEditorState* createHomographyEditor(QWidget* pane, QComboBox* method);
     void closeDetectorXYCalibration();
-    bool mappingInputAvailable(const HomographyEditorState* editor) const;
-    bool mappingFrameIsCurrent(const HomographyEditorState* editor) const;
-    void restoreCalibrationPreview(HomographyEditorState* editor);
-    void captureGeometryImage(HomographyEditorState* editor);
-    void solveGeometryDraft(HomographyEditorState* editor);
-    bool restoreGeometryInputs(HomographyEditorState* editor);
-    void refreshGeometryCheck(HomographyEditorState* editor);
-    void applyGeometryMapping(HomographyEditorState* editor);
     void refreshHomographyEditor();
-    void refreshMappingEditor(HomographyEditorState* editor);
     void clearHomographyImage();
-    void resetHomographyDraft(HomographyEditorState* editor);
-    void selectHomographyReference(HomographyEditorState* editor, int index);
-    void showHomographyVerification(HomographyEditorState* editor, const QPointF& pixel);
-    HomographyEditorState* m_detectorXYEditor = nullptr;
+    XYCalibrationEditor* m_detectorXYEditor = nullptr;
     void setupProgressiveDisclosure();
     void setupDetectorWorkspace(QWidget* toolbar);
     void setupReadXY(QWidget* overlay);

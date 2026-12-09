@@ -52,6 +52,7 @@ TEST_PROJECTS = (
     TestProject("calibration_core", "tst_calibration_core", "tests/calibration_core/calibration_core.pro"),
     TestProject("lens_calibration", "tst_lens_calibration", "tests/lens_calibration/lens_calibration.pro"),
     TestProject("detector_tools_dialog", "tst_detector_tools_dialog", "tests/detector_tools_dialog/detector_tools_dialog.pro"),
+    TestProject("xy_calibration_editor", "tst_xy_calibration_editor", "tests/xy_calibration_editor/xy_calibration_editor.pro"),
     TestProject("external_vision_process", "tst_external_vision_process", "tests/external_vision_process/external_vision_process.pro"),
     TestProject(
         "socket_vision_protocol",

@@ -71,6 +71,14 @@ that removed IDs are not reused, that a pick ROI that cannot be mapped blocks
 saving, and that everything is disabled once the camera is no longer the one
 the editor opened for.
 
+The `xy_calibration_editor` suite drives the **Calibrate XY** editor with a
+fake camera, robot and scene: it waits for the image it asked for, gives up
+when the input changes or no image comes, needs four pairs for the planar
+mapping and two for the similarity, saves the points and the check mark,
+brings saved points back on the first frame, reads the robot position only into
+the point that was selected when the read was sent, and keeps the editor open
+when the scene refuses the mapping. Reading the position never moves the robot.
+
 The `external_vision_process` suite starts a small Python script in place of an
 external vision detector. It checks the arguments and environment the detector
 receives (project, image source, model path, object size, `PYTHONPATH`), that

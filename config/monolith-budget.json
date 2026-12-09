@@ -7,14 +7,14 @@
       "files": [
         "src/RobotWindow*.cpp"
       ],
-      "maxLines": 16392
+      "maxLines": 15708
     },
     {
       "name": "RobotWindow header",
       "files": [
         "include/RobotWindow.h"
       ],
-      "maxLines": 932
+      "maxLines": 919
     },
     {
       "name": "GcodeScript source",
