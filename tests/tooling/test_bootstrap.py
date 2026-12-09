@@ -39,10 +39,10 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn("Qt", hint)
         self.assertTrue("install" in hint.lower() or "Visual Studio" in hint)
 
-    def test_homebrew_opencv_4_is_preferred_over_opencv_5(self) -> None:
+    def find_homebrew_opencv(self, installed: dict[str, str]):
         with tempfile.TemporaryDirectory() as directory:
             prefixes = {}
-            for formula, version in (("opencv@4", "4.13.0"), ("opencv", "5.1.0")):
+            for formula, version in installed.items():
                 prefix = Path(directory) / formula
                 config = prefix / f"lib/cmake/opencv{version[0]}"
                 config.mkdir(parents=True)
@@ -59,13 +59,43 @@ class BootstrapTests(unittest.TestCase):
             with mock.patch.object(bootstrap.sys, "platform", "darwin"), \
                     mock.patch.object(bootstrap.os, "name", "posix"), \
                     mock.patch.dict(bootstrap.os.environ, {}, clear=False), \
-                    mock.patch.object(bootstrap, "executable", lambda name, env=None: f"/bin/{name}"), \
+                    mock.patch.object(bootstrap, "executable",
+                                      lambda name, env=None: f"/bin/{name}" if name == "brew" else None), \
                     mock.patch.object(bootstrap, "capture", brew):
                 bootstrap.os.environ.pop("OpenCV_DIR", None)
                 found = bootstrap.find_opencv(None, Path(directory))
+                return found, {formula: prefix.resolve() for formula, prefix in prefixes.items()}
+
+    def test_homebrew_opencv_5_is_preferred_over_opencv_4(self) -> None:
+        found, prefixes = self.find_homebrew_opencv({"opencv@4": "4.13.0", "opencv": "5.1.0"})
+        self.assertIsNotNone(found)
+        self.assertEqual(found.version[0], 5)
+        self.assertIn(prefixes["opencv"], found.cmake_dir.parents)
+
+    def test_homebrew_opencv_4_alone_is_still_found(self) -> None:
+        found, prefixes = self.find_homebrew_opencv({"opencv@4": "4.13.0"})
         self.assertIsNotNone(found)
         self.assertEqual(found.version[0], 4)
-        self.assertIn("opencv@4", str(found.cmake_dir))
+        self.assertIn(prefixes["opencv@4"], found.cmake_dir.parents)
+
+    def test_pkg_config_opencv5_is_found(self) -> None:
+        def pkg_config(command: list[str], env=None):
+            found = command[-1] == "opencv5"
+            return subprocess.CompletedProcess(command, 0 if found else 1,
+                                               "5.1.0\n" if found else "", "")
+
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(bootstrap.sys, "platform", "linux"), \
+                mock.patch.object(bootstrap.os, "name", "posix"), \
+                mock.patch.dict(bootstrap.os.environ, {}, clear=False), \
+                mock.patch.object(bootstrap, "executable",
+                                  lambda name, env=None: "/bin/pkg-config" if name == "pkg-config" else None), \
+                mock.patch.object(bootstrap, "capture", pkg_config):
+            bootstrap.os.environ.pop("OpenCV_DIR", None)
+            found = bootstrap.find_opencv(None, Path(directory))
+        self.assertIsNotNone(found)
+        self.assertEqual(found.version[0], 5)
+        self.assertEqual(found.description, "pkg-config:opencv5")
 
 
 if __name__ == "__main__":

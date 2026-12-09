@@ -48,6 +48,9 @@ semantic versioning after the first governed public release.
 
 ### Fixed
 
+- The application builds against OpenCV 5 again, so on macOS
+  `brew install opencv` works. Lens calibration and the dataset image filter
+  had stopped compiling with it. OpenCV 4 is still supported.
 - Closing a project window no longer crashes the application now and then.
   While the worker threads were stopped, a worker that its thread had just
   deleted could be read again. It happened most often on a busy computer.

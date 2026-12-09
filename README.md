@@ -85,14 +85,14 @@ planning, a two-command transmission window, and an ordered-path API.
 ### Ubuntu Linux
 - Ubuntu 22.04 or newer
 - GCC with C++17 support, CMake 3.21+, and Ninja
-- Qt 6.2+ development packages and OpenCV 4 development packages
+- Qt 6.2+ development packages and OpenCV 4 or 5 development packages
 
 ### macOS
 - macOS 13 Ventura or newer (Intel or Apple Silicon)
 - Xcode Command Line Tools (`xcode-select --install`)
 - Qt 6.2+ (clang_64) with Qt Serial Port, Qt Multimedia, Qt SVG, and Qt SVG
   Widgets components.
-- OpenCV 4.x (`brew install opencv@4`; Homebrew's `opencv` is OpenCV 5).
+- OpenCV 4 or 5 (`brew install opencv`).
 
 ### Common
 - Python 3.10+ (for external scripts and YOLO integration)

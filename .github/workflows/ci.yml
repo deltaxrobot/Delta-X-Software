@@ -117,15 +117,13 @@ jobs:
           cache: true
           setup-python: false
 
-      # Homebrew's opencv formula is OpenCV 5, which the code has not been
-      # ported to yet. Releases use OpenCV 4, so CI does too.
       - name: Install OpenCV and build tools
-        run: brew install ninja opencv@4
+        run: brew install ninja opencv
 
       - name: Export Homebrew OpenCV discovery
         run: |
-          echo "OpenCV_DIR=$(brew --prefix opencv@4)" >> "$GITHUB_ENV"
-          echo "PKG_CONFIG_PATH=$(brew --prefix opencv@4)/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
+          echo "OpenCV_DIR=$(brew --prefix opencv)" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$(brew --prefix opencv)/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> "$GITHUB_ENV"
 
       - name: Check motion simulation before the full build
         env:

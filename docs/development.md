@@ -56,7 +56,7 @@ legacy kits.
 
 - C++17 compiler
 - Qt 6.2+ with Serial Port, Multimedia, SVG/SVG Widgets, Network, and Concurrent
-- OpenCV 4
+- OpenCV 4 or 5
 - Python 3.10+
 
 `cmake/DeltaXOpenCV.cmake` is the CMake discovery point. Set `OpenCV_DIR` for a

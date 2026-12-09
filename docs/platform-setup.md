@@ -146,7 +146,7 @@ reviewed udev rules with the exact robot, encoder, and camera vendor/product IDs
 instead of broad device permissions.
 
 Other Linux distributions can build the same CMake project when they provide a
-C++17 compiler, CMake 3.21+, Ninja, Qt 6.2+ development modules, OpenCV 4
+C++17 compiler, CMake 3.21+, Ninja, Qt 6.2+ development modules, OpenCV 4 or 5
 development files, Python 3.10+, and `pkg-config`. Ubuntu is the Linux reference
 environment validated by CI.
 
@@ -156,14 +156,14 @@ Install Xcode Command Line Tools and Homebrew dependencies:
 
 ```bash
 xcode-select --install
-brew install cmake ninja qt opencv@4 python
+brew install cmake ninja qt opencv python
 ```
 
-Install `opencv@4`, not `opencv`: Homebrew's `opencv` is OpenCV 5, which the
-application does not build against yet. The bootstrap tool asks Homebrew for the
-Qt and OpenCV prefixes, so keg-only Qt and OpenCV installations do not need to
-be added globally to `PATH`. An installation from
-the Qt online installer can be selected explicitly:
+Homebrew's `opencv` is OpenCV 5. The application also builds against OpenCV 4,
+so an existing `opencv@4` installation keeps working. The bootstrap tool asks
+Homebrew for the Qt and OpenCV prefixes, so keg-only Qt and OpenCV installations
+do not need to be added globally to `PATH`. An installation from the Qt online
+installer can be selected explicitly:
 
 ```bash
 python3 tools/bootstrap.py all --qt-root "$HOME/Qt/6.11.2/macos"
@@ -211,7 +211,7 @@ python tools/bootstrap.py doctor --qt-root /path/to/Qt/6.x/<desktop-kit>
 
 ### OpenCV is installed but not found
 
-On Linux/macOS, verify `pkg-config --modversion opencv4`. Set `PKG_CONFIG_PATH`
+On Linux/macOS, verify `pkg-config --modversion opencv5` (or `opencv4`). Set `PKG_CONFIG_PATH`
 when the package is in a non-standard prefix. For CMake packages, pass the
 directory containing `OpenCVConfig.cmake`:
 

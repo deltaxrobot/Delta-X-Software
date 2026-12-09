@@ -29,7 +29,7 @@ namespace {
 bool matchesEmptyBelt(const cv::Mat& delta, const cv::Mat& reference)
 {
     cv::Mat light;
-    const cv::Mat meanChannels = (cv::Mat_<float>(1, 3) << 1.f/3, 1.f/3, 1.f/3);
+    const cv::Mat meanChannels(1, 3, CV_32F, cv::Scalar::all(1. / 3.));
     cv::transform(delta, light, meanChannels);
     cv::GaussianBlur(light, light, {}, 8.);
     cv::max(light, -35., light);

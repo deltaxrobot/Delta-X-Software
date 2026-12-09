@@ -264,8 +264,8 @@ def find_opencv(explicit: Path | None, repo_root: Path) -> OpenCvInstallation | 
     if os.name == "nt":
         roots.extend(sorted(repo_root.glob("build/dependencies/opencv-*/opencv/build"), reverse=True))
     elif sys.platform == "darwin" and executable("brew"):
-        # Homebrew's opencv formula is OpenCV 5; the code builds against 4.
-        for formula in ("opencv@4", "opencv"):
+        # opencv is OpenCV 5; opencv@4 is still used on machines set up for 4.
+        for formula in ("opencv", "opencv@4"):
             result = capture(["brew", "--prefix", formula])
             if result.returncode == 0 and result.stdout.strip():
                 roots.append(Path(result.stdout.strip()))
@@ -283,10 +283,11 @@ def find_opencv(explicit: Path | None, repo_root: Path) -> OpenCvInstallation | 
 
     pkg_config = executable("pkg-config")
     if pkg_config:
-        result = capture([pkg_config, "--modversion", "opencv4"])
-        version = parse_version(result.stdout)
-        if result.returncode == 0 and version:
-            return OpenCvInstallation(None, version, "pkg-config:opencv4")
+        for package in ("opencv5", "opencv4"):
+            result = capture([pkg_config, "--modversion", package])
+            version = parse_version(result.stdout)
+            if result.returncode == 0 and version:
+                return OpenCvInstallation(None, version, f"pkg-config:{package}")
     return None
 
 
@@ -319,7 +320,7 @@ def dependency_hint() -> str:
     if sys.platform == "darwin":
         return (
             "Run 'xcode-select --install', install Homebrew, then install Qt and OpenCV with "
-            "'brew install cmake ninja qt opencv@4 python'."
+            "'brew install cmake ninja qt opencv python'."
         )
     return (
         "Install Qt 6.2+ and the build dependencies on Ubuntu 22.04+: "
@@ -361,7 +362,7 @@ def collect_dependencies(
 
 def print_doctor(dependencies: list[Dependency]) -> bool:
     print(f"Delta X platform: {platform.system()} {platform.machine()}")
-    print(f"Minimum versions: CMake {version_text(MINIMUM_CMAKE)}, Qt {version_text(MINIMUM_QT)}, OpenCV 4+")
+    print(f"Minimum versions: CMake {version_text(MINIMUM_CMAKE)}, Qt {version_text(MINIMUM_QT)}, OpenCV 4 or 5")
     print()
     for item in dependencies:
         print(f"[{'OK' if item.available else 'MISSING'}] {item.name}: {item.detail}")
