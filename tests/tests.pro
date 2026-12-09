@@ -28,6 +28,7 @@ SUBDIRS += \
     filter_worker \
     calibration_core \
     lens_calibration \
+    detector_tools_dialog \
     external_vision_process \
     socket_vision_protocol \
     gscript_runtime \
@@ -61,6 +62,7 @@ vision_workflow.file = $$PWD/vision_workflow/vision_workflow.pro
 filter_worker.file = $$PWD/filter_worker/filter_worker.pro
 calibration_core.file = $$PWD/calibration_core/calibration_core.pro
 lens_calibration.file = $$PWD/lens_calibration/lens_calibration.pro
+detector_tools_dialog.file = $$PWD/detector_tools_dialog/detector_tools_dialog.pro
 external_vision_process.file = $$PWD/external_vision_process/external_vision_process.pro
 socket_vision_protocol.file = $$PWD/socket_vision_protocol/socket_vision_protocol.pro
 gscript_runtime.file = $$PWD/gscript_runtime/gscript_runtime.pro

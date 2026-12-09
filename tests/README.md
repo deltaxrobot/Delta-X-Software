@@ -63,6 +63,14 @@ once views are kept, and that eight views solve the focal length and reach the
 caller. A camera change before **Calculate and apply** closes the dialog
 without applying.
 
+The `detector_tools_dialog` suite drives the **Detector Tools** editor with a
+fake camera and a drawn scene: it waits for the image it asked for and ignores
+others, gives up after the capture timeout, adds a tool, samples a red disc,
+tests the tools (two discs found), and checks which method needs which fields,
+that removed IDs are not reused, that a pick ROI that cannot be mapped blocks
+saving, and that everything is disabled once the camera is no longer the one
+the editor opened for.
+
 The `external_vision_process` suite starts a small Python script in place of an
 external vision detector. It checks the arguments and environment the detector
 receives (project, image source, model path, object size, `PYTHONPATH`), that

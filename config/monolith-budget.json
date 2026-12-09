@@ -7,7 +7,7 @@
       "files": [
         "src/RobotWindow*.cpp"
       ],
-      "maxLines": 16716
+      "maxLines": 16392
     },
     {
       "name": "RobotWindow header",
