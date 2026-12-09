@@ -15,21 +15,14 @@ Index scan(const QStringList& lines)
         if (line.isEmpty() || line.startsWith(';'))
             continue;
 
-        line = GScriptSyntax::stripComment(line).trimmed();
+        // Drop the comment and a line number such as N10, as the runtime does.
+        line = GScriptSyntax::withoutLineNumber(GScriptSyntax::stripComment(line));
 
         QStringList tokens = line.split(' ', Qt::SkipEmptyParts);
         if (tokens.isEmpty())
             continue;
 
-        QString firstToken = tokens[0].toUpper();
-        // Skip line numbers like N10
-        if (firstToken.startsWith("N") && firstToken.length() > 1)
-        {
-            if (tokens.size() > 1)
-                firstToken = tokens[1].toUpper();
-            else
-                continue;
-        }
+        const QString firstToken = tokens[0].toUpper();
 
         if (firstToken == "FUNCTION")
         {

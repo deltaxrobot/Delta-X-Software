@@ -68,18 +68,16 @@ private slots:
         QVERIFY(index.labels.isEmpty());
     }
 
-    // Known issue, kept as it was: after a line number the scan finds the
-    // command but takes the command word itself as the name, so GOTO END
-    // cannot find "N40 LABEL end". The G-Script analyzer strips the number.
-    void lineNumberedDefinitionsKeepTheCommandWordAsName()
+    void lineNumbersDoNotHideTheName()
     {
         const auto index = GScriptProgramIndex::scan(
-            {"N40 LABEL end", "N50 FUNCTION numbered(#v)", "N60 ENDFUNCTION"});
-        QCOMPARE(index.labels.keys(), QStringList{"LABEL"});
-        QCOMPARE(index.labels.value("LABEL"), 0);
-        QCOMPARE(index.functions.keys(), QStringList{"FUNCTION"});
-        QCOMPARE(index.functions.value("FUNCTION").parameters, QStringList{"v"});
-        QCOMPARE(index.functions.value("FUNCTION").endLine, 2);
+            {"N40 LABEL end", "n50 FUNCTION numbered(#v)", "N60 ENDFUNCTION", "NEXT LABEL x"});
+        QCOMPARE(index.labels.keys(), QStringList{"END"});
+        QCOMPARE(index.labels.value("END"), 0);
+        QCOMPARE(index.functions.keys(), QStringList{"NUMBERED"});
+        QCOMPARE(index.functions.value("NUMBERED").parameters, QStringList{"v"});
+        QCOMPARE(index.functions.value("NUMBERED").startLine, 1);
+        QCOMPARE(index.functions.value("NUMBERED").endLine, 2);
     }
 };
 

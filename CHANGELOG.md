@@ -53,6 +53,13 @@ semantic versioning after the first governed public release.
   `#PickPoint = (...)`.
 - A position variable name typed without `#` now gets one in the program, so
   the declaration matches the variable the program reads.
+- A `LABEL` or `FUNCTION` line that starts with a line number, such as
+  `N40 LABEL Ahead` or `N70 FUNCTION Mark(#value)`, is now found. Before,
+  `JUMP Ahead` went on with the next line instead of jumping, and a call to
+  `Mark()` stopped the program with "Undefined function call", although the
+  syntax check accepted the program.
+  A line that starts with a word beginning with N, such as `NEXT LABEL x`, is
+  no longer taken for a numbered line.
 
 ## [2.3.2] - 2026-12-05
 

@@ -131,6 +131,7 @@ private slots:
     void correlatedAreaQueryRejectsStoppedRunSnapshot();
     void legacyReturnRestoresCallerBlocks_data();
     void legacyReturnRestoresCallerBlocks();
+    void numberedLabelsAndFunctionsAreFound();
     void legacyCallsKeepLoopControlInsideInvocation_data();
     void legacyCallsKeepLoopControlInsideInvocation();
     void nestedLegacyReturnsAndDepthLimit();
@@ -637,6 +638,27 @@ void GScriptRuntimeTest::legacyReturnRestoresCallerBlocks()
     script.ExecuteGcode(inlineDefinition, GcodeScript::BEGIN);
     QTRY_COMPARE(script.State(), GcodeScript::ExecutionState::Completed);
     QCOMPARE(VariableManager::instance().getVarScoped(scope, "Calls").toInt(), 2);
+    QCOMPARE(VariableManager::instance().getVarScoped(scope, "Done").toInt(), 1);
+}
+
+void GScriptRuntimeTest::numberedLabelsAndFunctionsAreFound()
+{
+    // A line number in front of LABEL or FUNCTION must not hide the name.
+    const QString source = QStringLiteral(
+        "#Skipped = 0\n#Marked = 0\nJUMP Ahead\n#Skipped = 1\nN40 LABEL Ahead\n"
+        "Mark(7)\n#Done = 1\nN70 FUNCTION Mark(#value)\n#Marked = #value\nN90 ENDFUNCTION\n");
+    QVERIFY(!GScriptAnalyzer::analyze(source).hasErrors());
+    GcodeScript script;
+    script.ProjectName = scope;
+    script.ID = "numbered_definitions";
+    script.ExecuteGcode(source, GcodeScript::BEGIN);
+    QTRY_VERIFY(script.State() == GcodeScript::ExecutionState::Completed ||
+                script.State() == GcodeScript::ExecutionState::Faulted);
+    QCOMPARE(VariableManager::instance().getVarScoped(scope, "GScript.numbered_definitions.LastError").toString(),
+             QString());
+    QCOMPARE(script.State(), GcodeScript::ExecutionState::Completed);
+    QCOMPARE(VariableManager::instance().getVarScoped(scope, "Skipped").toInt(), 0);
+    QCOMPARE(VariableManager::instance().getVarScoped(scope, "Marked").toInt(), 7);
     QCOMPARE(VariableManager::instance().getVarScoped(scope, "Done").toInt(), 1);
 }
 
