@@ -13,6 +13,7 @@
 #include "DevicePillBar.h"
 #include "DrawingExporter.h"
 #include "GcodeHighlighter.h"
+#include <QPlainTextEdit>
 #include "GScriptVariableInspector.h"
 #include "ModernDialog.h"
 #include "PhoneCameraDialog.h"
@@ -862,23 +863,29 @@ class UiThemeTest : public QObject
     }
     void syntaxContrastAndThemeSwitch()
     {
-        QTextDocument document;
-        GCodeHighlighter highlighter(&document);
-        document.setPlainText("G1 X0\nIF #ready THEN\n; comment\nPclaimObject\n\"part\"");
+        // An editor gives the document a layout; without one there are no
+        // formats to check.
+        QPlainTextEdit editor;
+        GCodeHighlighter highlighter(editor.document());
+        editor.setPlainText("G1 X0\nIF #ready THEN\n; comment\nPclaimObject\n\"part\"");
         for (const QString& theme : {QString("Dark"), QString("Light"), QString("Dark")})
         {
+            // The highlighter follows the switch on its own.
             UiTheme::apply(*qApp, theme);
             QCoreApplication::processEvents();
-            highlighter.rehighlight();
-            for (QTextBlock block = document.begin(); block.isValid(); block = block.next())
+            int checked = 0;
+            for (QTextBlock block = editor.document()->begin(); block.isValid();
+                 block = block.next())
             {
                 for (const auto& range : block.layout()->formats())
                 {
+                    ++checked;
                     QVERIFY2(contrast(range.format.foreground().color(),
                                       qApp->palette().color(QPalette::Base)) >= 4.5,
                              qPrintable(theme + " syntax: " + block.text()));
                 }
             }
+            QVERIFY2(checked > 0, qPrintable(theme));
         }
     }
     void usbCameraIdentityMatchesAcrossWindowsBackends()
