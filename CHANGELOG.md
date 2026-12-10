@@ -52,6 +52,8 @@ semantic versioning after the first governed public release.
   example on another camera, no longer shows **Camera issue** on the **Image**
   step. The **Parts** step now names the tool and both image sizes and asks you
   to sample it again.
+- A camera with no saved **Target rate** now captures at 10 FPS instead of
+  2 FPS, so the live image no longer looks jerky. Saved rates are kept.
 - The application builds against OpenCV 5 again, so on macOS
   `brew install opencv` works. Lens calibration and the dataset image filter
   had stopped compiling with it. OpenCV 4 is still supported.

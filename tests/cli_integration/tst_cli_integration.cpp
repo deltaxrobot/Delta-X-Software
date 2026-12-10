@@ -2928,6 +2928,8 @@ private slots:
         auto& variables = VariableManager::instance();
         const QString cameraId = CellScene::rememberCamera(
             "cli_test", "webcam:__deltax_saved_usb_test__", "Saved USB camera");
+        const QString freshCameraId = CellScene::rememberCamera(
+            "cli_test", "webcam:__deltax_fresh_usb_test__", "Fresh USB camera");
         variables.updateBatchScoped("cli_test", {
             {"robot0.COM.Name", missingPort},
             {"robot0.COM.State", QStringLiteral("open")},
@@ -2960,6 +2962,13 @@ private slots:
         QCOMPARE(window.findChild<QSpinBox*>("cameraCaptureWidth")->value(), 1280);
         QCOMPARE(window.findChild<QSpinBox*>("cameraCaptureHeight")->value(), 720);
         QCOMPARE(window.findChild<QDoubleSpinBox*>("cameraCaptureFps")->value(), 20.0);
+        for (int i = 0; i < inventory->count(); ++i)
+            if (inventory->tabData(i).toString() == freshCameraId)
+                inventory->setCurrentIndex(i);
+        QCOMPARE(inventory->tabData(inventory->currentIndex()).toString(), freshCameraId);
+        // A camera without a saved rate starts at 10 FPS.
+        QCOMPARE(window.findChild<QDoubleSpinBox*>("cameraCaptureFps")->value(), 10.0);
+        inventory->setCurrentIndex(savedCamera);
         window.restoreLastUsbCamera(); // An explicit disconnect survives restart.
         QVERIFY(!window.isCameraOpenPending && !window.CameraTimer.isActive());
         variables.updateBatchScoped("cli_test", {

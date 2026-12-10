@@ -21,7 +21,8 @@ MVS and pylon are optional. Delta X Software checks each runtime independently a
    identity when reported. Hover a row for the complete device ID.
 3. Open its device row, set **Capture size** and **Target rate**, and choose **Connect**.
    Press Enter after editing a value. **Target rate** schedules captures; actual FPS
-   depends on the camera, driver, and processing load. For the capture size,
+   depends on the camera, driver, and processing load. A camera with no saved
+   rate starts at 10 FPS. For the capture size,
    **Auto** keeps the camera driver's default instead of forcing its highest
    resolution. **Connected** appears only after the first frame arrives.
 4. Click **Use in Vision**, or select the same camera in the **Vision** toolbar and

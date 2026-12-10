@@ -24,6 +24,9 @@ class Camera : public QObject
 {
     Q_OBJECT
 public:
+    // Capture rate of a camera that has no saved rate. 2 FPS looked jerky.
+    static constexpr double DefaultCaptureFps = 10.;
+
     explicit Camera(QObject *parent = nullptr);
     ~Camera() override;
     // Called from the UI timer; at most one periodic call is queued to the worker.

@@ -628,7 +628,7 @@ void RobotWindow::refreshCameraDevices()
     const QSignalBlocker bw(m_cameraWidth), bh(m_cameraHeight), bf(m_cameraFps);
     m_cameraWidth->setValue(vars.getVarScoped(ProjectName, id + ".Capture.Width", 0).toInt());
     m_cameraHeight->setValue(vars.getVarScoped(ProjectName, id + ".Capture.Height", 0).toInt());
-    m_cameraFps->setValue(vars.getVarScoped(ProjectName, id + ".Capture.Fps", 2.).toDouble());
+    m_cameraFps->setValue(vars.getVarScoped(ProjectName, id + ".Capture.Fps", Camera::DefaultCaptureFps).toDouble());
     m_cameraReopenOnStartup->setChecked(vars.getVarScoped(ProjectName, id + reopenAtStartup, true).toBool());
     for (auto* field : {static_cast<QWidget*>(m_cameraWidth), static_cast<QWidget*>(m_cameraHeight),
                         static_cast<QWidget*>(m_cameraFps)})
@@ -716,7 +716,7 @@ void RobotWindow::refreshDetectorCameraRouting()
         id == images
             ? qBound(10, m_visionPage->ui->leCaptureInterval->text().toInt(), 10000)
             : qRound(1000. /
-                     qBound(.1, vars.getVarScoped(ProjectName, id + ".Capture.Fps", 2.).toDouble(),
+                     qBound(.1, vars.getVarScoped(ProjectName, id + ".Capture.Fps", Camera::DefaultCaptureFps).toDouble(),
                             100.));
     m_visionPage->ui->leCaptureInterval->setText(QString::number(interval));
     if (detectorHasLiveInput() || (wasOn && id == images))
