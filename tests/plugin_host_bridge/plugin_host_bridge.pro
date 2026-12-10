@@ -28,3 +28,5 @@ HEADERS += \
 win32:msvc* {
     QMAKE_CXXFLAGS += /std:c++17 /Zc:__cplusplus /permissive-
 }
+
+include($$PWD/../common/test_isolation.pri)

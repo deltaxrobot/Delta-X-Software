@@ -105,7 +105,8 @@ and the [plugin system guide](plugin-system.md).
 2. Give the QObject a clear owner/thread affinity.
 3. Avoid global singletons unless adapting an existing boundary.
 4. Add a focused test project under `tests/<module>/` and register it in
-   `tools/run-tests.py` and `tests/tests.pro`.
+   `tools/run-tests.py` and `tests/tests.pro`. End its `.pro` with
+   `include(../common/test_isolation.pri)`.
 5. Document runtime variables, commands, timeout behavior, and fault behavior.
 
 ## Definition of done

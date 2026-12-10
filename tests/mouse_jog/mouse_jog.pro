@@ -24,3 +24,5 @@ HEADERS += $$PWD/../../include/MouseJogController.h \
     $$PWD/../../include/GcodeMotionStream.h \
     $$PWD/../../include/DeviceCommandBroker.h
 win32:msvc*: QMAKE_CXXFLAGS += /Zc:__cplusplus /permissive-
+
+include($$PWD/../common/test_isolation.pri)

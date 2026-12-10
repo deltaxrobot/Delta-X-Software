@@ -25,7 +25,9 @@ Pass `--qt-bin <Qt kit>/bin` to the test runner when Qt is not found.
 CMake builds the application. qmake builds `tests/` and `simulator/`; the test
 runner drives it. Both build systems glob `src/*.cpp` and `include/*.h`, so a
 new source file needs no list edit. A new test suite must be added to
-`tools/run-tests.py` and `tests/tests.pro`.
+`tools/run-tests.py` and `tests/tests.pro`, and its `.pro` must end with
+`include(../common/test_isolation.pri)` so it never writes the operator's
+settings.
 
 ## Layout
 
