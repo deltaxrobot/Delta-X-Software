@@ -111,6 +111,8 @@ public slots:
     // Latest mapping matrix (updated from MappingMatrixNode output)
     QMatrix currentMappingMatrix() const { return m_latestMappingMatrix; }
     bool hasValidMapping() const { return m_mappingValid; }
+    // Why the Multi-Tool parts could not run on the latest frame; empty when they did.
+    QString detectorToolIssue() const { return m_toolIssue; }
     bool mapImagePoint(QPointF pixel, QPointF& result) const;
     bool busy() const { return m_frameInFlight || !m_pendingFrames.isEmpty(); }
     quint64 revision() const { return m_revision; }
@@ -190,6 +192,7 @@ private:
     quint64 m_revision = 1;
     bool m_awaitingExternal = false;
     bool m_toolsInFlight = false;
+    QString m_toolIssue;
     QVector<DetectorTools::Tool> m_tools;
     QRectF m_pickRoi;
     QHash<quint64, quint64> m_waitingDetectionRequests;

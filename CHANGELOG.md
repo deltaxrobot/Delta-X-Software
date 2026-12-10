@@ -48,6 +48,10 @@ semantic versioning after the first governed public release.
 
 ### Fixed
 
+- A Multi-Tool job whose Blob tools were sampled on a different image size, for
+  example on another camera, no longer shows **Camera issue** on the **Image**
+  step. The **Parts** step now names the tool and both image sizes and asks you
+  to sample it again.
 - The application builds against OpenCV 5 again, so on macOS
   `brew install opencv` works. Lens calibration and the dataset image filter
   had stopped compiling with it. OpenCV 4 is still supported.

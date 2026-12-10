@@ -78,6 +78,7 @@ private slots:
     void geometryDraftVerificationAndStorageDoNotChangeActiveMapping();
     void detectorQuickCalibrationDoesNotRequireNamedVariable();
     void mappedListIsCorrelatedAndDoesNotFeedTracking();
+    void toolThatNoLongerFitsIsAPartsIssueNotACameraFault();
     void cameraPreviewAndTrackingUseSeparateRoutes();
     void cameraMotionUsesCalibratedDisplacementAndCaptureTime();
     void cameraMotionKeepsTheLastPassAfterTheBoardExits();
@@ -279,6 +280,50 @@ void VisionPipelineTest::pickRoiKeepsFullFrameAndExcludesOutsideAmbiguity()
     const auto shown = display.first().first().value<DetectorViewFrame>().image.toImage();
     QCOMPARE(shown.size(), QSize(160,120));
     QVERIFY(shown.pixelColor(110,50).red() > 220);
+}
+
+void VisionPipelineTest::toolThatNoLongerFitsIsAPartsIssueNotACameraFault()
+{
+    ImageProcessing processing;
+    createPipeline(processing);
+    ImagePipelineController pipeline(&processing);
+    pipeline.setInputEpoch(6);
+    DetectorTools::Tool tool;
+    tool.id = 7; tool.label = "Orange"; tool.mask = {128};
+    tool.size = {QSizeF(16, 26), QSize(238, 280), 25}; // sampled on another camera's image
+    pipeline.configureAlgorithm(QLatin1String(DetectorTools::Mode), nullptr);
+    pipeline.configureTools({tool});
+    QVERIFY(pipeline.setProjectiveMapping(QTransform::fromScale(2,3), false, {160,120}));
+    QSignalSpy cameraFault(&pipeline, &ImagePipelineController::previewFailed);
+    QSignalSpy displayed(&pipeline, &ImagePipelineController::detectorViewReady);
+    QSignalSpy results(&pipeline, &ImagePipelineController::detectionListReady);
+    VisionFrame frame;
+    frame.frameId = 1; frame.inputEpoch = 6; frame.trackingId = -1; frame.image = imageWithObject(55);
+    pipeline.inputFrame(frame);
+    QTRY_COMPARE(displayed.size(), 1);
+    // The camera is fine and the preview keeps showing its image.
+    QCOMPARE(cameraFault.size(), 0);
+    QVERIFY(!displayed.first().first().value<DetectorViewFrame>().image.isNull());
+    QCOMPARE(pipeline.detectorToolIssue(),
+             QStringLiteral("Orange was sampled on a 238 × 280 image, but the image is now "
+                            "160 × 120. Sample it again."));
+
+    // A program that asks for parts still gets the reason.
+    QVERIFY(pipeline.prepareDetectionRequest(31));
+    frame.frameId++; frame.requestId = 31; frame.trackingId = VisionFrame::DetectionRequest;
+    pipeline.inputFrame(frame);
+    QTRY_COMPARE(results.size(), 1);
+    QCOMPARE(results.first()[2].toMap().value("Error").toString(), pipeline.detectorToolIssue());
+
+    // Sampling again clears the issue, and a frame the tools can run on keeps it clear.
+    tool.size.frameSize = QSize(160, 120);
+    pipeline.configureTools({tool});
+    QVERIFY(pipeline.detectorToolIssue().isEmpty());
+    frame.frameId++; frame.requestId = 0; frame.trackingId = -1;
+    pipeline.inputFrame(frame);
+    QTRY_COMPARE(displayed.size(), 3);
+    QVERIFY(pipeline.detectorToolIssue().isEmpty());
+    QCOMPARE(cameraFault.size(), 0);
 }
 
 void VisionPipelineTest::mappedListIsCorrelatedAndDoesNotFeedTracking()

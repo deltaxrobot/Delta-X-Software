@@ -89,7 +89,13 @@ Result run(const cv::Mat& fullImage, const QVector<Tool>& tools, const QPolygonF
                 if (tool.mask.size() != 1 && tool.mask.size() != 6)
                     throw std::invalid_argument("Sample a color or set a threshold for each enabled Blob tool");
                 if (tool.size.isValid() && tool.size.frameSize != frameSize)
-                    throw std::invalid_argument("Processed image size changed; resample the Blob tool");
+                    throw std::invalid_argument(
+                        QStringLiteral("%1 was sampled on a %2 × %3 image, but the image is now "
+                                       "%4 × %5. Sample it again.")
+                            .arg(tool.label.isEmpty() ? QStringLiteral("A Blob tool") : tool.label)
+                            .arg(tool.size.frameSize.width()).arg(tool.size.frameSize.height())
+                            .arg(frameSize.width()).arg(frameSize.height())
+                            .toStdString());
                 auto measuredSize = tool.size;
                 if (measuredSize.isValid()) measuredSize.frameSize = QSize(image.cols, image.rows);
                 auto mask = ColorMask::apply(image, tool.mask, tool.inverted, 3, measuredSize);

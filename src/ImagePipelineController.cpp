@@ -178,6 +178,7 @@ void ImagePipelineController::configureTools(QVector<DetectorTools::Tool> tools,
 {
     m_tools = std::move(tools);
     m_pickRoi = pickRoi;
+    m_toolIssue.clear();
     resetFrameJobs(tr("Detector tools changed"));
 }
 
@@ -243,8 +244,10 @@ void ImagePipelineController::setYoloPickRules(const QJsonObject& rules)
 
 void ImagePipelineController::configureAlgorithm(const QString& name, SocketConnectionManager* manager)
 {
-    if (name != m_algorithmName)
+    if (name != m_algorithmName) {
         resetFrameJobs(tr("Detector algorithm changed"));
+        m_toolIssue.clear();
+    }
     m_algorithmName = name;
     disconnect(m_externalDetections);
     disconnect(m_externalFailure);
@@ -670,8 +673,13 @@ void ImagePipelineController::acceptProcessedImage(VisionFrame frame)
             worker->deleteLater();
             if (!isActive(frame)) return;
             auto result = worker->result();
+            m_toolIssue = result.error;
             if (!result.error.isEmpty()) {
-                rejectFrame(frame, result.error);
+                // A tool that does not fit the image is a Parts problem, not a camera
+                // fault: the preview keeps showing the image and the issue is read
+                // through detectorToolIssue().
+                if (frame.isDetectionRequest() || frame.feedsTracking())
+                    rejectFrame(frame, result.error);
                 finishActiveFrame();
                 return;
             }

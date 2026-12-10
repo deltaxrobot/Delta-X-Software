@@ -245,7 +245,9 @@ void FilterWorkerTest::toolsRecognizeSameFrameAndFlagOverlap()
     QCOMPARE(result.objects.size(), 3);
     QCOMPARE(result.objects[0].type, -1);
     QCOMPARE(result.objects[1].type, 2);
-    QVERIFY(!DetectorTools::run(cv::Mat(100,100,CV_8UC3), tools).error.isEmpty());
+    QCOMPARE(DetectorTools::run(cv::Mat(100,100,CV_8UC3), tools).error,
+             QStringLiteral("Green was sampled on a 360 × 200 image, but the image is now "
+                            "100 × 100. Sample it again."));
 }
 
 void FilterWorkerTest::toolsRecognizeSuppliedPhoto()

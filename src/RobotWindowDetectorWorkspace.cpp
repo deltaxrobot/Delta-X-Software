@@ -644,8 +644,8 @@ VisionWorkflow::Inputs RobotWindow::visionInputs() const
     in.sourceName = m_detectorCamera ? m_detectorCamera->currentText() : QString();
     in.fault = m_detectorFault;
     in.method = m_visionPage->ui->cbDetectingAlgorithm->currentText();
-    if (in.method == "YOLO" && !externalVisionConnected)
-        in.detectorIssue = tr("Check YOLO model");
+    in.detectorIssue = in.method == "YOLO" && !externalVisionConnected ? tr("Check YOLO model")
+        : m_imagePipelineController ? m_imagePipelineController->detectorToolIssue() : QString();
     in.partCount = in.method == QLatin1String(DetectorTools::Mode) ? m_visionPartCount : -1;
     in.hasFrame = m_readXYHasFrame;
     in.foundCount = m_detectedObjectsTable ? m_detectedObjectsTable->rowCount() : 0;

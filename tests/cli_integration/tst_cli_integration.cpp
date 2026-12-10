@@ -2265,6 +2265,37 @@ private slots:
         QCOMPARE(QFileInfo(labelsPath).size(), 0);
     }
 
+    void blobToolSampledOnAnotherImageIsAPartsIssue()
+    {
+        QTextEdit log;
+        teSoftwareLog = &log;
+        const auto cleanup = qScopeGuard([] { teSoftwareLog = nullptr; });
+        const auto project = "parts_issue_" + QUuid::createUuid().toString(QUuid::WithoutBraces);
+        DetectorTools::Tool orange;
+        orange.id = 1; orange.label = "Orange"; orange.mask = {128};
+        orange.size = {QSizeF(16, 26), QSize(238, 280), 25}; // another camera's image
+        VariableManager::instance().updateBatchScoped(project, {
+            {"detect0.DetectAlgorithm", QLatin1String(DetectorTools::Mode)},
+            {"detect0.VisionTools", DetectorTools::save({orange})}});
+        RobotWindow window(nullptr, project);
+        const auto closeListeners = qScopeGuard([&] { closeTestNetworkListeners(window); });
+        QCOMPARE(window.automationOperation("set_vision_source", {{"source", "media"}})
+                     .value("source").toString(), QStringLiteral("media"));
+        auto* camera = window.CameraInstance;
+        const cv::Mat frame(176, 320, CV_8UC3, cv::Scalar(45, 45, 45));
+        QVERIFY(QMetaObject::invokeMethod(camera, [camera, frame] { camera->SetImages({frame}); },
+                                          Qt::BlockingQueuedConnection));
+        window.StartContinuousCapture(true);
+        // Each step button shows its summary as the tool tip.
+        const auto steps = window.findChildren<QPushButton*>(QStringLiteral("visionStep"));
+        QCOMPARE(steps.size(), 5);
+        QTRY_VERIFY_WITH_TIMEOUT(steps.at(1)->toolTip().endsWith("Sample it again."), 10000);
+        QVERIFY2(steps.at(1)->toolTip().startsWith("Orange was sampled on a 238 × 280 image"),
+                 qPrintable(steps.at(1)->toolTip()));
+        // The camera delivers frames, so the Image step does not report a camera fault.
+        QCOMPARE(steps.at(0)->toolTip(), QStringLiteral("Test media · preview only"));
+    }
+
     void conveyorDatasetCapturesOnlyUsefulPasses()
     {
         QTemporaryDir folder;

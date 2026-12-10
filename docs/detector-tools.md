@@ -56,6 +56,10 @@ a button that takes you to the step to fix.
    motion. Click **Save** and check several new arrangements in the live view.
    **Freeze frame** holds the image, outlines and detected rows; **Resume live**
    shows the latest frame. Neither changes **Start tracking** / **Stop tracking**.
+5. A Blob tool's size is measured on the processed image. If that image changes
+   size (another camera, a new **Resize**, **Crop** or **Perspective**), the
+   **Parts** step shows which tool was sampled on which image size and the tool
+   finds nothing until you sample it again. The camera image keeps updating.
 
 ## 3. Calibrate real XY
 
