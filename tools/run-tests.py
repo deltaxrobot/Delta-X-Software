@@ -212,6 +212,21 @@ def run(command: list[str], cwd: Path, env: dict[str, str], capture: bool = Fals
     )
 
 
+def failed_qtest_totals(output: str) -> list[str]:
+    """Return the QtTest summary lines that report a failure.
+
+    A child that a test forks (QProcess before exec) inherits the QtTest signal
+    handlers. A signal there writes a second, failing summary into the result
+    file while the test itself exits 0, so the exit code alone is not enough.
+    """
+    failing = []
+    for line in output.splitlines():
+        match = re.match(r"Totals: \d+ passed, (\d+) failed", line)
+        if match and int(match.group(1)):
+            failing.append(line)
+    return failing
+
+
 def test_executable(build_dir: Path, project: TestProject) -> Path:
     if project.executable_subdir:
         build_dir = build_dir / project.executable_subdir
@@ -406,9 +421,9 @@ def main() -> int:
             capture=True,
         )
         output = result_file.read_text(encoding="utf-8", errors="replace") if result_file.exists() else ""
-        total_line = next((line for line in output.splitlines() if line.startswith("Totals:")), "")
-        print(f"[{project.name}] {total_line or 'no QtTest summary'}")
-        if completed.returncode:
+        totals = [line for line in output.splitlines() if line.startswith("Totals:")]
+        print(f"[{project.name}] {' | '.join(totals) or 'no QtTest summary'}")
+        if completed.returncode or failed_qtest_totals(output):
             print(output or completed.stdout or completed.stderr)
             failures.append(project.name)
         else:
