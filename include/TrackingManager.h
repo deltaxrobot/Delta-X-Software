@@ -16,6 +16,7 @@
 #include <ObjectInfo.h>
 #include <QVector>
 #include <algorithm>
+#include <functional>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QMetaType>
@@ -208,6 +209,9 @@ public slots:
                                           int typeFilter, bool requireReady = true);
     QString HealthStatus() const;
     quint64 LastCommittedFrameId() const;
+    // Tests set the clock that stale checks read, in milliseconds, so READY does
+    // not depend on how fast the machine runs. An empty function restores it.
+    void SetMonotonicClockForTesting(std::function<qint64()> nowMs);
 private:
     QVector3D sceneDirection; // Zero selects the configured legacy velocity vector.
     QVector3D measuredBeltDirection;
@@ -264,6 +268,8 @@ private:
     };
 
     QElapsedTimer monotonicClock;
+    std::function<qint64()> monotonicClockOverride;
+    qint64 monotonicNowMs() const;
     qint64 lastDetectionAtMonotonicMs = -1;
     qint64 lastEncoderAtMonotonicMs = -1;
     quint64 nextFrameId = 1;

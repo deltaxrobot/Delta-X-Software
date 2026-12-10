@@ -151,7 +151,7 @@ void Tracking::processEncoderPosition(float value, qint64 receivedAtNs)
         isVirtualEncoder = EncoderType == QStringLiteral("Virtual Encoder");
         encoderUnavailable = false;
         lastEncoderTimer.restart();
-        lastEncoderAtMonotonicMs = monotonicClock.elapsed();
+        lastEncoderAtMonotonicMs = monotonicNowMs();
         encoderSamples++;
 
         lastPosition = currentPosition;
@@ -310,7 +310,7 @@ bool Tracking::requestEncoderRead(EncoderReadPurpose purpose, quint64 frameId,
     {
         QMutexLocker locker(&dataMutex);
         if (EncoderType == cameraMotionSource()) {
-            const QString health = healthStatusLocked(monotonicClock.elapsed());
+            const QString health = healthStatusLocked(monotonicNowMs());
             locker.unlock();
             if (notifyClient && callerRequestId)
                 emit CorrelatedUpdateTrackingDone(ID, callerRequestId, health == "READY"
@@ -554,7 +554,7 @@ void Tracking::SaveCapturePosition(quint64 frameId, quint64 requestId)
     bool cameraSource = false;
     {
         QMutexLocker locker(&dataMutex);
-        expiredFrames = purgeExpiredFramesLocked(monotonicClock.elapsed());
+        expiredFrames = purgeExpiredFramesLocked(monotonicNowMs());
         cameraSource = EncoderType == cameraMotionSource();
 
         if (!cameraSource && measuredBeltEnabled && measuredBeltDirection.isNull()) {
@@ -580,7 +580,7 @@ void Tracking::SaveCapturePosition(quint64 frameId, quint64 requestId)
             frame.id = frameId == 0 ? nextFrameId++ : frameId;
             frame.requestId = requestId;
             nextFrameId = std::max(nextFrameId, frame.id + 1);
-            frame.createdAtMonotonicMs = monotonicClock.elapsed();
+            frame.createdAtMonotonicMs = monotonicNowMs();
             frameId = frame.id;
             pendingFrames.enqueue(frame);
             framesCaptured++;
@@ -630,7 +630,7 @@ void Tracking::UpdateTrackedObjects(QVector<ObjectInfo> detectedObjects, QString
         if (EncoderType == cameraMotionSource())
             return;
         DetectedObjects = detectedObjects;
-        expiredFrames = purgeExpiredFramesLocked(monotonicClock.elapsed());
+        expiredFrames = purgeExpiredFramesLocked(monotonicNowMs());
 
         for (PendingFrame& frame : pendingFrames) {
             if (!frame.hasDetections) {
@@ -656,7 +656,7 @@ void Tracking::UpdateTrackedObjects(QVector<ObjectInfo> detectedObjects, QString
     {
         QMutexLocker locker(&dataMutex);
         immediateFrame.id = nextFrameId++;
-        immediateFrame.createdAtMonotonicMs = monotonicClock.elapsed();
+        immediateFrame.createdAtMonotonicMs = monotonicNowMs();
         immediateFrame.hasCapturePosition = true;
         immediateFrame.capturePosition = currentPosition;
         immediateFrame.hasDetections = true;
@@ -682,7 +682,7 @@ void Tracking::UpdateTrackedObjectsForFrame(QVector<ObjectInfo> detectedObjects,
     QVector<PendingFrame> expiredFrames;
     {
         QMutexLocker locker(&dataMutex);
-        expiredFrames = purgeExpiredFramesLocked(monotonicClock.elapsed());
+        expiredFrames = purgeExpiredFramesLocked(monotonicNowMs());
         for (PendingFrame& frame : pendingFrames) {
             if (frame.id != frameId || frame.requestId != requestId)
                 continue;
@@ -737,7 +737,7 @@ void Tracking::commitCameraMotionFrame(QVector<ObjectInfo> detections, quint64 f
     QString rejection;
     {
         QMutexLocker locker(&dataMutex);
-        const auto now = monotonicClock.elapsed();
+        const auto now = monotonicNowMs();
         expired = purgeExpiredFramesLocked(now);
         const auto frame = std::find_if(pendingFrames.begin(), pendingFrames.end(),
             [=](const PendingFrame& item) { return item.id == frameId && item.requestId == requestId; });
@@ -823,7 +823,7 @@ void Tracking::RejectPendingFrame(quint64 frameId, quint64 requestId, QString re
 void Tracking::UpdateTrackedObjectOffsets(QVector3D offset)
 {
     const qint64 nowEpochMs = QDateTime::currentMSecsSinceEpoch();
-    const qint64 nowMonotonicMs = monotonicClock.elapsed();
+    const qint64 nowMonotonicMs = monotonicNowMs();
     {
         QMutexLocker locker(&dataMutex);
         associateDetectionsLocked(DetectedObjects, offset, nowEpochMs, nowMonotonicMs);
@@ -857,7 +857,7 @@ void Tracking::publishTrackedObjectsSnapshot(bool force)
         QMutexLocker locker(&dataMutex);
         objects = visibleObjectsLocked();
         publicationCount++;
-        realtime = realtimeSnapshotLocked(monotonicClock.elapsed());
+        realtime = realtimeSnapshotLocked(monotonicNowMs());
     }
 
     VariableManager& variables = VariableManager::instance();
@@ -984,7 +984,7 @@ QVariantMap Tracking::realtimeSnapshotLocked(qint64 nowMonotonicMs) const
 QVariantMap Tracking::RealtimeSnapshot() const
 {
     QMutexLocker locker(&dataMutex);
-    return realtimeSnapshotLocked(monotonicClock.elapsed());
+    return realtimeSnapshotLocked(monotonicNowMs());
 }
 
 void Tracking::ConfigureRealtime(int publishMs, int visionStaleMs,
@@ -1070,7 +1070,7 @@ void Tracking::tryCommitFrames()
         bool ready = false;
         {
             QMutexLocker locker(&dataMutex);
-            expiredFrames = purgeExpiredFramesLocked(monotonicClock.elapsed());
+            expiredFrames = purgeExpiredFramesLocked(monotonicNowMs());
             if (!pendingFrames.isEmpty()) {
                 const PendingFrame& firstFrame = pendingFrames.head();
                 ready = firstFrame.hasCapturePosition && firstFrame.hasDetections &&
@@ -1107,7 +1107,7 @@ void Tracking::commitDetectionFrame(PendingFrame frame)
         lastCommittedFrameId = frame.id;
         framesCommitted++;
         lastCommitLatencyMs = qMax<qint64>(
-            0, monotonicClock.elapsed() - frame.createdAtMonotonicMs);
+            0, monotonicNowMs() - frame.createdAtMonotonicMs);
         maxCommitLatencyMs = qMax(maxCommitLatencyMs, lastCommitLatencyMs);
         if (lastRealtimeFault == QStringLiteral("UNMATCHED_VISION_FRAME"))
             lastRealtimeFault.clear();
@@ -1417,7 +1417,7 @@ QVariantMap Tracking::ObjectsInRectangleSnapshot(double minX, double maxX, doubl
     QVector<ObjectInfo> selectedObjects;
     QVariantMap values;
     QMutexLocker locker(&dataMutex);
-    const auto now = monotonicClock.elapsed();
+    const auto now = monotonicNowMs();
     expireClaimsLocked(QDateTime::currentMSecsSinceEpoch(), now);
     const auto health = healthStatusLocked(now);
     values.insert("Status", health);
@@ -1558,10 +1558,10 @@ void Tracking::AddObjectDirectly(const ObjectInfo& obj)
     // Add directly to TrackedObjects
     TrackedObjects.append(newObj);
     lastDetectionTimer.restart();
-    lastDetectionAtMonotonicMs = monotonicClock.elapsed();
+    lastDetectionAtMonotonicMs = monotonicNowMs();
     if (!measuredBeltEnabled && !encoderUnavailable && lastEncoderAtMonotonicMs < 0) {
         lastEncoderTimer.restart();
-        lastEncoderAtMonotonicMs = monotonicClock.elapsed();
+        lastEncoderAtMonotonicMs = monotonicNowMs();
     }
     
     qDebug() << "Object added directly with UID" << newObj.uid << "at position (" 
@@ -1635,10 +1635,21 @@ QString Tracking::healthStatusLocked(qint64 nowMonotonicMs) const
     return "READY";
 }
 
+qint64 Tracking::monotonicNowMs() const
+{
+    return monotonicClockOverride ? monotonicClockOverride() : monotonicClock.elapsed();
+}
+
+void Tracking::SetMonotonicClockForTesting(std::function<qint64()> nowMs)
+{
+    QMutexLocker locker(&dataMutex);
+    monotonicClockOverride = std::move(nowMs);
+}
+
 QString Tracking::HealthStatus() const
 {
     QMutexLocker locker(&dataMutex);
-    return healthStatusLocked(monotonicClock.elapsed());
+    return healthStatusLocked(monotonicNowMs());
 }
 
 quint64 Tracking::LastCommittedFrameId() const
@@ -1707,7 +1718,7 @@ QVariantMap Tracking::ClaimObject(const QString& owner, float minX, float maxX,
     leaseMs = qMax(1000, leaseMs);
 
     const qint64 nowEpochMs = QDateTime::currentMSecsSinceEpoch();
-    const qint64 nowMonotonicMs = monotonicClock.elapsed();
+    const qint64 nowMonotonicMs = monotonicNowMs();
     QMutexLocker locker(&dataMutex);
     expireClaimsLocked(nowEpochMs, nowMonotonicMs);
 
@@ -1788,7 +1799,7 @@ bool Tracking::ReleaseObject(int uid, const QString& owner)
     if (owner.trimmed().isEmpty())
         return false;
     QMutexLocker locker(&dataMutex);
-    expireClaimsLocked(QDateTime::currentMSecsSinceEpoch(), monotonicClock.elapsed());
+    expireClaimsLocked(QDateTime::currentMSecsSinceEpoch(), monotonicNowMs());
     for (ObjectInfo& object : TrackedObjects) {
         if (object.uid == uid && !object.isPicked && object.claimOwner == owner.trimmed()) {
             object.claimOwner.clear();
@@ -1819,7 +1830,7 @@ bool Tracking::completeObject(int uid, const QString& owner, bool hide)
     if (owner.trimmed().isEmpty())
         return false;
     QMutexLocker locker(&dataMutex);
-    expireClaimsLocked(QDateTime::currentMSecsSinceEpoch(), monotonicClock.elapsed());
+    expireClaimsLocked(QDateTime::currentMSecsSinceEpoch(), monotonicNowMs());
     for (ObjectInfo& object : TrackedObjects) {
         if (object.uid == uid && !object.isPicked && object.claimOwner == owner.trimmed()) {
             object.isPicked = true;
@@ -1843,7 +1854,7 @@ bool Tracking::SetObjectOffset(int uid, const QString& owner, QVector3D offset, 
         !std::isfinite(offset.z()) || !std::isfinite(angle))
         return false;
     QMutexLocker locker(&dataMutex);
-    expireClaimsLocked(QDateTime::currentMSecsSinceEpoch(), monotonicClock.elapsed());
+    expireClaimsLocked(QDateTime::currentMSecsSinceEpoch(), monotonicNowMs());
     for (ObjectInfo& object : TrackedObjects) {
         if (object.uid == uid && object.claimOwner == owner.trimmed() && !object.isPicked) {
             object.pickOffset = offset;

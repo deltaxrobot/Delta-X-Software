@@ -1,6 +1,7 @@
 #include <QtTest>
 #include <QSemaphore>
 #include <array>
+#include <atomic>
 #include <cmath>
 
 #include "CalibrationMath.h"
@@ -480,6 +481,9 @@ void VisionPipelineTest::cameraMotionUsesCalibratedDisplacementAndCaptureTime()
     Tracking tracking;
     tracking.ProjectName = QStringLiteral("cameraMotionIntegration");
     tracking.SetEncoderSourceType(Tracking::cameraMotionSource());
+    // Stale checks read this clock, so a slow machine cannot make a fresh frame stale.
+    std::atomic<qint64> nowMs{0};
+    tracking.SetMonotonicClockForTesting([&nowMs] { return nowMs.load(); });
     TrackingManager manager;
     manager.Trackings = {&tracking};
     connect(&pipeline, &ImagePipelineController::detectionsReady, &manager, &TrackingManager::SubmitDetections);
@@ -492,6 +496,7 @@ void VisionPipelineTest::cameraMotionUsesCalibratedDisplacementAndCaptureTime()
         frame.frameId = id;
         frame.inputEpoch = 9;
         frame.capturedAtMonotonicNs = qint64(1000 + elapsedMs) * 1000000;
+        nowMs = 1000 + elapsedMs;
         frame.image = cv::Mat::zeros(120, 160, CV_8UC3);
         if (visible) {
             const cv::Point center(40 + 6 * elapsedMs / 100, 35 + 4 * elapsedMs / 100);
@@ -523,6 +528,10 @@ void VisionPipelineTest::cameraMotionUsesCalibratedDisplacementAndCaptureTime()
     QVERIFY(object.confirmed);
     QVERIFY((object.center - QVector3D(105, 110, 0)).length() < .01);
     QCOMPARE(encoder.size(), 0);
+    nowMs += 2001; // Longer than any camera motion sample timeout.
+    QCOMPARE(tracking.HealthStatus(), QStringLiteral("CAMERA_MOTION_STALE"));
+    QVERIFY(!tracking.RealtimeSnapshot().value("Belt.CameraMotionReady").toBool());
+    QVERIFY(!tracking.RealtimeSnapshot().value("Belt.SpeedMmPerSec").isValid());
 
     capture(6, 600, false);
     QTRY_COMPARE(rejected.size(), 4);
@@ -542,6 +551,8 @@ void VisionPipelineTest::cameraMotionKeepsTheLastPassAfterTheBoardExits()
     Tracking tracking;
     tracking.ProjectName = QStringLiteral("cameraMotionRedBoard");
     tracking.SetEncoderSourceType(Tracking::cameraMotionSource());
+    std::atomic<qint64> nowMs{0};
+    tracking.SetMonotonicClockForTesting([&nowMs] { return nowMs.load(); });
     TrackingManager manager;
     manager.Trackings = {&tracking};
     connect(&pipeline, &ImagePipelineController::detectionsReady, &manager, &TrackingManager::SubmitDetections);
@@ -552,6 +563,7 @@ void VisionPipelineTest::cameraMotionKeepsTheLastPassAfterTheBoardExits()
         frame.frameId = id;
         frame.inputEpoch = 2;
         frame.capturedAtMonotonicNs = (1000LL + 50LL * id) * 1000000;
+        nowMs = 1000LL + 50LL * id;
         frame.image = cv::Mat(120, 160, CV_8UC3, cv::Scalar(35, 65, 32));
         if (visible)
             for (const int y : {35, 60})
