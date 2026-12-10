@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 
@@ -242,6 +243,70 @@ def print_process_output(result: subprocess.CompletedProcess[str]) -> None:
         print(result.stderr, file=sys.stderr)
 
 
+# The application keeps its data in <data root>/DeltaXRobotics/DeltaRobotSoftware.
+# The folder without the organization belongs to older builds, and a suite that
+# links the application wrote there on macOS before tests/common isolated it.
+OPERATOR_SETTINGS_FILES = ("settings.ini", "settings_backup.ini", "preferences.ini")
+
+
+def user_data_roots(env: Mapping[str, str], platform: str = sys.platform) -> list[Path]:
+    """Return the per-user folders where Qt keeps application data and settings."""
+    if platform == "win32":
+        return [Path(env[name]) for name in ("APPDATA", "LOCALAPPDATA") if env.get(name)]
+    home = Path(env.get("HOME") or Path.home())
+    if platform == "darwin":
+        return [home / "Library/Application Support", home / "Library/Preferences"]
+    return [
+        Path(env.get("XDG_DATA_HOME") or home / ".local/share"),
+        Path(env.get("XDG_CONFIG_HOME") or home / ".config"),
+    ]
+
+
+def guarded_user_paths(roots: Iterable[Path], targets: Iterable[str]) -> list[Path]:
+    """Return the real user files and folders a test suite must never change.
+
+    These are the application's settings files, the older folder without the
+    organization, and the folder each suite would use if it were not isolated
+    (Qt names it after the executable).
+    """
+    targets = list(targets)
+    paths: list[Path] = []
+    for root in roots:
+        paths.extend(root / "DeltaXRobotics/DeltaRobotSoftware" / name for name in OPERATOR_SETTINGS_FILES)
+        paths.append(root / "DeltaRobotSoftware")
+        paths.extend(root / target for target in targets)
+    return paths
+
+
+def snapshot_user_paths(paths: Iterable[Path]) -> dict[str, tuple[int, int]]:
+    """Record size and modification time of every file and folder under paths."""
+    state: dict[str, tuple[int, int]] = {}
+    for path in paths:
+        if path.is_dir():
+            entries = [path, *path.rglob("*")]
+        elif path.exists():
+            entries = [path]
+        else:
+            continue
+        for entry in entries:
+            try:
+                if entry.is_dir():
+                    state[str(entry)] = (-1, -1)  # files inside are recorded on their own
+                else:
+                    info = entry.stat()
+                    state[str(entry)] = (info.st_size, info.st_mtime_ns)
+            except OSError:
+                continue
+    return state
+
+
+def changed_user_paths(
+    before: Mapping[str, tuple[int, int]], after: Mapping[str, tuple[int, int]]
+) -> list[str]:
+    """Return the paths created, removed or modified between two snapshots."""
+    return sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+
+
 def find_opencv_world_version(opencv_dir: Path) -> str | None:
     for runtime_dir in sorted(opencv_dir.glob("x64/vc*/bin"), reverse=True):
         for runtime in sorted(runtime_dir.glob("opencv_world*.dll")):
@@ -353,6 +418,9 @@ def main() -> int:
     failures: list[str] = []
     skipped: list[str] = []
     passed: list[str] = []
+    guarded_paths = guarded_user_paths(
+        user_data_roots(os.environ), (project.target for project in TEST_PROJECTS)
+    )
 
     for project in selected:
         if project.requires_plugin and not plugin_path:
@@ -414,18 +482,29 @@ def main() -> int:
             test_env["DELTA_X_TEST_PLUGIN_DIR"] = str(build_dir / "plugins-v2")
             test_env["DELTA_X_TEST_PLUGIN_V3_DIR"] = str(build_dir / "plugins-v3")
             test_env["DELTA_X_BLOCK_PLUGIN_DIR"] = str(build_dir / "plugins-block")
+        user_files_before = snapshot_user_paths(guarded_paths)
         completed = run(
             [str(executable), "-o", f"{result_file},txt"],
             build_dir,
             test_env,
             capture=True,
         )
+        user_files_changed = changed_user_paths(user_files_before, snapshot_user_paths(guarded_paths))
         output = result_file.read_text(encoding="utf-8", errors="replace") if result_file.exists() else ""
         totals = [line for line in output.splitlines() if line.startswith("Totals:")]
         print(f"[{project.name}] {' | '.join(totals) or 'no QtTest summary'}")
         if completed.returncode or failed_qtest_totals(output):
             print(output or completed.stdout or completed.stderr)
             failures.append(project.name)
+        elif user_files_changed:
+            print(
+                f"[{project.name}] changed the user's real settings or data:\n  "
+                + "\n  ".join(user_files_changed)
+                + "\nA suite must stay in the folders tests/common/test_isolation.pri gives it. "
+                "If the Delta X application was running, it may have saved its own settings: "
+                "close it and run the suite again."
+            )
+            failures.append(f"{project.name} (changed user settings)")
         else:
             passed.append(project.name)
 
