@@ -16,10 +16,17 @@ void EncoderPage::showTypeControls()
     const QString type = ui->cbEncoderType->currentText();
     const bool standalone = type == "X Encoder";
     const bool virtualEncoder = type == "Virtual Encoder";
-    ui->pbConnectEncoder->setVisible(standalone && !ui->cbLinkToConveyorX->isChecked());
+    ui->pbConnectEncoder->setVisible(standalone);
     ui->pbSetEncoderVelocity->setVisible(virtualEncoder);
     ui->cbLinkToConveyorX->setVisible(standalone || virtualEncoder);
     ui->cbConveyorLinkToEncoder->setVisible(!type.isEmpty());
+}
+
+QString EncoderPage::linkedConveyor() const
+{
+    if (ui->cbEncoderType->currentText() != "X Encoder" || !ui->cbLinkToConveyorX->isChecked())
+        return {};
+    return ui->cbConveyorLinkToEncoder->currentText();
 }
 
 void EncoderPage::showMeasuredVelocity(float position)

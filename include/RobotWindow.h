@@ -371,7 +371,7 @@ public slots:
     // ========== CONVEYOR CONTROL SLOTS ==========
     void ChangeConveyorType(int index);
     void ChangeSelectedConveyor(int id);
-    void ConnectConveyor();
+    void ConnectConveyor(const QString& linkedConveyor = {});
     void SetConveyorMode(int mode);
     void SetConveyorMovingMode(int mode);
     void SetConveyorSpeed();

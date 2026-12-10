@@ -467,7 +467,7 @@ void RobotWindow::selectInventoryDevice(const QString& id)
     case DeviceManager::CONVEYOR:
         updateConveyorConnectionButton(); break;
     case DeviceManager::ENCODER:
-        m_encoderPage->ui->pbConnectEncoder->setText(action); break;
+        updateConveyorConnectionButton(); break;
     case DeviceManager::SLIDER:
         m_sliderPage->ui->pbSlidingConnect->setText(action); break;
     case DeviceManager::DEVICE:

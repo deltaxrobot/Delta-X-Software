@@ -21,9 +21,14 @@ class EncoderPage : public QObject
     ~EncoderPage() override;
 
     // Shows the controls that fit the selected encoder type: Connect only for
-    // an X Encoder that is not linked to a conveyor X, the velocity button
-    // only for a virtual encoder, and the conveyor link for both of those.
+    // an X Encoder, the velocity button only for a virtual encoder, and the
+    // conveyor link for both of those.
     void showTypeControls();
+
+    // The conveyor whose connection an X Encoder linked to an X Conveyor
+    // uses, or empty. The two share one controller board, so Connect on this
+    // page opens that conveyor's connection, which carries both command sets.
+    QString linkedConveyor() const;
 
     // Shows the velocity measured from this position and the one before it,
     // in units per second. The first position only starts the measurement.

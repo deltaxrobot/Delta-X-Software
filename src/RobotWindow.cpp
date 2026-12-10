@@ -659,8 +659,7 @@ void RobotWindow::InitOtherThreadObjects()
             [this](const QString& device, const QString& error) {
         m_scanningConveyors.remove(device);
         m_openingInventoryDevices.remove(device);
-        if (device == m_conveyorPage->ui->cbSelectedConveyor->currentText())
-            updateConveyorConnectionButton();
+        updateConveyorConnectionButton();
         if (!error.isEmpty()) {
             statusBar()->showMessage(error, 7000);
             recordDeviceError(device, error);
@@ -4804,6 +4803,7 @@ void RobotWindow::applyEncoderRoute(const QString& encoder)
                               Q_ARG(int, source.isEmpty() ? -1 : getIDfromName(source)),
                               Q_ARG(int, channel));
     refreshSceneTracking();
+    updateConveyorConnectionButton();
 }
 
 void RobotWindow::LoadObjectDetectorSetting()
@@ -6037,24 +6037,10 @@ void RobotWindow::GetDeviceInfo(QString json)
 
     }
 
-    else if (device == "conveyor" && id == getIDfromName(m_conveyorPage->ui->cbSelectedConveyor->currentText()))
+    // A linked X Encoder shows the connection of its conveyor, selected or not.
+    else if (device == "conveyor" || device == "encoder")
     {
         updateConveyorConnectionButton();
-
-        updateConveyorControls();
-    }
-
-    else if (device == "encoder" && id == getIDfromName(m_encoderPage->ui->cbSelectedEncoder->currentText()))
-    {
-        if (state == "open")
-        {
-            m_encoderPage->ui->pbConnectEncoder->setText("Disconnect");
-        }
-        else
-        {
-            m_encoderPage->ui->pbConnectEncoder->setText("Connect");
-        }
-
     }
 
     else if (device == "slider" && id == getIDfromName(m_sliderPage->ui->cbSelectedSlider->currentText()))
@@ -7713,7 +7699,10 @@ void RobotWindow::ChangeSelectedConveyor(int id)
 
 void RobotWindow::ConnectEncoder()
 {
-    if (m_encoderPage->ui->pbConnectEncoder->text() != "Connect")
+    // An X Encoder linked to an X Conveyor is the same board: open its connection.
+    if (const QString conveyor = m_encoderPage->linkedConveyor(); !conveyor.isEmpty())
+        return ConnectConveyor(conveyor);
+    if (m_onlineDevices.contains(m_encoderPage->ui->cbSelectedEncoder->currentText()))
     {
         emit ChangeDeviceState(m_encoderPage->ui->cbSelectedEncoder->currentText(), false, "");
         return;
@@ -8418,9 +8407,10 @@ void RobotWindow::EditImage(bool isWarp, bool isCropTool)
         m_visionPage->ui->pbCapture->click();
 }
 
-void RobotWindow::ConnectConveyor()
+void RobotWindow::ConnectConveyor(const QString& linkedConveyor)
 {
-    const QString conveyor = m_conveyorPage->ui->cbSelectedConveyor->currentText();
+    const QString conveyor = linkedConveyor.isEmpty()
+        ? m_conveyorPage->ui->cbSelectedConveyor->currentText() : linkedConveyor;
     if (m_scanningConveyors.contains(conveyor)) {
         QMetaObject::invokeMethod(DeviceManagerInstance, "CancelConveyorSerialScan",
                                   Qt::QueuedConnection, Q_ARG(QString, conveyor));
@@ -8432,7 +8422,7 @@ void RobotWindow::ConnectConveyor()
     }
 
     const bool xConveyor = conveyorProfile(conveyor) == ConveyorProtocol::XConveyor;
-    if (xConveyor && m_conveyorPage->ui->cbAutoScanConveyor->isChecked()) {
+    if (xConveyor && VariableManager::instance().getVarScoped(ProjectName, conveyor + ".AutoScan", false).toBool()) {
         startConveyorSerialScan(conveyor);
         return;
     }
@@ -8460,14 +8450,27 @@ void RobotWindow::ConnectConveyor()
     }
 }
 
+// Shows the Connect buttons of the selected conveyor and encoder. An X Encoder
+// linked to an X Conveyor shows that conveyor's connection: they are one board.
 void RobotWindow::updateConveyorConnectionButton()
 {
-    const QString conveyor = m_conveyorPage->ui->cbSelectedConveyor->currentText();
-    const bool scanning = m_scanningConveyors.contains(conveyor);
-    const bool opening = m_openingInventoryDevices.contains(conveyor);
-    m_conveyorPage->ui->pbConveyorConnect->setText(scanning ? tr("Cancel Scan") :
-        (opening ? tr("Connecting…") : (m_onlineDevices.contains(conveyor) ? tr("Disconnect") : tr("Connect"))));
-    m_conveyorPage->ui->pbConveyorConnect->setEnabled(scanning || !opening);
+    const auto show = [this](QPushButton* button, const QString& device) {
+        const bool scanning = m_scanningConveyors.contains(device);
+        const bool opening = m_openingInventoryDevices.contains(device);
+        button->setText(scanning ? tr("Cancel Scan") :
+            (opening ? tr("Connecting…") : (m_onlineDevices.contains(device) ? tr("Disconnect") : tr("Connect"))));
+        button->setEnabled(scanning || !opening);
+    };
+    show(m_conveyorPage->ui->pbConveyorConnect, m_conveyorPage->ui->cbSelectedConveyor->currentText());
+    const QString encoder = m_encoderPage->ui->cbSelectedEncoder->currentText();
+    const QString linked = m_encoderPage->linkedConveyor();
+    show(m_encoderPage->ui->pbConnectEncoder, linked.isEmpty() ? encoder : linked);
+    if (linked.isEmpty()) {
+        updateConnectionSummary(encoder, m_inventoryPorts.value(encoder, QStringLiteral("NONE")));
+    } else {
+        m_encoderPage->ui->lbEncoderCOMname->setText(tr("Via %1").arg(linked));
+        m_encoderPage->ui->lbEncoderCOMname->setToolTip(tr("Uses the connection of %1.").arg(linked));
+    }
     updateConveyorControls();
 }
 
@@ -8744,9 +8747,6 @@ void RobotWindow::ChangeConveyorLinkToEncoder(int state)
         return;
     VariableManager::instance().updateVarScoped(ProjectName, encoder + ".ConveyorLinkToEncoder", state);
     applyEncoderRoute(encoder);
-    if (m_encoderPage->ui->cbEncoderType->currentText() == "X Encoder") {
-        m_encoderPage->ui->pbConnectEncoder->setVisible(state != Qt::Checked);
-    }
     updateEncoderChannelControl();
 }
 

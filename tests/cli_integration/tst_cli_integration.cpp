@@ -2667,6 +2667,100 @@ private slots:
         QCOMPARE(peer->readLine().trimmed(), QByteArray("M315"));
     }
 
+    void linkedXEncoderConnectsItsXConveyorBoard()
+    {
+        // An X Conveyor and its X Encoder are one board. Connect on a linked
+        // encoder opens the conveyor's connection, which carries both.
+        QTemporaryDir settings;
+        QVERIFY(settings.isValid());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        const auto originalDirectory = QDir::currentPath();
+        QVERIFY(QDir::setCurrent(settings.path()));
+        QTextEdit log;
+        teSoftwareLog = &log;
+        const auto restoreGlobals = qScopeGuard([&] {
+            teSoftwareLog = nullptr;
+            QDir::setCurrent(originalDirectory);
+        });
+
+        QTcpServer controller;
+        QVERIFY(controller.listen(QHostAddress::LocalHost));
+        RobotWindow window(nullptr, "shared_board_" + QUuid::createUuid().toString(QUuid::WithoutBraces));
+        closeTestNetworkListeners(window);
+        auto* conveyor = window.m_conveyorPage->ui.get();
+        auto* encoder = window.m_encoderPage->ui.get();
+        conveyor->cbConveyorType->setCurrentIndex(conveyor->cbConveyorType->findText("X Conveyor"));
+        QCOMPARE(conveyor->cbSelectedConveyor->currentText(), QString("conveyor0"));
+        encoder->cbSelectedEncoder->setCurrentText("encoder0");
+        encoder->cbEncoderType->setCurrentText("X Encoder");
+        encoder->cbConveyorLinkToEncoder->setCurrentText("conveyor0");
+        encoder->cbLinkToConveyorX->setChecked(true);
+        QVERIFY(!encoder->pbConnectEncoder->isHidden());
+        QCOMPARE(encoder->pbConnectEncoder->text(), QString("Connect"));
+        QCOMPARE(encoder->lbEncoderCOMname->text(), QString("Via conveyor0"));
+
+        const QString address = QStringLiteral("127.0.0.1:%1").arg(controller.serverPort());
+        QStringList choices;
+        QTimer::singleShot(0, &window, [&] {
+            if (auto* choice = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+                choices = choice->comboBoxItems();
+                choice->setTextValue("Socket");
+                choice->accept();
+                QTimer::singleShot(0, &window, [&] {
+                    if (auto* socket = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+                        socket->setTextValue(address);
+                        socket->accept();
+                    }
+                });
+            }
+        });
+        encoder->pbConnectEncoder->click();
+        QCOMPARE(choices, (QStringList{"Serial", "Socket"}));
+        QTRY_VERIFY(controller.hasPendingConnections());
+        auto* peer = controller.nextPendingConnection();
+        QTRY_VERIFY(peer->canReadLine());
+        QCOMPARE(peer->readLine().trimmed(), QByteArray("M315")); // The conveyor reads its mode.
+        peer->write("M:2 S:31.83 R:0\n");
+        QTRY_COMPARE(encoder->pbConnectEncoder->text(), QString("Disconnect"));
+        QCOMPARE(conveyor->pbConveyorConnect->text(), QString("Disconnect"));
+        QTRY_COMPARE(conveyor->cbConveyorMode->currentText(), QString("Velocity Control"));
+
+        // Encoder and conveyor commands share the one connection.
+        auto* broker = window.findChild<DeviceCommandBroker*>();
+        QVERIFY(broker);
+        QSignalSpy replies(broker, &DeviceCommandBroker::ResponseForOwner);
+        QVERIFY(broker->Submit("test/encoder", "encoder0", "M317", DeviceCommandBroker::Origin::Manual, true, 2000));
+        QTRY_VERIFY(peer->canReadLine());
+        QCOMPARE(peer->readLine().trimmed(), QByteArray("M317"));
+        peer->write("P0:12.50\n");
+        QTRY_COMPARE(replies.size(), 1);
+        QCOMPARE(replies.first().at(0).toString(), QString("test/encoder"));
+        QCOMPARE(replies.first().at(2).toString(), QString("P0:12.50"));
+        QTRY_VERIFY(conveyor->pbSetConveyorSpeed->isEnabled());
+        conveyor->leConveyorXSpeed->setText("40");
+        conveyor->pbSetConveyorSpeed->click();
+        QTRY_VERIFY(peer->canReadLine());
+        QCOMPARE(peer->readLine().trimmed().simplified(), QByteArray("M311 40.000000"));
+        peer->write("Ok\n");
+        QTRY_VERIFY(conveyor->pbStopConveyor->isEnabled());
+        conveyor->pbStopConveyor->click();
+        QTRY_VERIFY(peer->canReadLine());
+        QCOMPARE(peer->readLine().trimmed(), QByteArray("M311 0"));
+        peer->write("Ok\n");
+        QTest::qWait(50);
+        QVERIFY(!controller.hasPendingConnections()); // The encoder opened nothing of its own.
+
+        encoder->pbConnectEncoder->click();
+        QTRY_COMPARE(encoder->pbConnectEncoder->text(), QString("Connect"));
+        QCOMPARE(conveyor->pbConveyorConnect->text(), QString("Connect"));
+
+        // Unlinked, the encoder page shows the encoder's own connection again.
+        encoder->cbLinkToConveyorX->setChecked(false);
+        QVERIFY(encoder->lbEncoderCOMname->text() != QString("Via conveyor0"));
+        QCOMPARE(encoder->pbConnectEncoder->text(), QString("Connect"));
+    }
+
     void mcpDiscoversAndExecutesTools()
     {
         QTemporaryDir settings;

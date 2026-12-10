@@ -56,7 +56,7 @@ In **Device**, select **X Conveyor**, check **Auto**, and click **Connect** to s
 - In **Velocity Control** (`M310 2`), **Run at Speed** applies a signed speed in mm/s with `M311`. Hold **Forward** or **Backward** to jog. **Stop** sends `M311 0`.
 - In **Position Control** (`M310 1`), set a positive move speed with `M313`, then enter an absolute target in mm with `M312`. The controller acknowledges the move when it finishes. After stopping an active move with `M315 P`, click **Reset Position Origin**. The current motor position becomes 0 mm and the target field clears. Enter a new target to move again.
 - In **Potentiometer** mode (`M310 3`), the onboard knob controls the belt. **Output Control** (`M310 0`) exposes the PUL, DIR, and EN motor pins.
-- To use the built-in encoder, choose **X Encoder**, enable **Link to X Conveyor**, and select the conveyor. Use absolute encoder reporting (`M316 0`) for tracking. The app reads `P0` with `M317` and resets the encoder with `M317 R`. The motor origin and encoder origin are separate.
+- To use the built-in encoder, choose **X Encoder**, enable **Link to X Conveyor**, and select the conveyor. The X Conveyor and X Encoder are one controller board, so one connection serves both: **Connect** on either page opens the conveyor's connection, and the encoder page then shows `Via conveyorN`. Use absolute encoder reporting (`M316 0`) for tracking. The app reads `P0` with `M317` and resets the encoder with `M317 R`. The motor origin and encoder origin are separate.
 
 [X Conveyor / X Encoder firmware command reference](https://docs.deltaxrobot.com/reference/gcodes/gc_industrial_conveyor/)
 

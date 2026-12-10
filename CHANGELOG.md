@@ -5,6 +5,13 @@ semantic versioning after the first governed public release.
 
 ## Unreleased
 
+### Added
+
+- An X Encoder linked to an X Conveyor can be connected from the Encoder page.
+  The two are one controller board, so **Connect** there opens the conveyor's
+  connection, and both pages control the board through it. Before, the
+  Connect button was hidden on a linked encoder.
+
 ### Changed
 
 - Mouse Control is now a map of the robot's reach seen from above, with a Z

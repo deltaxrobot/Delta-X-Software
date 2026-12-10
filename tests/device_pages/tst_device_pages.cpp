@@ -157,12 +157,15 @@ void DevicePagesTest::encoderShowsControlsForItsType_data()
     QTest::addColumn<QString>("type");
     QTest::addColumn<bool>("linked");
     QTest::addColumn<QList<bool>>("shown"); // connect, set velocity, link to X, conveyor source
-    QTest::newRow("X Encoder") << "X Encoder" << false << QList<bool>{true, false, true, true};
-    QTest::newRow("X Encoder linked") << "X Encoder" << true << QList<bool>{false, false, true, true};
-    QTest::newRow("Sub Encoder") << "Sub Encoder" << false << QList<bool>{false, false, false, true};
-    QTest::newRow("Virtual Encoder") << "Virtual Encoder" << false << QList<bool>{false, true, true, true};
-    QTest::newRow("Virtual Encoder linked") << "Virtual Encoder" << true << QList<bool>{false, true, true, true};
-    QTest::newRow("no type") << "" << false << QList<bool>{false, false, false, false};
+    QTest::addColumn<QString>("connection"); // the conveyor whose connection Connect opens
+    QTest::newRow("X Encoder") << "X Encoder" << false << QList<bool>{true, false, true, true} << "";
+    // One board: Connect stays and opens the linked X Conveyor's connection.
+    QTest::newRow("X Encoder linked") << "X Encoder" << true << QList<bool>{true, false, true, true} << "conveyor1";
+    QTest::newRow("Sub Encoder") << "Sub Encoder" << false << QList<bool>{false, false, false, true} << "";
+    QTest::newRow("Sub Encoder checked") << "Sub Encoder" << true << QList<bool>{false, false, false, true} << "";
+    QTest::newRow("Virtual Encoder") << "Virtual Encoder" << false << QList<bool>{false, true, true, true} << "";
+    QTest::newRow("Virtual Encoder linked") << "Virtual Encoder" << true << QList<bool>{false, true, true, true} << "";
+    QTest::newRow("no type") << "" << false << QList<bool>{false, false, false, false} << "";
 }
 
 void DevicePagesTest::encoderShowsControlsForItsType()
@@ -170,16 +173,20 @@ void DevicePagesTest::encoderShowsControlsForItsType()
     QFETCH(QString, type);
     QFETCH(bool, linked);
     QFETCH(QList<bool>, shown);
+    QFETCH(QString, connection);
     QWidget tab;
     EncoderPage page(&tab);
     page.ui->cbEncoderType->setCurrentIndex(page.ui->cbEncoderType->findText(type));
     page.ui->cbLinkToConveyorX->setChecked(linked);
+    page.ui->cbConveyorLinkToEncoder->addItems({"conveyor0", "conveyor1"});
+    page.ui->cbConveyorLinkToEncoder->setCurrentText("conveyor1");
 
     page.showTypeControls();
 
     QCOMPARE((QList<bool>{!page.ui->pbConnectEncoder->isHidden(), !page.ui->pbSetEncoderVelocity->isHidden(),
                           !page.ui->cbLinkToConveyorX->isHidden(), !page.ui->cbConveyorLinkToEncoder->isHidden()}),
              shown);
+    QCOMPARE(page.linkedConveyor(), connection);
 }
 
 void DevicePagesTest::encoderShowsMeasuredVelocity()
