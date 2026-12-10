@@ -2343,7 +2343,9 @@ private slots:
             auto* gallery = dialog->findChild<QListWidget*>("datasetGalleryGrid");
             QVERIFY(gallery && gallery->isVisible());
             // Stop before the image source loops around to the first full object.
-            QTRY_VERIFY_WITH_TIMEOUT(received >= frames.size() - 2, 12000);
+            // The 110 frames take about 7 s on an Apple M-series Mac and 16 s on a
+            // GitHub macOS runner.
+            QTRY_VERIFY_WITH_TIMEOUT(received >= frames.size() - 2, 60000);
             QCOMPARE(gallery->count(), 2);
             panel->click();
             QVERIFY(run->isVisible());
