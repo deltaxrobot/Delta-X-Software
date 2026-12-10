@@ -2576,7 +2576,7 @@ private slots:
         QTRY_VERIFY(peer->canReadLine());
         QCOMPARE(peer->readLine().trimmed(), QByteArray("M315"));
         peer->write("M:3 S:31.83 R:0\n");
-        QTRY_COMPARE(ui->cbConveyorMode->currentText(), QString("Potentiometer"));
+        QTRY_COMPARE(ui->cbConveyorMode->currentText(), QString("Input Control"));
         QTRY_VERIFY(ui->pbSetConveyorMode->isEnabled());
         QVERIFY(ui->pbForwardConveyor->isHidden());
 

@@ -55,6 +55,13 @@ semantic versioning after the first governed public release.
 
 ### Fixed
 
+- On an X Conveyor, the mode sent with `M310 3` is now called **Input
+  Control**, as in firmware 2.1.1: the controller's input pins and the encoder
+  buttons drive the belt. It was called **Potentiometer**, which is the name
+  only a Desktop Conveyor uses for it.
+- The encoder configuration answer to `M318` is now understood when the X
+  Encoder is in button mode (`M316 3`). Before, the app did not take it as the
+  answer and the request ran into its timeout.
 - A Multi-Tool job whose Blob tools were sampled on a different image size, for
   example on another camera, no longer shows **Camera issue** on the **Image**
   step. The **Parts** step now names the tool and both image sizes and asks you

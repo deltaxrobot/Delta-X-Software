@@ -77,7 +77,7 @@ bool matchesResponse(const QString& device, const QString& command, const QStrin
             if (words.size() > 1)
                 return ack;
             static const QRegularExpression config(
-                QStringLiteral("^M:[0-2]\\s+C:[124]\\s+S:[0-9.]+\\s+R:[01]\\s+T:\\d+$"));
+                QStringLiteral("^M:[0-3]\\s+C:[124]\\s+S:[0-9.]+\\s+R:[01]\\s+T:\\d+$"));
             return config.match(reply).hasMatch();
         }
         if (code == "M319") {

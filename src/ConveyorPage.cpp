@@ -1,7 +1,9 @@
 #include "ConveyorPage.h"
 
+#include "ConveyorProtocol.h"
 #include "ui_ConveyorPage.h"
 
+#include <QStandardItemModel>
 #include <QtMath>
 
 ConveyorPage::ConveyorPage(QWidget* tab) : QObject(tab), ui(std::make_unique<Ui::ConveyorPage>())
@@ -33,4 +35,17 @@ bool ConveyorPage::setJogSpeed(int direction)
         speed = 50;
     ui->leConveyorXSpeed->setText(QString::number(direction < 0 ? -qAbs(speed) : qAbs(speed)));
     return true;
+}
+
+void ConveyorPage::showModesOf(int profile)
+{
+    using namespace ConveyorProtocol;
+    const bool knob = profile == Desktop;
+    ui->cbConveyorMode->setItemText(Local, knob ? tr("Potentiometer") : tr("Input Control"));
+    ui->cbConveyorMode->setItemData(Local,
+                                    knob ? tr("Use the onboard speed knob.")
+                                         : tr("The controller's input pins and the encoder buttons drive the belt."),
+                                    Qt::ToolTipRole);
+    if (auto* model = qobject_cast<QStandardItemModel*>(ui->cbConveyorMode->model()))
+        model->item(Outputs)->setEnabled(!knob);
 }

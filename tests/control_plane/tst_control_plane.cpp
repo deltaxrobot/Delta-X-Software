@@ -995,6 +995,16 @@ void ControlPlaneTest::xConveyorEncoderUsesNativeReplies()
     QCOMPARE(writes.last().at(1).toString(), QString("M317 R"));
     broker.HandleDeviceResponse("conveyor1", "Ok");
     QCOMPARE(replies.count(), 3);
+
+    // Firmware 2.1.1 adds encoder mode 3, the A/B buttons (M316 3), so the
+    // configuration answer can name it.
+    QVERIFY(broker.Submit("ui", "encoder2", "M318", Origin::Manual));
+    QCOMPARE(writes.last().at(1).toString(), QString("M318"));
+    broker.HandleDeviceResponse("conveyor1", "M:4 C:2 S:10.24 R:1 T:500");
+    QCOMPARE(replies.count(), 3);
+    broker.HandleDeviceResponse("conveyor1", "M:3 C:2 S:10.24 R:1 T:500");
+    QCOMPARE(replies.count(), 4);
+    QCOMPARE(replies.last().at(2).toString(), QString("M:3 C:2 S:10.24 R:1 T:500"));
 }
 
 void ControlPlaneTest::xConveyorVelocityStopPreservesTheSession()

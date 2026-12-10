@@ -25,6 +25,12 @@ class ConveyorPage : public QObject
     // not hold a finite number.
     bool setJogSpeed(int direction);
 
+    // Names the modes the conveyor type offers, a ConveyorProtocol::Profile.
+    // The local mode is the Desktop Conveyor's speed knob, but on the X
+    // Conveyor (M310 3) its input pins and the encoder buttons drive the belt.
+    // The Desktop Conveyor has no Output Control.
+    void showModesOf(int profile);
+
     const std::unique_ptr<Ui::ConveyorPage> ui;
 
   signals:

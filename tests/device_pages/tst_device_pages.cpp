@@ -1,4 +1,5 @@
 #include "ConveyorPage.h"
+#include "ConveyorProtocol.h"
 #include "EncoderPage.h"
 #include "RobotPage.h"
 #include "ExternalDevicePage.h"
@@ -36,6 +37,7 @@ class DevicePagesTest : public QObject
     void encoderShowsMeasuredVelocity();
     void conveyorFormKeepsNamesAndMargins();
     void conveyorCustomCommandsAreRequested();
+    void conveyorNamesTheModesOfItsType();
     void conveyorJogSpeedFollowsTheDirection_data();
     void conveyorJogSpeedFollowsTheDirection();
     void robotFormKeepsNamesAndMargins();
@@ -258,6 +260,32 @@ void DevicePagesTest::conveyorCustomCommandsAreRequested()
     for (const auto& arguments : requested)
         seen << arguments.at(0).toString();
     QCOMPARE(seen, expected);
+}
+
+void DevicePagesTest::conveyorNamesTheModesOfItsType()
+{
+    using namespace ConveyorProtocol;
+    QWidget tab;
+    ConveyorPage page(&tab);
+    auto* modes = page.ui->cbConveyorMode;
+    const auto outputsEnabled = [modes] {
+        return bool(modes->model()->flags(modes->model()->index(Outputs, 0)) & Qt::ItemIsEnabled);
+    };
+
+    page.showModesOf(XConveyor);
+    QCOMPARE(modes->itemText(Local), QString("Input Control"));
+    QVERIFY(modes->itemData(Local, Qt::ToolTipRole).toString().contains("input pins"));
+    QVERIFY(outputsEnabled());
+
+    page.showModesOf(Desktop);
+    QCOMPARE(modes->itemText(Local), QString("Potentiometer"));
+    QCOMPARE(modes->itemData(Local, Qt::ToolTipRole).toString(), QString("Use the onboard speed knob."));
+    QVERIFY(!outputsEnabled());
+
+    page.showModesOf(XConveyor);
+    QCOMPARE(modes->itemText(Local), QString("Input Control"));
+    QVERIFY(outputsEnabled());
+    QCOMPARE(modes->itemText(Velocity), QString("Velocity Control"));
 }
 
 void DevicePagesTest::conveyorJogSpeedFollowsTheDirection_data()

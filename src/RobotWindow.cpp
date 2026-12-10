@@ -7599,10 +7599,7 @@ void RobotWindow::ChangeConveyorType(int index)
     m_conveyorPage->ui->fConveyorX->setVisible(index == Desktop || index == XConveyor);
     m_conveyorPage->ui->fConveyorXHub->setVisible(index == Hub);
     m_conveyorPage->ui->fConveyorCustom->setVisible(index == Custom);
-    m_conveyorPage->ui->cbConveyorMode->setItemText(Local, tr("Potentiometer"));
-    m_conveyorPage->ui->cbConveyorMode->setItemData(Local, tr("Use the onboard speed knob."), Qt::ToolTipRole);
-    if (auto* model = qobject_cast<QStandardItemModel*>(m_conveyorPage->ui->cbConveyorMode->model()))
-        model->item(Outputs)->setEnabled(index != Desktop);
+    m_conveyorPage->showModesOf(index);
     const int mode = m_deviceCommandBroker->conveyorMode(conveyor);
     const QSignalBlocker blocker(m_conveyorPage->ui->cbConveyorMode);
     if (mode >= 0 && hasModeQuery(index))
