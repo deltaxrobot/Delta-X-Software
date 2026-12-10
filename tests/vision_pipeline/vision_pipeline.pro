@@ -49,3 +49,5 @@ win32:msvc* {
     QMAKE_CXXFLAGS += /std:c++17 /Zc:__cplusplus
 }
 win32:LIBS += strmiids.lib mfuuid.lib ole32.lib oleaut32.lib
+
+include($$PWD/../common/test_isolation.pri)

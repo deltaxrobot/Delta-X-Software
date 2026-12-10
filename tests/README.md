@@ -156,6 +156,24 @@ Use `--require-industrial-plugin` in release validation when skipping it must fa
 `tests/tests.pro` is also provided for IDE discovery and aggregate qmake builds;
 the Python runner remains the canonical build-and-test entry point.
 
+## Settings and data stay out of the user's folders
+
+Every suite's `.pro` includes `tests/common/test_isolation.pri`. Before `main()`
+it turns on `QStandardPaths` test mode. When the application object starts, it
+sets the organization to `DeltaXTests` and the application name to the suite's
+executable, and makes `QSettings()` write INI files. `VariableManager`,
+`SettingsManager` and every other settings or data path then resolve inside Qt's
+test locations (`~/.qttest` on macOS and Linux), never the operator's
+`settings.ini`. A test may change the names or paths for its own purpose; it
+must not turn test mode off. `variable_manager` checks where the files land.
+
+The runner records the user's real settings files and folders before and after
+each suite: the application's `settings.ini`, `settings_backup.ini` and
+`preferences.ini`, the older `DeltaRobotSoftware` folder without the
+organization, and a folder named after any suite executable. It fails a suite
+that changes them. If the Delta X application is running, it may save its own
+settings during the run; close it and run the suite again.
+
 ## UI regression checks
 
 The Robot panel tests also exercise `RobotPanelLayout` without device objects:

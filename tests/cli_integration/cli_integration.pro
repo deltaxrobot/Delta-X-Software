@@ -8,3 +8,5 @@ RC_ICONS =
 SOURCES -= $$clean_path($$PWD/../../src/main.cpp)
 INCLUDEPATH += $$PWD/../../cli
 SOURCES += $$PWD/tst_cli_integration.cpp $$PWD/../../cli/McpStdio.cpp
+
+include($$PWD/../common/test_isolation.pri)

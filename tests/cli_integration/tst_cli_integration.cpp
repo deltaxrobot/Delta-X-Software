@@ -247,7 +247,6 @@ private slots:
             const auto cleanup = qScopeGuard([testData, identity] {
                 if (QFileInfo(testData).fileName() == identity)
                     QDir(testData).removeRecursively();
-                QStandardPaths::setTestModeEnabled(false);
             });
             for (const auto& part : {QString("create"), QString("reopen")}) {
                 QProcess child;

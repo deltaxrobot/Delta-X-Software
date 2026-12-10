@@ -20,3 +20,5 @@ HEADERS += $$PWD/../../include/DrawingProgram.h \
     $$PWD/../../include/DrawingExporter.h \
     $$PWD/../../include/DrawingPage.h \
     $$PWD/../../include/UiTheme.h
+
+include($$PWD/../common/test_isolation.pri)

@@ -45,3 +45,5 @@ FORMS += $$PWD/../../ui/GcodeReference.ui
 win32:msvc* {
     QMAKE_CXXFLAGS += /std:c++17 /Zc:__cplusplus /permissive- /bigobj /FS
 }
+
+include($$PWD/../common/test_isolation.pri)

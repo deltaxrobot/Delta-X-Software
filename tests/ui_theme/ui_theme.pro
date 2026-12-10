@@ -79,3 +79,5 @@ FORMS += $$PWD/../../ui/RobotWindow.ui $$PWD/../../ui/MainWindow.ui \
     $$PWD/../../ui/VisionPage.ui $$PWD/../../ui/ProgramCodePage.ui \
     $$PWD/../../ui/EncoderPage.ui $$PWD/../../ui/ConveyorPage.ui $$PWD/../../ui/RobotPage.ui
 RESOURCES += $$PWD/../../resource.qrc
+
+include($$PWD/../common/test_isolation.pri)
