@@ -169,8 +169,12 @@ void ExternalVisionProcessTest::stopEndsTheScriptAsRequested()
     QVERIFY(!process.isRunning());
 #ifndef Q_OS_WIN // Windows console programs ignore terminate(); stop() kills them.
     // The next run starts clean, and terminate() is not a requested stop.
+    const auto outputBefore = output.size();
     QVERIFY(process.start(launchFor(script)));
-    QTRY_VERIFY_WITH_TIMEOUT(process.isRunning(), 15000);
+    QVERIFY(process.isRunning());
+    // Wait for the script itself. A signal sent between fork and exec reaches
+    // a copy of this test, whose QtTest handler then reports a fatal error.
+    QTRY_VERIFY_WITH_TIMEOUT(output.size() > outputBefore, 15000);
     process.terminate();
     QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 2, 10000);
     QCOMPARE(finished.last().at(2).toBool(), false);
