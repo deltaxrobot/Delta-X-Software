@@ -144,7 +144,7 @@ jobs:
         run: python -m unittest discover -s tests/tooling -p test_windows_installer.py -v
 
       - name: Upload verified package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: DeltaRobotSoftware-windows-x64
           path: |
