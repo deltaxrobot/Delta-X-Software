@@ -7,3 +7,5 @@ INCLUDEPATH += $$PWD/../../include
 SOURCES += $$PWD/tst_phone_camera.cpp $$PWD/../../src/PhoneCameraServer.cpp
 HEADERS += $$PWD/../../include/PhoneCameraServer.h
 RESOURCES += $$PWD/phone-camera.qrc
+
+include($$PWD/../common/test_isolation.pri)

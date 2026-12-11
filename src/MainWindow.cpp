@@ -1,12 +1,27 @@
+#include "ActivityPanel.h"
 #include "MainWindow.h"
+#include "AppStoragePaths.h"
 #include "SoftwareManager.h"
 #include "ui_MainWindow.h"
 #include "SettingsManager.h"
 #include "SettingsPanel.h"
+#include "PluginHostBridge.h"
+#include "PluginSettingsPage.h"
 #include "UiTheme.h"
+#include "UpdateNotice.h"
+#include "ProjectSocketStatus.h"
+#include <QFontDatabase>
+#include <QTabBar>
+#include <QToolButton>
 #include "GScriptCliBridge.h"
 #include "sdk/DeltaXVersion.h"
 #include <QStyle>
+#include <QMenuBar>
+#include <QMenu>
+#include <QStatusBar>
+#include <QMessageBox>
+#include <QPointer>
+#include <memory>
 
 
 MainWindow::MainWindow(QWidget *parent) :
@@ -14,22 +29,71 @@ MainWindow::MainWindow(QWidget *parent) :
     ui(new Ui::MainWindow)
 {
     ui->setupUi(this);
-    // The application theme owns shared widget styling. MainWindow.ui kept its
-    // legacy theme on centralWidget (not on the window), so clear every
-    // Designer-level stylesheet before semantic roles are applied.
     ui->wgLeftPanel->setProperty("navigationRail", true);
     UiTheme::prepareForm(this);
     setWindowTitle(tr("Delta X Software - Version %1 (%2)")
                        .arg(QString::fromLatin1(DeltaXVersion::Application),
                             QString::fromLatin1(DeltaXVersion::Revision)));
-    ui->teLoggingBox->setReadOnly(true);
-    ui->teLoggingBox->setMinimumHeight(0);
-    ui->teLoggingBox->setMaximumHeight(34);
-    ui->tbExpandLoggingBox->setToolTip(tr("Show logs"));
-    ui->tbExpandLoggingBox->setAccessibleName(tr("Toggle application logs"));
+    ui->verticalLayout_11->removeWidget(ui->swPageStack);
+    m_activity = new ActivityPanel(ui->swPageStack, this);
+    ui->verticalLayout_11->addWidget(m_activity);
+    connect(m_activity, &ActivityPanel::navigate, this, [this](const ActivityEntry& entry) {
+        auto* project = SoftwareProjectManager->GetProject(entry.project);
+        if (!project) {
+            statusBar()->showMessage(tr("Open the original project to view this event."), 5000);
+            return;
+        }
+        SetDefaultPage(PAGE_PROJECT);
+        ui->twProjectManager->setCurrentWidget(project->parentWidget());
+        const auto reason = project->openActivityTarget(entry);
+        if (!reason.isEmpty()) statusBar()->showMessage(reason, 6000);
+    });
 
     InitVariables();
     new GScriptCliBridge(SoftwareProjectManager, this);
+
+    auto* help = menuBar()->addMenu(tr("&Help"));
+    auto* checkUpdates = help->addAction(tr("Check for Updates..."));
+    help->addAction(tr("Update Settings..."), this, [this] { SetDefaultPage(PAGE_SETTING); });
+    DeltaXVersionManager = new VersionManager(this, checkUpdates);
+    auto& settings = SettingsManager::instance();
+    const auto syncUpdates = [this, &settings] {
+        DeltaXVersionManager->setAutomatic(settings.getGeneralSettings().checkUpdates);
+    };
+    connect(&settings, &SettingsManager::settingsLoaded, this, syncUpdates);
+    connect(&settings, &SettingsManager::settingsChanged, this,
+            [syncUpdates](const QString& category, const QString&) {
+        if (category == "General") syncUpdates();
+    });
+    connect(DeltaXVersionManager, &VersionManager::notice, this, [this](const QString& message) {
+        statusBar()->showMessage(message, 12000);
+    });
+    connect(DeltaXVersionManager, &VersionManager::restartRequested, this, [this] {
+        m_installUpdateOnClose = true;
+        close();
+        m_installUpdateOnClose = false;
+    });
+    // Keep update progress visible even while other temporary status messages are shown.
+    m_updateNotice = new UpdateNotice(this);
+    statusBar()->addPermanentWidget(m_updateNotice);
+    connect(DeltaXVersionManager, &VersionManager::downloadProgress, m_updateNotice, &UpdateNotice::showDownload);
+    connect(DeltaXVersionManager, &VersionManager::downloadFailed, m_updateNotice, &QWidget::hide);
+    auto* availability = new QTimer(m_updateNotice);
+    availability->setInterval(500);
+    connect(availability, &QTimer::timeout, this, [this, availability] {
+        if (m_updateNotice->isHidden()) {
+            availability->stop();
+            return;
+        }
+        m_updateNotice->setInstallAvailable(canRestartForUpdate());
+    });
+    connect(DeltaXVersionManager, &VersionManager::updateReady, this, [this, availability](const QString& version) {
+        m_updateNotice->showReady(version, canRestartForUpdate());
+        availability->start();
+    });
+    connect(m_updateNotice, &UpdateNotice::installRequested, DeltaXVersionManager,
+            &VersionManager::restartRequested);
+    syncUpdates();
 
     UiTheme::setControlRole(ui->pbStartSystem, QStringLiteral("success"));
     UiTheme::setControlRole(ui->pbStopSystem, QStringLiteral("danger"));
@@ -38,7 +102,6 @@ MainWindow::MainWindow(QWidget *parent) :
     UiTheme::setControlRole(ui->pbResetSettings, QStringLiteral("danger"));
     UiTheme::setControlRole(ui->pbRestoreSettings, QStringLiteral("warning"));
     UiTheme::setControlRole(ui->pbDeleteSelectedVar, QStringLiteral("danger"));
-    UiTheme::setControlRole(ui->tbExpandLoggingBox, QStringLiteral("quiet"));
     UiTheme::polishWidgetTree(this);
 }
 
@@ -85,21 +148,7 @@ void MainWindow::InitVariables()
 
     // -------------------------
 
-    QElapsedTimer time;
-    qint64 start = time.elapsed();
-
-    connect(&timer1, &QTimer::timeout, this, &MainWindow::SaveProjectToFile);
-//    timer1.start(5000);
-
     SetLoadingIconRun(true);
-
-    // ---- Check software version ----
-
-    DeltaXVersionManager = new VersionManager(this);
-    DeltaXVersionManager->CurrentVersion =
-        QString::fromLatin1(DeltaXVersion::Application);
-    DeltaXVersionManager->SoftwareName = "DeltaXSoftware";
-    DeltaXVersionManager->CheckNewVersion(true);
 
     // ----- Init Pointer -----
     SoftwareManager::GetInstance()->SoftwarePointer = this;
@@ -113,6 +162,10 @@ void MainWindow::InitVariables()
     connect(ui->pbResetSettings, &QPushButton::clicked, m_settingsPanel, &SettingsPanel::onResetSettings);
     connect(ui->pbBackupSettings, &QPushButton::clicked, m_settingsPanel, &SettingsPanel::onBackupSettings);
     connect(ui->pbRestoreSettings, &QPushButton::clicked, m_settingsPanel, &SettingsPanel::onRestoreSettings);
+    m_pluginSettings = new PluginSettingsPage(
+        PluginSystemSettings::builtInDirectory(QApplication::applicationDirPath()), ui->twSettingsCategories);
+    m_pluginSettings->setObjectName(QStringLiteral("tabPlugins"));
+    ui->twSettingsCategories->addTab(m_pluginSettings, tr("Plugins"));
 
     //------- Dasboard --------
     Dashboard = new TabDashboard();
@@ -132,11 +185,9 @@ void MainWindow::InitVariables()
     // Set Project page as default startup page
     SetDefaultPage(PAGE_PROJECT);
 
-//    ui->tbHome->click();
-
     //-------- UX --------
 
-    teSoftwareLog = ui->teLoggingBox;
+
 
 
 
@@ -146,27 +197,44 @@ void MainWindow::InitVariables()
     SoftwareProjectManager->InitTabManager(ui->twProjectManager);
     SoftwareProjectManager->InitAddNewTab(ui->tabAddNewButton);
     SoftwareProjectManager->IsNewTabSlotOutside = true;
+    m_socketStatus = new ProjectSocketStatus;
+    statusBar()->addPermanentWidget(m_socketStatus);
+    connect(m_socketStatus, &ProjectSocketStatus::phoneControlRequested, this, [this] {
+        if (auto* project = selectedProject())
+            emit project->webControlRequested();
+    });
+    m_projectSettings = new QToolButton(ui->twProjectManager);
+    m_projectSettings->setObjectName("projectSettings");
+    m_projectSettings->setAccessibleName(tr("Project Settings"));
+    m_projectSettings->setToolTip(m_projectSettings->accessibleName());
+    m_projectSettings->setIcon(QIcon(":/icon/settings_64px.png"));
+    m_projectSettings->setIconSize(QSize(16, 16));
+    m_projectSettings->setProperty("iconOnly", true);
+    m_projectSettings->setFixedSize(32, 30);
+    m_projectSettings->setAutoRaise(true);
+    ui->twProjectManager->setCornerWidget(m_projectSettings, Qt::TopRightCorner);
+    ui->twProjectManager->tabBar()->setUsesScrollButtons(true);
+    connect(ui->twProjectManager, &QTabWidget::currentChanged, this, &MainWindow::refreshProjectControls);
+    connect(m_projectSettings, &QToolButton::clicked, this, [this] {
+        if (auto* project = selectedProject())
+            emit project->projectSettingsRequested(ui->twProjectManager->tabText(ui->twProjectManager->currentIndex()));
+    });
+    refreshProjectControls();
 
     SoftwareManager::GetInstance()->SoftwareProjectManager = SoftwareProjectManager;
 
-    connect(SoftwareProjectManager, SIGNAL(NewTab_Signal(int)), SLOT(AddNewProjectAndRobot(int)));
-
-    QString projectPrefix = "project";
-    for (int i = 0; i < 10; i++)
-    {
-        QString projectName = projectPrefix + QString::number(i);
-
-        if (VariableManager::instance().containsSubKey(projectName) == true)
-        {
-            RobotWindow* robotWindow = AddNewProjectAndRobot(i);
-        }
-        else
-        {
-            break;
-        }
-    }    
+    connect(SoftwareProjectManager, &ProjectManager::NewTab_Signal, this, [this] {
+        openProject(ProjectManager::nextProjectId());
+    });
+    for (const auto& id : ProjectManager::savedProjectIds()) {
+        if (!VariableManager::instance().getVarScoped(id, "Project.Closed", false).toBool())
+            openProject(id);
+    }
 
     InitProjectUX();
+    QTimer::singleShot(0, this, [this] {
+        if (auto* project = selectedProject()) project->restoreLastUsbCamera();
+    });
 
     //------------- Init Widgets -----------
     // Expand only top level items for better performance
@@ -192,68 +260,112 @@ void MainWindow::InitVariables()
 
     Dashboard->SoftwareAuthority = SoftwareAuthority;
 
-//    InitProjectToOperator();
-
-//    on_pbApplyOperator_clicked();
-
     SetLoadingIconRun(false);
 
-//    qDebug() << time.elapsed() - start;
+}
+
+bool MainWindow::canRestartForUpdate() const
+{
+    if (SoftwareProjectManager)
+        for (auto* project : SoftwareProjectManager->RobotWindows)
+            if (project && !project->canRestartForUpdate()) return false;
+    return true;
 }
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
-    qDebug() << "MainWindow::closeEvent triggered";
-    bool result = CloseDialog->PopUp("Close software", "Do you want to close the software?");
-    qDebug() << "MainWindow::closeEvent dialog result =" << result;
-
-    if(result == false)
-    {
-        qDebug() << "MainWindow::closeEvent ignored";
-        event->ignore();
-    }
-    else
-    {
-        // Auto-save settings before closing
-        if (m_settingsPanel) {
-            m_settingsPanel->autoSaveSettings();
+    const auto projects = SoftwareProjectManager ? SoftwareProjectManager->RobotWindows
+                                                 : QList<RobotWindow*>{};
+    bool install = m_installUpdateOnClose;
+    bool asked = false;
+    // Closing while an update waits is the natural moment to install it: ask in
+    // the close question itself, and offer it only when the cell is idle.
+    const auto ready = DeltaXVersionManager ? DeltaXVersionManager->readyVersion() : QString();
+    if (!install && !ready.isEmpty()) {
+        std::unique_ptr<QMessageBox> question(UpdateNotice::createCloseQuestion(this, ready, canRestartForUpdate()));
+        question->exec();
+        const auto* clicked = question->clickedButton();
+        if (!clicked || clicked == question->button(QMessageBox::Cancel)) {
+            event->ignore();
+            return;
         }
-        
-        qDebug() << "MainWindow::closeEvent accepting and calling qApp->exit()";
-        qApp->exit();
-        event->accept();
+        install = clicked == UpdateNotice::installButton(question.get());
+        asked = true;
     }
+    const auto canUpdate = [this, &install] {
+        if (!install || canRestartForUpdate()) return true;
+        QMessageBox::warning(this, tr("Software Update"),
+            tr("Stop automation and disconnect all robot, conveyor and other control devices "
+               "from Delta X before installing the update."));
+        return false;
+    };
+    // An empty question skips the plain close question when it was already asked.
+    if (!canUpdate() ||
+        !RobotWindow::confirmCloseWithPrograms(this, projects,
+            install ? tr("Install software update") : tr("Close software"),
+            (asked || install) ? QString() : tr("Do you want to close the software?")) ||
+        !canUpdate()) {
+        event->ignore();
+        return;
+    }
+    if (m_settingsPanel)
+        m_settingsPanel->autoSaveSettings();
+    for (auto* window : projects)
+        if (window)
+            window->flushPendingUpdates();
+    if (!VariableManager::instance().saveToQSettings()) {
+        QMessageBox::warning(this, tr("Could not save projects"),
+                             tr("Check the settings folder and try closing Delta X again."));
+        event->ignore();
+        return;
+    }
+    if (install) {
+        QString error;
+        if (!DeltaXVersionManager->launchInstaller(&error)) {
+            QMessageBox::warning(this, tr("Software Update"), error);
+            event->ignore();
+            return;
+        }
+    }
+    m_closeAccepted = true;
+    qApp->exit();
+    event->accept();
 }
 
 void MainWindow::InitProjectUX()
 {
-//    connect(ui->tbOpenProject, SIGNAL(clicked()), this, SLOT(OpenProjectFromFile()));
-    connect(ui->tbSaveProject, SIGNAL(clicked()), this, SLOT(SaveProjectToFile()));
+    auto* openMenu = new QMenu(ui->tbOpenProject);
+    ui->tbOpenProject->setMenu(openMenu);
+    ui->tbOpenProject->setPopupMode(QToolButton::InstantPopup);
+    ui->tbOpenProject->setText(tr("Open project"));
+    ui->tbOpenProject->setAccessibleName(tr("Open project"));
+    ui->tbOpenProject->setToolTip(tr("Open a saved project"));
+    connect(openMenu, &QMenu::aboutToShow, this, [this, openMenu] {
+        openMenu->clear();
+        openMenu->addAction(tr("New project"), this, [this] { openProject(ProjectManager::nextProjectId()); });
+        const auto ids = ProjectManager::savedProjectIds();
+        if (!ids.isEmpty())
+            openMenu->addSeparator();
+        for (const auto& id : ids) {
+            auto* action = openMenu->addAction(ProjectManager::displayName(id), this, [this, id] { openProject(id); });
+            action->setData(id);
+        }
+    });
+    connect(ui->tbSaveProject, &QToolButton::clicked, this, &MainWindow::SaveProjectToFile);
 }
 
 void MainWindow::InitVisible()
 {
-    ui->tbSetting->setVisible(false);
+    ui->tbSetting->setVisible(true);
     ui->tbHome->setVisible(false);
     ui->tbCommunity->setVisible(false);
     ui->tbDocument->setVisible(false);
     ui->tbMarket->setVisible(false);
     ui->tbAuthority->setVisible(false);
     ui->tbSaveProject->setVisible(true);
-    ui->tbOpenProject->setVisible(false);
+    ui->tbOpenProject->setVisible(true);
 
     // ----- Load custom UI ----
-//    QSettings settings("customUI.ini", QSettings::IniFormat);
-//    QString softwareName = settings.value("SoftwareName", "Delta X Software").toString();
-
-//    softwareName = QString("%1 - %2").arg(softwareName).arg(DeltaXVersionManager->CurrentVersion);
-//    this->setWindowTitle(softwareName);
-
-//    QString systemName = settings.value("SystemName", "Delta Robot System").toString();
-//    ui->leOperatorTitle->setText(systemName);
-//    ui->lbOperatorTitile->setText(systemName);
-
-//    LoadOperatorSettings();
 }
 
 void MainWindow::InitProjectToOperator()
@@ -280,8 +392,8 @@ void MainWindow::InitProjectToOperator()
 
 void MainWindow::SaveOperatorSettings()
 {
-    const QString settingsPath =
-        QCoreApplication::applicationDirPath() + "/customUI.ini";
+    const QString settingsPath = AppStoragePaths::operatorSettingsFile();
+    QDir().mkpath(QFileInfo(settingsPath).absolutePath());
     QFile file(settingsPath);
     if (!file.exists())
     {
@@ -321,7 +433,7 @@ void MainWindow::SaveOperatorSettings()
 
 void MainWindow::LoadOperatorSettings()
 {
-    QSettings settings("customUI.ini", QSettings::IniFormat);
+    QSettings settings(AppStoragePaths::operatorSettingsFile(), QSettings::IniFormat);
 
     ui->leAuthorityPassword->setText(settings.value("AdminPassword", "1234").toString());
 
@@ -356,55 +468,71 @@ void MainWindow::LoadOperatorSettings()
     }
 }
 
-QStackedWidget* MainWindow::CreateNewProject(int index)
+RobotWindow* MainWindow::selectedProject() const
 {
-    QStackedWidget* stack = new QStackedWidget();
-    int projectTabID = ui->twProjectManager->count() - 1;
-    QString projectName = QString("project") + QString::number(projectTabID);
-    SoftwareProjectManager->AddNewTab(stack, projectTabID, projectName);
-
-    return stack;
+    const auto* page = qobject_cast<QStackedWidget*>(ui->twProjectManager->currentWidget());
+    return page ? qobject_cast<RobotWindow*>(page->currentWidget()) : nullptr;
 }
 
-RobotWindow *MainWindow::AddNewProjectAndRobot(int index)
+void MainWindow::refreshProjectControls()
 {
-    QStackedWidget *stack = CreateNewProject(index);
-
-    RobotWindow* robotWindow = new RobotWindow(this, SoftwareProjectManager->GetProjectName(index));
-    SoftwareProjectManager->RobotWindows.append(robotWindow);
-
-    robotWindow->SetMainStackedWidgetAndPages(ui->stackedWidget, ui->page, ui->pFullTabDisplay, ui->layoutFullTabDisplay);
-    robotWindow->SetSubStackedWidget(ui->swPageStack);
-
-    stack->addWidget(robotWindow);
-    stack->setCurrentWidget(robotWindow);
-
-    return robotWindow;
+    const auto* project = selectedProject();
+    m_activity->setProject(project ? project->ProjectName : QString());
+    m_socketStatus->setEndpoint(project ? project->serverEndpoint() : QString());
+    QStringList otherPhoneProjects;
+    for (int i = 0; i < ui->twProjectManager->count(); ++i) {
+        const auto* page = qobject_cast<QStackedWidget*>(ui->twProjectManager->widget(i));
+        const auto* other = page ? qobject_cast<RobotWindow*>(page->currentWidget()) : nullptr;
+        if (other && other != project && other->phoneControlActive())
+            otherPhoneProjects.append(ui->twProjectManager->tabText(i));
+    }
+    m_socketStatus->setPhoneControl(project && project->phoneControlActive(),
+                                    project ? project->phoneControlDeviceCount() : 0, otherPhoneProjects);
+    m_socketStatus->setVisible(project != nullptr);
+    m_projectSettings->setVisible(project != nullptr);
+    m_pluginSettings->showProject(project ? project->pluginManager() : nullptr);
 }
 
-void MainWindow::OpenProjectFromFile()
+RobotWindow* MainWindow::openProject(const QString& id)
 {
-//    QDir dir = QCoreApplication::applicationDirPath() + "/project/";
-//    if (!dir.exists())
-//        dir.mkpath(".");
+    if (auto* project = SoftwareProjectManager->GetProject(id)) {
+        ui->twProjectManager->setCurrentWidget(project->parentWidget());
+        return project;
+    }
 
-//    QString fileName = QFileDialog::getOpenFileName(this,
-//        tr("Open Delta X Project"), dir.path(), tr("Project File (*.prx)"));
-
-//    if (fileName.isEmpty())
-//        return;
-
-//    openProject(fileName);
+    auto& vars = VariableManager::instance();
+    const auto name = ProjectManager::displayName(id);
+    const bool known = vars.containsFullKeyScoped(id, "Project.DisplayName");
+    const bool wasClosed = vars.getVarScoped(id, "Project.Closed", false).toBool();
+    if (!known || wasClosed) {
+        vars.updateBatchScoped(id, {{"Project.DisplayName", name}, {"Project.Closed", false}});
+        vars.scheduleSave();
+    }
+    auto* stack = new QStackedWidget;
+    auto* project = new RobotWindow(stack, id);
+    // QMainWindow defaults to a top-level window even with a parent.
+    project->setWindowFlags(Qt::Widget);
+    project->SetMainStackedWidgetAndPages(ui->stackedWidget, ui->page, ui->pFullTabDisplay, ui->layoutFullTabDisplay);
+    project->SetSubStackedWidget(ui->swPageStack);
+    stack->addWidget(project);
+    SoftwareProjectManager->addProjectTab(stack, name, project);
+    connect(project, &RobotWindow::phoneControlStateChanged, this, &MainWindow::refreshProjectControls);
+    refreshProjectControls();
+    recordActivity({tr("Opened %1").arg(name), id});
+    return project;
 }
 
 void MainWindow::SaveProjectToFile()
 {
-    if (SoftwareManager::GetInstance()->RunningScriptCount() > 0)
+    QPointer<RobotWindow> project = selectedProject();
+    if (!project || !RobotWindow::confirmCloseWithPrograms(this, {project.data()}, {}, {}, true) || !project)
         return;
-
-    VariableManager::instance().scheduleSave(750);
-
-    SaveOperatorSettings();
+    project->flushPendingUpdates();
+    if (VariableManager::instance().saveToQSettings())
+        statusBar()->showMessage(tr("Project saved"), 4000);
+    else
+        QMessageBox::warning(this, tr("Could not save project"),
+                             tr("Check the settings folder and try again."));
 }
 
 void MainWindow::SelectedTab(QAbstractButton *tabButton)
@@ -423,9 +551,7 @@ void MainWindow::SelectedTab(QAbstractButton *tabButton)
 
 void MainWindow::Log(QString msg)
 {
-    ui->teLoggingBox->moveCursor (QTextCursor::End);
-    ui->teLoggingBox->insertPlainText(msg);
-    ui->teLoggingBox->moveCursor(QTextCursor::End);
+    SoftwareLog(msg);
 }
 
 void MainWindow::UpdateVarToTreeView(QString key, QVariant value)
@@ -444,9 +570,9 @@ void MainWindow::UpdateVarToTreeView(QString key, QVariant value)
         }
         if (!child) {
             child = new QStandardItem(part);
-            // Style parent/folder items
-            child->setForeground(QColor(150, 255, 150)); // Light green for folders
-            child->setFont(QFont("Consolas", 10, QFont::Bold));
+            auto folderFont = ui->tvVariables->font();
+            folderFont.setBold(true);
+            child->setFont(folderFont);
             parent->appendRow(child);
         }
         parent = child;
@@ -454,13 +580,9 @@ void MainWindow::UpdateVarToTreeView(QString key, QVariant value)
     bool found = false;
     for (int i = 0; i < parent->rowCount(); ++i) {
         if (parent->child(i)->text() == parts.last()) {
-            // Update existing value with proper styling
             QStandardItem* valueItem = parent->child(i, 1);
-            if (valueItem) {
+            if (valueItem)
                 valueItem->setText(value.toString());
-                valueItem->setForeground(QColor(255, 255, 180)); // Light yellow for values
-                valueItem->setFont(QFont("Consolas", 10, QFont::Normal));
-            }
             found = true;
             break;
         }
@@ -468,14 +590,6 @@ void MainWindow::UpdateVarToTreeView(QString key, QVariant value)
     if (!found) {
         QStandardItem* keyItem = new QStandardItem(parts.last());
         QStandardItem* valueItem = new QStandardItem(value.toString());
-        
-        // Style the key item
-        keyItem->setForeground(QColor(180, 180, 255)); // Light blue for keys
-        keyItem->setFont(QFont("Consolas", 10, QFont::Bold));
-        
-        // Style the value item  
-        valueItem->setForeground(QColor(255, 255, 180)); // Light yellow for values
-        valueItem->setFont(QFont("Consolas", 10, QFont::Normal));
         
         parent->appendRow(QList<QStandardItem*>() << keyItem << valueItem);
     }
@@ -513,24 +627,6 @@ void MainWindow::RemoveVarFromTreeView(const QString &key)
 
 void MainWindow::SetLoadingIconRun(bool isRun)
 {
-//    QMovie* movie = ui->lbLoadingIcon->movie();
-
-//    if (movie == NULL)
-//    {
-//        movie = new QMovie(":/icon/deltax-loading.gif");
-//        ui->lbLoadingIcon->setMovie(movie);
-//    }
-
-//    if (isRun == false)
-//    {
-//        ui->lbLoadingIcon->hide();
-//        movie->stop();
-//    }
-//    else
-//    {
-//        ui->lbLoadingIcon->show();
-//        movie->start();
-//    }
 
 }
 
@@ -587,8 +683,8 @@ void MainWindow::onTreeViewItemClicked(const QModelIndex &index)
 MainWindow::~MainWindow()
 {
     qDebug() << "MainWindow::~MainWindow";
-    // Auto-save settings before destroying
-    if (m_settingsPanel) {
+    // A direct shutdown can bypass closeEvent.
+    if (!m_closeAccepted && m_settingsPanel) {
         m_settingsPanel->autoSaveSettings();
     }
     
@@ -667,10 +763,8 @@ void MainWindow::on_pbDeleteOperatorVar_clicked()
 {
     QList<QListWidgetItem*> items = ui->lwOperatorDisplayVariable->selectedItems();
 
-    foreach(QListWidgetItem* item, items)
-    {
-        ui->lwOperatorDisplayVariable->takeItem(ui->lwOperatorDisplayVariable->currentRow());
-    }
+    for (QListWidgetItem* item : items)
+        delete ui->lwOperatorDisplayVariable->takeItem(ui->lwOperatorDisplayVariable->row(item));
 }
 
 
@@ -684,13 +778,10 @@ void MainWindow::on_cbOperatorProject_currentIndexChanged(int index)
 
     ui->cbOperatorGcodeProgram->clear();
 
-//    ui->cbOperatorGcodeProgram->addItems("");
 }
 
 void MainWindow::on_pbStartSystem_clicked()
 {
-//    if (SoftwareAuthority->robotManager == NULL)
-//        return;
 
     for(int i = 0; i < SoftwareAuthority->RobotEnableList.count(); i++)
     {
@@ -698,40 +789,12 @@ void MainWindow::on_pbStartSystem_clicked()
         if (robotEnable->isChecked() == false)
             continue;
 
-//        RobotWindow* robotWindow = SoftwareAuthority->robotManager->GetRobot(robotEnable->text());
-
-//        foreach(QString robotGcode, SoftwareAuthority->operatorGcodeProgram)
-//        {
-//            QStringList paras = robotGcode.split(':');
-//            if (robotWindow->Name == paras[0])
-//            {
-//                robotWindow->ClickExecuteButton(true);
-//            }
-//        }
-
     }
 }
 
 void MainWindow::on_pbStopSystem_clicked()
 {
-//    if (SoftwareAuthority->robotManager == NULL)
-//        return;
-
-//    SoftwareAuthority->robotManager->Stop();
 }
-
-void MainWindow::openProject(QString fullName)
-{
-    QSettings* settings = new QSettings(fullName, QSettings::IniFormat);
-
-    SoftwareLog(QString("Load project: ") + fullName);
-
-    int robotNumber = settings->value("Project/RobotNumber").toInt();
-    int tabID = ui->twProjectManager->count() - 1; // x
-    RobotWindow* robotWindow = AddNewProjectAndRobot(tabID);
-//    robotWindow->LoadSettings(settings);
-}
-
 
 void MainWindow::on_pbAddOperatorGcodeProgram_clicked()
 {
@@ -740,8 +803,6 @@ void MainWindow::on_pbAddOperatorGcodeProgram_clicked()
     QString programName = ui->cbOperatorGcodeProgram->currentText();
     QString fullVarName = robotName + ":\"" + programName + "\"";
 
-    bool isNew = true;
-
     for (int i = 0; i < ui->lwOperatorRobotGcodeProgram->count(); i++)
     {
         QString row = ui->lwOperatorRobotGcodeProgram->item(i)->text();
@@ -749,8 +810,7 @@ void MainWindow::on_pbAddOperatorGcodeProgram_clicked()
 
         if (paras[0] == robotName)
         {
-            isNew = false;
-            ui->lwOperatorRobotGcodeProgram->takeItem(i);
+            delete ui->lwOperatorRobotGcodeProgram->takeItem(i);
             break;
         }
     }
@@ -761,26 +821,9 @@ void MainWindow::on_pbAddOperatorGcodeProgram_clicked()
 
 void MainWindow::on_pbDeleteOperatorGcodeProgram_clicked()
 {
-    QList<QListWidgetItem*> items = ui->lwOperatorRobotGcodeProgram->selectedItems();
-
-    ui->lwOperatorRobotGcodeProgram->takeItem(ui->lwOperatorRobotGcodeProgram->currentRow());
-
+    delete ui->lwOperatorRobotGcodeProgram->takeItem(ui->lwOperatorRobotGcodeProgram->currentRow());
 }
 
-
-void MainWindow::on_tbExpandLoggingBox_clicked()
-{
-    const bool expanded = ui->teLoggingBox->maximumHeight() > 100;
-    if (expanded) {
-        ui->teLoggingBox->setMinimumHeight(0);
-        ui->teLoggingBox->setMaximumHeight(34);
-        ui->tbExpandLoggingBox->setToolTip(tr("Show logs"));
-    } else {
-        ui->teLoggingBox->setMinimumHeight(300);
-        ui->teLoggingBox->setMaximumHeight(300);
-        ui->tbExpandLoggingBox->setToolTip(tr("Hide logs"));
-    }
-}
 
 void MainWindow::on_pbUpdateVarDisplay_clicked()
 {
@@ -897,9 +940,7 @@ void MainWindow::InitVariableTreeView()
     
     // Colors and interaction states come from UiTheme. Keep the data-oriented
     // monospace font local to this tree only.
-    QFont variableFont(QStringLiteral("Consolas"), 10);
-    variableFont.setStyleHint(QFont::Monospace);
-    ui->tvVariables->setFont(variableFont);
+    ui->tvVariables->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     
     // Set default column widths
     ui->tvVariables->setColumnWidth(0, 300);  // Key column

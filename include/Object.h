@@ -1,5 +1,5 @@
-#ifndef OBJECT
-#define OBJECT
+#ifndef DELTA_X_OBJECT_H
+#define DELTA_X_OBJECT_H
 
 #include <QObject>
 #include <opencv2/opencv.hpp>
@@ -191,17 +191,17 @@ public:
         return poly;
     }
 
-    MappingFloat X;
-    MappingFloat Y;
-    MappingFloat Height;
-    MappingFloat Width;
-    MappingFloat Length;
-    MappingFloat Angle;
+    MappingFloat X{};
+    MappingFloat Y{};
+    MappingFloat Height{};
+    MappingFloat Width{};
+    MappingFloat Length{};
+    MappingFloat Angle{};
     QString Type = "Type 1";
 
-    MappingRange RangeHeight;
-    MappingRange RangeWidth;
-    MappingRange RangeLength;
+    MappingRange RangeHeight{};
+    MappingRange RangeWidth{};
+    MappingRange RangeLength{};
 
     QPointF Offset;
 

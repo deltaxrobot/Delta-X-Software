@@ -2,6 +2,11 @@
 #include "CliProtocol.h"
 #include "ProjectManager.h"
 #include "GcodeScript.h"
+#include "GScriptAnalyzer.h"
+#include "McpCatalog.h"
+#include "GScriptSyntax.h"
+#include "PluginExtensionRegistry.h"
+#include "sdk/DeltaXVersion.h"
 #include <QJsonArray>
 #include <QMetaEnum>
 #include <QUuid>
@@ -21,6 +26,104 @@ void GScriptCliBridge::handle(QLocalSocket* socket, const QJsonObject& request)
         CliServer::reply(socket, {{"event", "error"}, {"message", message}}, true);
     };
     const QString command = request.value("command").toString();
+    if (command == "mcp.catalog") {
+        QJsonArray tools;
+        for (const auto& tool : McpCatalog::tools()) {
+            if (tool.readOnly || request.value("control").toBool())
+                tools.append(tool.schema());
+        }
+        CliServer::reply(socket, {{"event", "catalog"}, {"tools", tools},
+                                 {"revision", QString::fromLatin1(DeltaXVersion::Revision)}}, true);
+        return;
+    }
+    if (command == "mcp.call") {
+        const auto name = request.value("tool").toString();
+        for (const auto& tool : McpCatalog::tools()) {
+            if (tool.name != name)
+                continue;
+            if (!tool.readOnly && !request.value("control").toBool()) {
+                fail("Control tools require the MCP client to enable control.");
+                return;
+            }
+            if (!request.value("arguments").isObject()) {
+                fail("Tool arguments must be an object.");
+                return;
+            }
+            auto args = request.value("arguments").toObject();
+            const auto error = tool.validate(args);
+            if (!error.isEmpty()) {
+                fail(error);
+                return;
+            }
+            if (tool.command == "create-project") {
+                const auto count = m_projects->RobotWindows.size();
+                if (!m_projects->IsNewTabSlotOutside) {
+                    fail("Project host unavailable.");
+                    return;
+                }
+                emit m_projects->NewTab_Signal(int(count));
+                if (m_projects->RobotWindows.size() != count + 1)
+                    fail("The desktop could not create a project.");
+                else
+                    CliServer::reply(socket, {{"event","project-created"},{"project",m_projects->RobotWindows.last()->ProjectName}}, true);
+                return;
+            }
+            if (tool.command == "project-api") {
+                auto* project = m_projects->GetProject(args.value("project").toString());
+                if (!project) { fail("Project is not open. Use get_status."); return; }
+                CliServer::reply(socket, project->automationOperation(name, args), true);
+                return;
+            }
+            if (tool.command == "reference") {
+                auto& registry = PluginExtensionRegistry::instance();
+                QJsonArray primitives;
+                for (const auto& p : GScriptSyntax::builtInPrimitives())
+                    primitives.append(QJsonObject{{"name",p.name},{"signature",p.signature}});
+                for (const auto& p : registry.gscriptPrimitives())
+                    primitives.append(QJsonObject{{"name",p.name},{"signature",p.signature},{"plugin",p.pluginId},{"description",p.description}});
+                CliServer::reply(socket, {{"event","reference"},{"primitives",primitives},
+                    {"pluginDevices",QJsonArray::fromStringList(registry.deviceIds())},
+                    {"services",QJsonArray::fromVariantList(registry.serviceDescriptors())}}, true);
+                return;
+            }
+            if (tool.command == "plugin") {
+                QVariantMap output;
+                QString reason;
+                if (!PluginExtensionRegistry::instance().invokeService(args.value("service").toString(),
+                        args.value("method").toString(), args.value("input").toObject().toVariantMap(), &output, &reason))
+                    fail(reason);
+                else
+                    CliServer::reply(socket, {{"event","service-result"},{"output",QJsonObject::fromVariantMap(output)}}, true);
+                return;
+            }
+            args.insert("command", tool.command);
+            handle(socket, args);
+            return;
+        }
+        CliServer::reply(socket, {{"event","error"},{"rpcCode",-32602},{"message","Unknown MCP tool."}}, true);
+        return;
+    }
+    if (command == "analyze") {
+        const QString source = request.value("source").toString();
+        if (source.trimmed().isEmpty() || source.toUtf8().size() > CliProtocol::MaxMessageBytes / 2) {
+            fail("G-Script source must be non-empty and no larger than 2 MiB.");
+            return;
+        }
+        const auto analysis = GScriptAnalyzer::analyze(source);
+        QJsonArray diagnostics;
+        for (const auto& diagnostic : analysis.diagnostics) {
+            if (diagnostics.size() == 200)
+                break;
+            diagnostics.append(QJsonObject{{"severity", diagnostic.severityName()}, {"code", diagnostic.code},
+                                          {"line", diagnostic.line}, {"column", diagnostic.column},
+                                          {"message", diagnostic.message.left(1024)}, {"hint", diagnostic.hint.left(1024)}});
+        }
+        CliServer::reply(socket, {{"event", "analysis"}, {"valid", !analysis.hasErrors()},
+                                 {"errorCount", analysis.errorCount()}, {"warningCount", analysis.warningCount()},
+                                 {"diagnostics", diagnostics},
+                                 {"truncated", analysis.diagnostics.size() > diagnostics.size()}}, true);
+        return;
+    }
     if (command == "status") {
         QJsonArray projects;
         for (auto* project : m_projects->RobotWindows) {
@@ -108,8 +211,8 @@ void GScriptCliBridge::handle(QLocalSocket* socket, const QJsonObject& request)
         }
     }
     const QString source = request.value("source").toString();
-    if (source.trimmed().isEmpty()) {
-        fail("Program is empty");
+    if (source.trimmed().isEmpty() || source.toUtf8().size() > CliProtocol::MaxMessageBytes / 2) {
+        fail("G-Script source must be non-empty and no larger than 2 MiB.");
         return;
     }
     const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces);

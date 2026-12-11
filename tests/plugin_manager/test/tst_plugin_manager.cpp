@@ -3,6 +3,8 @@
 #include "PluginManager.h"
 #include "PluginExtensionRegistry.h"
 #include "PluginHostContext.h"
+#include "PluginManagerWidget.h"
+#include "PluginSettingsPage.h"
 #include "DeltaXPanelProvider.h"
 #include "DeltaXDeviceProvider.h"
 #include "DeltaXGScriptProvider.h"
@@ -14,10 +16,12 @@
 #include <QComboBox>
 #include <QGraphicsView>
 #include <QLibrary>
+#include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTabWidget>
+#include <QTableWidget>
 #include <QTemporaryDir>
 #include <QTreeWidget>
 
@@ -138,6 +142,7 @@ private slots:
     void rejectsDuplicateIds();
     void honorsDisabledIds();
     void ignoresMissingDirectories();
+    void settingsPageFollowsTheSelectedProject();
 
 private:
     QString fixtureLibrary() const;
@@ -885,6 +890,55 @@ void PluginManagerTest::ignoresMissingDirectories()
         {QDir(m_fixtureDirectory).filePath(QStringLiteral("does-not-exist"))});
     QVERIFY(manager.loadedPluginIds().isEmpty());
     QVERIFY(manager.descriptors().isEmpty());
+}
+
+void PluginManagerTest::settingsPageFollowsTheSelectedProject()
+{
+    QTemporaryDir settingsDirectory;
+    QVERIFY(settingsDirectory.isValid());
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settingsDirectory.path());
+
+    PluginSettingsPage page(QStringLiteral("/app/bin/plugin"));
+    auto* caption = page.findChild<QLabel*>(QStringLiteral("pluginSettingsProject"));
+    QVERIFY(caption);
+    QVERIFY(!page.managerWidget());
+    QVERIFY(caption->text().startsWith(QStringLiteral("Open a project")));
+
+    PluginManager first;
+    first.loadFromDirectories({m_fixtureDirectory});
+    page.showProject(&first);
+    QPointer<PluginManagerWidget> shownFirst = page.managerWidget();
+    QVERIFY(shownFirst);
+    QCOMPARE(shownFirst->parentWidget(), static_cast<QWidget*>(&page));
+    QVERIFY(caption->text().startsWith(QStringLiteral("Plugins of the selected project")));
+    auto* table = shownFirst->findChild<QTableWidget*>();
+    QVERIFY(table);
+    QCOMPARE(table->rowCount(), 1);
+
+    // The same project keeps its view, so a half-made change is not lost.
+    page.showProject(&first);
+    QCOMPARE(page.managerWidget(), shownFirst.data());
+
+    auto* second = new PluginManager;
+    page.showProject(second);
+    QVERIFY(shownFirst.isNull());
+    QPointer<PluginManagerWidget> shownSecond = page.managerWidget();
+    QVERIFY(shownSecond);
+    QCOMPARE(shownSecond->findChild<QTableWidget*>()->rowCount(), 0);
+
+    // A closed project takes its manager with it; the page must not keep a
+    // view that points at it.
+    delete second;
+    QVERIFY(shownSecond.isNull());
+    QVERIFY(!page.managerWidget());
+    QVERIFY(caption->text().startsWith(QStringLiteral("Open a project")));
+
+    page.showProject(&first);
+    QVERIFY(page.managerWidget());
+    page.showProject(nullptr);
+    QVERIFY(!page.managerWidget());
+    QVERIFY(caption->text().startsWith(QStringLiteral("Open a project")));
 }
 
 QTEST_MAIN(PluginManagerTest)

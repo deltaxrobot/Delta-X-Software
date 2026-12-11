@@ -1,8 +1,10 @@
 #include "RobotWindow.h"
 #include "MainWindow.h"
+#include "AppStoragePaths.h"
 #include <QApplication>
 #include <QCursor>
 #include "AccountWindow.h"
+#include <QStyleHints>
 #include "SettingsManager.h"
 #include "UiTheme.h"
 #include <QElapsedTimer>
@@ -69,7 +71,8 @@ void showMainWindow(QWidget& window)
 void myMessageOutput(QtMsgType type, const QMessageLogContext &context, const QString &msg)
 {
     // Open the log file
-    QFile outFile("mylog.txt");
+    static const QString logPath = AppStoragePaths::logFile();
+    QFile outFile(logPath);
     if (!outFile.open(QIODevice::WriteOnly | QIODevice::Append))
         return;
 
@@ -78,6 +81,9 @@ void myMessageOutput(QtMsgType type, const QMessageLogContext &context, const QS
     switch (type) {
     case QtDebugMsg:
         ts << "Debug: " << msg << Qt::endl;
+        break;
+    case QtInfoMsg:
+        ts << "Info: " << msg << Qt::endl;
         break;
     case QtWarningMsg:
         ts << "Warning: " << msg << Qt::endl;
@@ -97,7 +103,6 @@ void myMessageOutput(QtMsgType type, const QMessageLogContext &context, const QS
 int main(int argc, char *argv[])
 {
     QCoreApplication::addLibraryPath("./");
-    // QApplication::setAttribute(Qt::AA_DisableHighDpiScaling);
 
     QCoreApplication::setOrganizationName(QStringLiteral("DeltaXRobotics"));
     QCoreApplication::setOrganizationDomain(QStringLiteral("deltaxrobotics.com"));
@@ -108,6 +113,13 @@ int main(int argc, char *argv[])
     QApplication a(argc, argv);
     SettingsManager& settings = SettingsManager::instance();
     UiTheme::apply(a, settings.getGeneralSettings().theme);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    QObject::connect(a.styleHints(), &QStyleHints::colorSchemeChanged, &a, [&a, &settings] {
+        const auto mode = settings.getGeneralSettings().theme;
+        if (mode.compare(QStringLiteral("Auto"), Qt::CaseInsensitive) == 0)
+            UiTheme::apply(a, mode);
+    }, Qt::QueuedConnection);
+#endif
     QObject::connect(&settings, &SettingsManager::settingsChanged,
                      &a, [&a, &settings](const QString& category, const QString&) {
         if (category == QStringLiteral("General"))
@@ -137,6 +149,7 @@ int main(int argc, char *argv[])
 
     #else
         RobotWindow w;
+        QTimer::singleShot(0, &w, &RobotWindow::restoreLastUsbCamera);
     #endif
     qDebug() << "About to show main window";
     showMainWindow(w);

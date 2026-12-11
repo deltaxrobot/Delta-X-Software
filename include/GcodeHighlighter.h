@@ -12,8 +12,10 @@ class GCodeHighlighter : public QSyntaxHighlighter
 public:
     GCodeHighlighter(QTextDocument *parent = nullptr);
     void refreshTheme();
+    void setEditorFont(const QFont& font);
 
 protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
     void highlightBlock(const QString &text) override;
 
 private:
@@ -22,6 +24,7 @@ private:
         QTextCharFormat format;
     };
     QVector<highlightRule> highlightRules;
+    QTextCharFormat editorFormat;
 };
 
 #endif // GCODEHIGHLIGHTER_H

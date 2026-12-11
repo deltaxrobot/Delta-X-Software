@@ -1,6 +1,27 @@
 {
-  "latest": "2.0.0",
+  "latest": "2.4.0",
   "versions": {
+    "2.4.0": {
+      "url": "https://github.com/deltaxrobot/Delta-X-Software/releases/download/v2.4.0/DeltaRobotSoftware-2.4.0-windows-x64.zip"
+    },
+    "2.3.2": {
+      "url": "https://github.com/deltaxrobot/Delta-X-Software/releases/download/v2.3.2/DeltaRobotSoftware-2.3.2-windows-x64.zip"
+    },
+    "2.3.1": {
+      "url": "https://github.com/deltaxrobot/Delta-X-Software/releases/download/v2.3.1/DeltaRobotSoftware-2.3.1-windows-x64.zip"
+    },
+    "2.2.1": {
+      "url": "https://github.com/deltaxrobot/Delta-X-Software/releases/download/v2.2.1/DeltaRobotSoftware-2.2.1-windows-x64.zip"
+    },
+    "2.2.0": {
+      "url": "https://github.com/deltaxrobot/Delta-X-Software/releases/download/v2.2.0/DeltaRobotSoftware-2.2.0-windows-x64.zip"
+    },
+    "2.1.1": {
+      "url": "https://github.com/deltaxrobot/Delta-X-Software/releases/download/v2.1.1/DeltaRobotSoftware-2.1.1-windows-x64.zip"
+    },
+    "2.1.0": {
+      "url": "https://github.com/deltaxrobot/Delta-X-Software/releases/download/v2.1.0/DeltaRobotSoftware-2.1.0-windows-x64.zip"
+    },
     "2.0.0": {
       "url": "https://github.com/deltaxrobot/Delta-X-Software/releases/download/v2.0.0/DeltaRobotSoftware-2.0.0-windows-x64.zip"
     },

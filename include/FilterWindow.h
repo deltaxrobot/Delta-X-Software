@@ -1,65 +1,66 @@
-#ifndef FILTERWINDOW_H
-#define FILTERWINDOW_H
+#pragma once
 
+#include "FilterWork.h"
 #include <QDialog>
-#include <qslider.h>
-#include <qlabel.h>
-#include <QSettings>
-#include <opencv2/opencv.hpp>
-#include <FilterWork.h>
-#include <ImageUnity.h>
-#include <QThread>
-#include <VariableManager.h>
-#include <QPushButton>
+#include <array>
 
-namespace Ui {
-class FilterWindow;
-}
+class ColorSampleView;
+class QCheckBox;
+class QLabel;
+class QPushButton;
+class QSlider;
+class QSpinBox;
+class QThread;
+namespace Ui { class FilterWindow; }
 
 class FilterWindow : public QDialog
 {
     Q_OBJECT
-
 public:
-    explicit FilterWindow(QWidget *parent = 0, QString projectName = "project0");
-    ~FilterWindow();
-
-	void InitEvents();
-    void InitVariables();
-    void SaveSetting();
-    void LoadSetting();
-    void SetImage(cv::Mat mat);
+    explicit FilterWindow(QWidget* parent = nullptr, QString projectName = "project0");
+    ~FilterWindow() override;
+    void SetProfile(const QString& profile);
+    void ResetDraft();
+    void SetImage(cv::Mat image);
+    void BeginCapture();
+    void CaptureFailed(const QString& reason);
+    void SetAvailable(bool available);
+    void Commit();
     void RequestValue();
 
-	QSlider *sPara[6];
-	QLabel *lbPara[6];
-	QLabel *lbOriginImage;
-    QLabel *lbProcessImage;
-
-	bool IsInvertBinary();
-
-    cv::Mat OriginMat;
-    FilterWork* FilterJob = nullptr;
-    QThread* FilterThread = nullptr;
-    QString ProjectName = "project0";
-
-    QString Prefix = "detect0";
-
-public slots:
-    void ProcessValueFromUI();
 signals:
-    void ValueChanged(QList<int> paras, bool isInvert, int blurSize);
-    void ColorFilterValueChanged(QList<int> values);
-    void ColorInverted(bool isInvert);
-    void BlurSizeChanged(int size);
-
-    void requestFilter(cv::Mat mat, QList<int> paras, bool isInvert, int blurSize);
+    void captureRequested();
+    void filterChanged(QList<int> parameters, bool invert, int blurSize, ColorMask::ObjectSize size);
+    void requestPreview(quint64 ticket, cv::Mat image, QList<int> parameters, bool invert, int blurSize,
+                        ColorMask::ObjectSize size);
+    void requestSample(quint64 ticket, cv::Mat image, QRect sample, int blur);
 
 private:
-    Ui::FilterWindow *ui;
+    QString settingsKey() const;
+    void loadSettings();
+    QList<int> parameters() const;
+    int blurSize() const;
+    ColorMask::ObjectSize sizeFilter() const;
+    bool sizeNeedsSample() const;
+    void updatePreview();
+    void refreshControls();
+    void sampleColor(QRect box);
 
-    QList<int> intParas;
-    int CurrentFilter = FilterWork::THRESHOLD;
+    Ui::FilterWindow* ui;
+    QThread* m_thread = nullptr;
+    QLabel* m_status = nullptr;
+    QLabel* m_sizeSummary = nullptr;
+    QCheckBox* m_matchSize = nullptr;
+    QSpinBox* m_sizeTolerance = nullptr;
+    QPushButton *m_capture = nullptr, *m_apply = nullptr;
+    ColorSampleView *m_source = nullptr, *m_mask = nullptr;
+    std::array<QSlider*, 6> m_sliders{};
+    std::array<QLabel*, 6> m_values{};
+    cv::Mat m_image;
+    ColorMask::ObjectSize m_measuredSize;
+    QString m_project, m_profile = QStringLiteral("detect0");
+    int m_algorithm = FilterWork::THRESHOLD;
+    quint64 m_previewTicket = 0, m_sampleTicket = 0;
+    bool m_loading = false, m_capturing = false, m_sampling = false;
+    bool m_hasMask = false, m_sampleUnclear = false, m_available = true, m_triedSize = false;
 };
-
-#endif // FILTERWINDOW_H

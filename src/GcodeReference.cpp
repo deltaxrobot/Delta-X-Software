@@ -8,7 +8,6 @@ GcodeReference::GcodeReference(QWidget *parent)
 	connect(ui.listWidget, SIGNAL(itemClicked(QListWidgetItem*)), this, SLOT(SelectGcodeItem(QListWidgetItem*)));	
 
 	QString text = ui.textEdit->toPlainText();
-	//connect(ui.textEdit, SIGNAL(cursorPositionChanged()), this, SLOT(SelectLineTextEdit()));
 }
 
 void GcodeReference::SelectGcodeItem(QListWidgetItem *item)
@@ -36,8 +35,6 @@ void GcodeReference::SelectGcodeItem(QListWidgetItem *item)
 	QTextCharFormat fmt = ui.textEdit->currentCharFormat();
 	fmt.setUnderlineColor(Qt::red);
 	fmt.setUnderlineStyle(QTextCharFormat::SpellCheckUnderline);
-
-	QTextDocument* textDoc = ui.textEdit->document();
 
 	QTextCursor cursor = QTextCursor(ui.textEdit->document());
 

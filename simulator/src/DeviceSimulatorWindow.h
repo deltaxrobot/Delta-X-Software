@@ -5,6 +5,7 @@
 #include "VirtualSerialPort.h"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QGroupBox>
 #include <QLabel>
@@ -108,7 +109,20 @@ private:
     QString formatEncoderResponse(int channel, double position) const;
 
     RobotSimState m_robotState;
+    int m_robotMovesInProgress = 0;
     LinearSimState m_conveyorState;
+    int m_conveyorMode = 0;
+    int m_conveyorEncoderMode = 0;
+    double m_conveyorMoveSpeed = 50.0;
+    double m_conveyorPulsesPerMm = 31.83;
+    bool m_conveyorReversed = false;
+    bool m_conveyorPositionInterrupted = false;
+    double m_conveyorTarget = 0.0;
+    double m_conveyorActiveMoveSpeed = 0.0;
+    ResponseSender m_conveyorMoveReply;
+    QTimer m_conveyorReportTimer;
+    double m_conveyorEncoderOrigin = 0.0;
+    double m_conveyorLastReportPosition = 0.0;
     LinearSimState m_encoderState;
     LinearSimState m_sliderState;
 
@@ -149,6 +163,7 @@ private:
     QSpinBox *m_robotOutputValueSpin = nullptr;
 
     QDoubleSpinBox *m_conveyorPositionSpin = nullptr;
+    QComboBox *m_conveyorProfile = nullptr;
     QDoubleSpinBox *m_conveyorSpeedSpin = nullptr;
     QCheckBox *m_conveyorRunningCheck = nullptr;
 

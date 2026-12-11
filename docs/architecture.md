@@ -34,7 +34,7 @@ Plugin HostContext ---- G-Script ---- Tracking ---- Vision pipeline ---- Variabl
 5. `VariableManager` is the scoped state exchange; runtime telemetry must not be
    persisted unless explicitly classified as configuration.
 6. Camera vendor SDKs remain behind optional plugins and runtime-loaded adapters.
-7. External detectors use framed DXV1 messages with frame/request/tracking IDs.
+7. External detectors use framed DXV2 messages with frame/request/tracking IDs.
 8. Plugins use the permission-checked `DeltaXHostContext` and registered
    extension interfaces. They never receive mutable pointers to application
    managers or bypass the device broker.
@@ -67,3 +67,11 @@ certified safety function.
 cohesive services behind QObject interfaces and tests. Refactoring should be
 incremental: preserve behavior, add characterization tests, move one responsibility,
 then remove the old path.
+
+The monoliths may only get smaller. `config/monolith-budget.json` records the
+line count of the `RobotWindow` and `GcodeScript` sources and headers, and
+`python tools/check-repository.py` fails when one of them has more lines than its
+budget. It also fails when one has fewer, until
+`python tools/check-monoliths.py --lower` records the smaller size. A source file
+that defines `RobotWindow` or `GcodeScript` member functions counts toward the
+budget whatever its name is. The budget is lowered and never raised.

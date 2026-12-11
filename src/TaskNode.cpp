@@ -1,4 +1,5 @@
 #include "TaskNode.h"
+#include "ColorMask.h"
 #include "CalibrationMath.h"
 #include <vector>
 #include <cmath>
@@ -184,6 +185,44 @@ void TaskNode::Input(cv::Mat mat)
     DoWork();
 }
 
+void TaskNode::InputFrame(VisionFrame frame)
+{
+    // Input/DoWork run synchronously on this node's worker. Configuration
+    // re-runs and legacy list inputs never enter this scoped frame path.
+    bool produced = false;
+    QVector<Object> objects;
+    QList<QPolygonF> overlay;
+    cv::Mat output;
+    const auto images = connect(this, qOverload<cv::Mat>(&TaskNode::HadOutput), this,
+                                [&](cv::Mat mat) { output = std::move(mat); produced = true; },
+                                Qt::DirectConnection);
+    const auto detections = connect(this, qOverload<QVector<Object>>(&TaskNode::HadOutput), this,
+                                    [&](QVector<Object> list) { objects = std::move(list); produced = true; },
+                                    Qt::DirectConnection);
+    const auto outlines = connect(this, qOverload<QList<QPolygonF>>(&TaskNode::HadOutput), this,
+                                  [&](QList<QPolygonF> list) { overlay = std::move(list); },
+                                  Qt::DirectConnection);
+    try {
+        Input(std::move(frame.image));
+    } catch (const cv::Exception& error) {
+        qWarning() << name << error.what();
+        produced = false;
+    }
+    disconnect(images);
+    disconnect(detections);
+    disconnect(outlines);
+    if (!produced) {
+        emit FrameStageFailed(std::move(frame), tr("%1 did not produce a result").arg(name));
+    } else if (type == GET_OBJECTS_NODE || type == FIND_CIRCLES_NODE) {
+        emit FrameObjects(std::move(frame), std::move(objects), std::move(overlay));
+    } else if (!output.empty()) {
+        frame.image = std::move(output);
+        emit FrameImage(std::move(frame));
+    } else {
+        emit FrameStageFailed(std::move(frame), tr("%1 produced an empty image").arg(name));
+    }
+}
+
 void TaskNode::Input2(cv::Mat mat)
 {
     QMutexLocker locker(&dataMutex);
@@ -209,6 +248,21 @@ void TaskNode::Input(QList<int> paras)
     }
 
     DoWork();
+}
+
+void TaskNode::SetColorFilter(QList<int> values, bool inverted, int blur, ColorMask::ObjectSize sampleSize)
+{
+    QMutexLocker locker(&dataMutex);
+    intParas = std::move(values);
+    boolPara = inverted;
+    intPara = blur;
+    m_sampledObjectSize = sampleSize;
+}
+
+void TaskNode::SetSampledObjectSize(ColorMask::ObjectSize size)
+{
+    QMutexLocker locker(&dataMutex);
+    m_sampledObjectSize = size;
 }
 
 void TaskNode::Input(int para)
@@ -529,16 +583,10 @@ void TaskNode::connectInOutNode(TaskNode* previous, TaskNode *next)
 
     }
 
-//    // ------ Previous -----
-//    if (previous->type == TaskNode::GET_OBJECTS_NODE)
-//    {
-//        next->InputConnections << connect(previous, SIGNAL(HadOutput(QList<Object>)), next, SLOT(Input(QList<Object>)));
-//    }
 }
 
 void TaskNode::doGetImageWork()
 {
-//    qDebug() << "capture: " << DebugTimer.restart();
     cv::Mat safeMat;
     
     {
@@ -681,8 +729,6 @@ void TaskNode::doFindChessboardWork()
 
         for (int i = 0; i < 4; i++)
         {
-//          outputPoints[i].x = outputPoints[i].x / inputMat.cols;
-//          outputPoints[i].y = outputPoints[i].y / inputMat.rows;
 
           outputPoly.append(QPointF(outputPoints[i].x, outputPoints[i].y));
         }
@@ -821,7 +867,6 @@ void TaskNode::doDisplayImageWork()
     QPixmap pixmap = ImageTool::cvMatToQPixmap(inputMat);
 
     emit HadOutput(pixmap);
-//    emit HadOutput(pixmap, inputObjects);
 }
 
 void TaskNode::doColorFilterWork()
@@ -830,63 +875,22 @@ void TaskNode::doColorFilterWork()
     QList<int> parameters;
     int blur = 1;
     bool inverted = false;
+    ColorMask::ObjectSize size;
     {
         QMutexLocker locker(&dataMutex);
         input = inputMat.clone();
         parameters = intParas;
         blur = intPara;
         inverted = boolPara;
+        size = m_sampledObjectSize;
     }
     if (input.empty())
         return;
 
-    blur = qBound(1, blur, 99);
-    if ((blur % 2) == 0)
-        ++blur;
-
     cv::Mat filtered;
     try {
-
-    if (parameters.count() == 1)
-    {
-        if (input.channels() == 1)
-            filtered = input;
-        else
-            cv::cvtColor(input, filtered,
-                         input.channels() == 4 ? cv::COLOR_BGRA2GRAY : cv::COLOR_BGR2GRAY);
-
-        cv::threshold(filtered, filtered, qBound(0, parameters[0], 255), 255, cv::THRESH_BINARY);
-    }
-
-    else if (parameters.count() == 6)
-    {
-        cv::Mat bgr;
-        if (input.channels() == 4)
-            cv::cvtColor(input, bgr, cv::COLOR_BGRA2BGR);
-        else if (input.channels() == 1)
-            cv::cvtColor(input, bgr, cv::COLOR_GRAY2BGR);
-        else
-            bgr = input;
-        cv::cvtColor(bgr, filtered, cv::COLOR_BGR2HSV);
-
-        cv::Scalar minScalar(qBound(0, parameters[0], 179), qBound(0, parameters[2], 255), qBound(0, parameters[4], 255));
-        cv::Scalar maxScalar(qBound(0, parameters[1], 179), qBound(0, parameters[3], 255), qBound(0, parameters[5], 255));
-
-        cv::inRange(filtered, minScalar, maxScalar, filtered);
-    }
-    else {
-        qWarning() << "Color filter requires 1 threshold or 6 HSV parameters";
-        return;
-    }
-
-    if (inverted)
-    {
-        cv::bitwise_not(filtered, filtered);
-    }
-
-    if (blur > 1)
-        cv::medianBlur(filtered, filtered, blur);
-    } catch (const cv::Exception& error) {
+        filtered = ColorMask::apply(input, parameters, inverted, blur, size);
+    } catch (const std::exception& error) {
         qWarning() << "Color filter node failed:" << error.what();
         return;
     }
@@ -933,6 +937,7 @@ void TaskNode::doGetObjectsWork()
     // Create working copies to avoid race conditions
     cv::Mat workingMat;
     Object workingInputObject;
+    bool sampledSize = false;
     
     {
         QMutexLocker locker(&dataMutex);
@@ -949,6 +954,7 @@ void TaskNode::doGetObjectsWork()
         }
         
         workingInputObject.CopyFrom(inputObject);  // Use CopyFrom instead of assignment
+        sampledSize = m_sampledObjectSize.isValid();
         
         // Clear output containers under mutex protection
         outputObjects.clear();
@@ -981,7 +987,9 @@ void TaskNode::doGetObjectsWork()
                 continue;
 
             Object obj(rectObject);
-            if (workingInputObject.IsSameType(obj))
+            // A sampled size is already enforced on the binary mask and
+            // replaces the legacy rectangle ranges for this profile.
+            if (sampledSize || workingInputObject.IsSameType(obj))
             {
                 Object obPointer(rectObject);
                 obPointer.Type = workingInputObject.Type;
@@ -1022,6 +1030,7 @@ void TaskNode::doFindCirclesWork()
     Object workingInputObject;
     int workingMinRadius, workingMaxRadius;
     int workingEdgeThreshold, workingCenterThreshold;
+    ColorMask::ObjectSize sampledSize;
     
     {
         QMutexLocker locker(&dataMutex);
@@ -1042,6 +1051,7 @@ void TaskNode::doFindCirclesWork()
         workingMaxRadius = maxRadius;
         workingEdgeThreshold = edgeThreshold;
         workingCenterThreshold = centerThreshold;
+        sampledSize = m_sampledObjectSize;
         
         // Clear output containers under mutex protection
         outputObjects.clear();
@@ -1061,10 +1071,17 @@ void TaskNode::doFindCirclesWork()
         cv::GaussianBlur(grayMat, grayMat, cv::Size(5, 5), 0);
 
         std::vector<cv::Vec3f> circles;
+        const bool hasSample = sampledSize.isValid();
+        if (hasSample) {
+            const auto sides = sampledSize.sides;
+            workingMinRadius = qMax(1, qFloor((sides.width() - sampledSize.allowance(sides.width())) / 2.));
+            workingMaxRadius = qMax(workingMinRadius + 1,
+                qCeil((sides.height() + sampledSize.allowance(sides.height())) / 2.));
+        }
         
         // Use HoughCircles to detect circles
         cv::HoughCircles(grayMat, circles, cv::HOUGH_GRADIENT, 1, 
-                        std::max(workingMinRadius * 2, 30),  // minDist between circle centers
+                        std::max(workingMinRadius * 2, hasSample ? 4 : 30),
                         workingEdgeThreshold,                 // higher threshold for edge detection
                         workingCenterThreshold,               // accumulator threshold for center detection
                         workingMinRadius,                     // minimum radius
@@ -1093,7 +1110,7 @@ void TaskNode::doFindCirclesWork()
             Object obj(rectObject);
             
             // Apply object filtering if needed
-            if (workingInputObject.Type.isEmpty() || workingInputObject.IsSameType(obj))
+            if (hasSample || workingInputObject.Type.isEmpty() || workingInputObject.IsSameType(obj))
             {
                 Object circleObject(rectObject);
                 circleObject.Type = workingInputObject.Type;

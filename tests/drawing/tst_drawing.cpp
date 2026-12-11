@@ -1,4 +1,5 @@
 #include <QtTest>
+#include "../common/MouseDrag.h"
 #include <QTemporaryDir>
 #include <QFile>
 #include <QToolButton>
@@ -12,6 +13,13 @@
 #include "DrawingVectorImporter.h"
 #include "DrawingWidget.h"
 #include "DrawingExporter.h"
+#include "DrawingPage.h"
+#include "UiTheme.h"
+#include <QScopeGuard>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QLineEdit>
+#include <QSlider>
 
 using namespace DrawingProgram;
 #ifndef Q_MOC_RUN
@@ -77,6 +85,8 @@ private slots:
     void rejectMalformedPlaneAndRememberSettings();
     void panelLayout();
     void exportProtectsEditor();
+    void pageKeepsNamesDefaultsAndWiring();
+    void exportIsDrawnAsThePrimaryAction();
 };
 void Panel::setup() {
         new QVBoxLayout(&page);
@@ -175,8 +185,8 @@ void DrawingTest::lineDragRegressionAndUndo() {
         DrawingWidget canvas; canvas.resize(500,400); canvas.show(); QTest::qWait(10);
         canvas.SelectLineTool();
         QTest::mousePress(&canvas,Qt::LeftButton,Qt::NoModifier,{100,100});
-        QTest::mouseMove(&canvas,{150,180});
-        QTest::mouseMove(&canvas,{180,190});
+        dragMouseTo(&canvas,{150,180});
+        dragMouseTo(&canvas,{180,190});
         QTest::mouseRelease(&canvas,Qt::LeftButton,Qt::NoModifier,{300,280});
         QCOMPARE(canvas.paths().size(),1);
         QCOMPARE(canvas.paths()[0].last(),canvas.mapToLogical({300,280}));
@@ -193,7 +203,7 @@ void DrawingTest::shapes() {
         QFETCH(int,tool); DrawingWidget canvas; canvas.resize(500,400); canvas.show();
         if(tool==0) canvas.SelectRectangleTool(); else if(tool==1) canvas.SelectCircleTool(); else canvas.SelectArcTool();
         QTest::mousePress(&canvas,Qt::LeftButton,Qt::NoModifier,{300,280});
-        QTest::mouseMove(&canvas,{200,220});
+        dragMouseTo(&canvas,{200,220});
         QTest::mouseRelease(&canvas,Qt::LeftButton,Qt::NoModifier,{100,100});
         QCOMPARE(canvas.paths().size(),1); const auto path=canvas.paths().first();
         if(tool<2) QCOMPARE(path.first(),path.last());
@@ -336,6 +346,120 @@ void DrawingTest::exportProtectsEditor()
     p.exporter.ExportGcodes();
     dismiss.stop();
     QCOMPARE(p.editor.toPlainText(),QString("; existing program"));
+}
+void DrawingTest::pageKeepsNamesDefaultsAndWiring()
+{
+    QWidget host;
+    DrawingExporter exporter(&host);
+    QTextEdit editor(&host);
+    auto* page = new DrawingPage(&exporter, &editor, [] { return QStringLiteral("12, -3.5, -350"); },
+                                 &host);
+    auto* layout = new QVBoxLayout(&host);
+    layout->addWidget(page);
+    host.resize(960, 720);
+    host.show();
+    QTest::qWait(10);
+
+    // Saved drawing parameters and the automation API are keyed by these names.
+    const QVariantMap expected{{"leWidthScale", "100"},    {"leHeightScale", "100"},
+                               {"leSpace", "1"},           {"leDrawingThreshold", "150"},
+                               {"leSafeZHeight", ""},      {"leTravelSpeed", "100"},
+                               {"leDrawingSpeed", "20"},   {"leDrawingAcceleration", "500"},
+                               {"leADrawingPoint", ""},    {"leBDrawingPoint", ""},
+                               {"leCDrawingPoint", ""},    {"cbDrawMethod", "Line"},
+                               {"cbConversionTool", "Threshold"},
+                               {"cbDrawingEffector", "Pen"}};
+    const auto parameters = exporter.parameters();
+    for (auto it = expected.cbegin(); it != expected.cend(); ++it)
+        QCOMPARE(parameters.value(it.key()).toString(), it.value().toString());
+    QCOMPARE(page->findChild<QSlider*>("hsDrawingThreshold")->value(), 150);
+    QCOMPARE(page->findChild<QComboBox*>("cbDrawMethod")->count(), 2);
+    QVERIFY(page->findChild<QCheckBox*>("cbReverseDrawing"));
+    QCOMPARE(page->findChild<QLineEdit*>("leDrawingThreshold")->font().pointSize(), 8);
+    QCOMPARE(page->findChild<QToolButton*>("pbOpenPicture")->font().pointSize(), 10);
+
+    // A, B and C copy the robot position into the plane points.
+    const QList<QPair<const char*, const char*>> plane{{"pbGetPlaneAPoint", "leADrawingPoint"},
+                                                       {"pbGetPlaneBPoint", "leBDrawingPoint"},
+                                                       {"pbGetPlaneCPoint", "leCDrawingPoint"}};
+    for (const auto& [button, field] : plane)
+    {
+        page->findChild<QPushButton*>(button)->click();
+        QCOMPARE(page->findChild<QLineEdit*>(field)->text(), QString("12, -3.5, -350"));
+    }
+
+    // The tool buttons drive the canvas: a drag pans until Line is chosen.
+    auto* canvas = page->canvas();
+    QCOMPARE(canvas->objectName(), QString("lbDrawingArea"));
+    const auto drag = [canvas]
+    {
+        QTest::mousePress(canvas, Qt::LeftButton, Qt::NoModifier, {60, 60});
+        dragMouseTo(canvas, {120, 110});
+        QTest::mouseRelease(canvas, Qt::LeftButton, Qt::NoModifier, {160, 140});
+    };
+    drag();
+    QVERIFY(canvas->paths().isEmpty());
+    page->findChild<QToolButton*>("pbDrawLine")->click();
+    drag();
+    QCOMPARE(canvas->paths().size(), 1);
+    page->findChild<QToolButton*>("pbDrawRectangle")->click();
+    drag();
+    QCOMPARE(canvas->paths().size(), 2);
+    page->findChild<QToolButton*>("pbCursor")->click();
+    drag();
+    QCOMPARE(canvas->paths().size(), 2);
+    page->findChild<QToolButton*>("pbEraserAll")->click();
+    QVERIFY(canvas->paths().isEmpty());
+
+    // Export writes the program into the editor.
+    canvas->replacePaths({{{0, 0}, {10, 10}}});
+    page->findChild<QLineEdit*>("leSafeZHeight")->setText("-340");
+    page->findChild<QLineEdit*>("leBDrawingPoint")->setText("100, 0, -350");
+    page->findChild<QLineEdit*>("leCDrawingPoint")->setText("0, 100, -350");
+    page->findChild<QLineEdit*>("leADrawingPoint")->setText("0, 0, -350");
+    QTimer dismiss;
+    connect(&dismiss, &QTimer::timeout, this, []
+            {
+                if (auto* box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget()))
+                    box->button(QMessageBox::Ok)->click();
+            });
+    dismiss.start(5);
+    page->findChild<QToolButton*>("pbExportDrawingGcodes")->click();
+    dismiss.stop();
+    QVERIFY2(editor.toPlainText().contains("G01 X10.000 Y10.000"), qPrintable(editor.toPlainText()));
+}
+void DrawingTest::exportIsDrawnAsThePrimaryAction()
+{
+    UiTheme::apply(*qApp, QStringLiteral("Light"));
+    const auto plain = qScopeGuard([] { qApp->setStyleSheet({}); });
+    QWidget host;
+    DrawingExporter exporter(&host);
+    QTextEdit editor(&host);
+    auto* page = new DrawingPage(&exporter, &editor, [] { return QString(); }, &host);
+    auto* layout = new QVBoxLayout(&host);
+    layout->addWidget(page);
+    host.show();
+    QTest::qWait(10);
+    auto* exportButton = page->findChild<QToolButton*>("pbExportDrawingGcodes");
+    auto* openImage = page->findChild<QToolButton*>("pbOpenPicture");
+    QCOMPARE(exportButton->property("controlRole").toString(), QString("primary"));
+    // The primary role draws the button in the accent colour with a heavier font.
+    QVERIFY(exportButton->font().weight() > openImage->font().weight());
+
+    // Also when the button was polished before the panel gave it the role.
+    Panel p;
+    new QVBoxLayout(&p.page);
+    for (const char* name : {"pbCursor", "pbDrawLine", "pbDrawRectangle", "pbDrawCircle", "pbDrawArc",
+                             "pbEraserAll", "pbZoomOut", "pbZoomIn", "pbOpenPicture", "pbPainting",
+                             "pbExportDrawingGcodes"})
+        (new QToolButton(&p.page))->setObjectName(name);
+    for (const char* name : {"pbGetPlaneAPoint", "pbGetPlaneBPoint", "pbGetPlaneCPoint"})
+        (new QPushButton(&p.page))->setObjectName(name);
+    auto* early = p.page.findChild<QToolButton*>("pbExportDrawingGcodes");
+    const int plainWeight = early->font().weight();
+    early->ensurePolished();
+    p.exporter.SetupPanel(&p.page);
+    QVERIFY(early->font().weight() > plainWeight);
 }
 QTEST_MAIN(DrawingTest)
 #include "tst_drawing.moc"

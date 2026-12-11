@@ -253,8 +253,6 @@ void BlockProgrammingPanel::buildUi()
     paletteLayout->addWidget(paletteSearch);
     m_palette = new BlockPaletteTree(paletteGroup);
     m_palette->setObjectName(QStringLiteral("blockPalette"));
-    m_palette->setStyleSheet(QStringLiteral(
-        "QTreeWidget::item { min-height: 28px; padding: 2px 5px; }"));
     m_palette->setHeaderHidden(true);
     m_palette->setRootIsDecorated(true);
     m_palette->setDragEnabled(true);
@@ -359,9 +357,6 @@ void BlockProgrammingPanel::buildUi()
     m_canvas = new BlockCanvas(workspaceGroup);
     m_canvas->setObjectName(QStringLiteral("blockCanvas"));
     m_canvas->setMinimumHeight(190);
-    m_canvas->setStyleSheet(QStringLiteral(
-        "QGraphicsView#blockCanvas { border: 1px solid #393942; "
-        "border-radius: 7px; background: #17171a; }"));
     workspaceLayout->addWidget(m_canvas, 1);
 
     m_workspace = new QTreeWidget(this);
@@ -567,7 +562,7 @@ void BlockProgrammingPanel::refreshWorkers()
     if (!m_context || !m_context->hasPermission(DeltaXPermissions::GScriptRead)) {
         m_worker->addItem(tr("Permission gscript.read is required"), -1);
         m_worker->setEnabled(false);
-        setStatus(tr("Grant G-Script permissions under Modules > Plugins."), true);
+        setStatus(tr("Grant G-Script permissions under Settings > Plugins."), true);
     } else {
         const QVariantList workers = m_context->gscriptWorkers(&error);
         for (const QVariant& value : workers) {
@@ -912,7 +907,7 @@ void BlockProgrammingPanel::refreshPreview()
     if (m_hasErrors)
         setStatus(tr("Fix diagnostics before loading or running."), true);
     else if (!canRead)
-        setStatus(tr("Grant G-Script permissions under Modules > Plugins."), true);
+        setStatus(tr("Grant G-Script permissions under Settings > Plugins."), true);
     else if (!hasWorker)
         setStatus(tr("Program is valid, but no G-Script worker is available."), true);
     else

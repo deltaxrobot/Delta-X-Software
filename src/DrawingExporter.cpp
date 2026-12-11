@@ -1,5 +1,6 @@
 #include "DrawingExporter.h"
 #include "DrawingVectorImporter.h"
+#include "UiTheme.h"
 #include <QFileDialog>
 #include <QImageReader>
 #include <QSvgRenderer>
@@ -287,6 +288,38 @@ QVariantMap DrawingExporter::parameters() const
     for(auto* combo:{m_method,m_conversion,m_effector}) values.insert(combo->objectName(),combo->currentText());
     return values;
 }
+bool DrawingExporter::applyParameters(const QVariantMap& changes, QString* error)
+{
+    auto settings = parameters();
+    for (auto it = changes.cbegin(); it != changes.cend(); ++it) {
+        QString text = it.value().toString();
+        bool valid = false;
+        if (it.key() == "Inverse") valid = it.value().userType() == QMetaType::Bool;
+        for (auto* box : {m_method,m_conversion,m_effector})
+            if (box->objectName() == it.key()) valid = box->findText(text,Qt::MatchExactly) >= 0;
+        for (auto* field : {m_a,m_b,m_c}) {
+            QVector3D point;
+            if (field->objectName() == it.key()) valid = parsePoint(text,point);
+        }
+        for (auto* field : {m_width,m_height,m_spacing,m_threshold,m_travelZ,m_travelSpeed,m_drawingSpeed,m_acceleration}) {
+            if (field->objectName() != it.key()) continue;
+            int pos = 0;
+            valid = field->validator() && field->validator()->validate(text,pos) == QValidator::Acceptable;
+            if (field == m_travelSpeed || field == m_drawingSpeed || field == m_acceleration)
+                valid = valid && text.toDouble() > 0;
+        }
+        if (!valid) {
+            if (error) *error = tr("Invalid drawing setting: %1").arg(it.key());
+            return false;
+        }
+        settings.insert(it.key(),it.value());
+    }
+    restoreParameters(settings);
+    ApplyConversion();
+    emit parametersChanged();
+    return true;
+}
+
 void DrawingExporter::restoreParameters(const QVariantMap& values)
 {
     if(values.value("SchemaVersion").toInt()!=2) return;
@@ -425,7 +458,7 @@ void DrawingExporter::SetupPanel(QWidget* page)
     });
     files->addStretch();
     auto* exportButton=adoptButton("pbExportDrawingGcodes",tr("Send to G-code Editor"));
-    exportButton->setProperty("controlRole","primary"); files->addWidget(exportButton);
+    UiTheme::setControlRole(exportButton,"primary"); files->addWidget(exportButton);
     root->addLayout(files);
     auto updateActions=[this,undo,redo,exportButton] {
         undo->setEnabled(m_canvas->canUndo()); redo->setEnabled(m_canvas->canRedo());

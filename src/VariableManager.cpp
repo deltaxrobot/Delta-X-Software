@@ -109,13 +109,18 @@ bool encodeForSettings(const QVariant& input, QVariant& output, QString& typeTag
     }
     if (typeId == qMetaTypeId<QTransform>()) {
         const QTransform value = input.value<QTransform>();
-        output = QStringLiteral("%1,%2,%3,%4,%5,%6")
-                     .arg(value.m11(), 0, 'g', 16)
-                     .arg(value.m12(), 0, 'g', 16)
-                     .arg(value.m21(), 0, 'g', 16)
-                     .arg(value.m22(), 0, 'g', 16)
-                     .arg(value.dx(), 0, 'g', 16)
-                     .arg(value.dy(), 0, 'g', 16);
+        QStringList coefficients;
+        if (value.isAffine() && value.m33() == 1.0) {
+            for (const auto coefficient : {value.m11(), value.m12(), value.m21(),
+                                           value.m22(), value.m31(), value.m32()})
+                coefficients << QString::number(coefficient, 'g', 17);
+        } else {
+            for (const auto coefficient : {value.m11(), value.m12(), value.m13(),
+                                           value.m21(), value.m22(), value.m23(),
+                                           value.m31(), value.m32(), value.m33()})
+                coefficients << QString::number(coefficient, 'g', 17);
+        }
+        output = coefficients.join(',');
         typeTag = QStringLiteral("QTransform");
         return true;
     }
@@ -222,6 +227,18 @@ QVariant decodeTypedValue(const QVariant& raw, const QString& typeTag)
     }
     if (typeTag == QStringLiteral("QTransform") || typeTag == QStringLiteral("QMatrix")) {
         const QStringList values = raw.toString().split(',');
+        if (typeTag == QStringLiteral("QTransform") && values.size() == 9) {
+            double coefficient[9];
+            for (int i = 0; i < 9; ++i) {
+                bool ok = false;
+                coefficient[i] = values[i].toDouble(&ok);
+                if (!ok || !qIsFinite(coefficient[i]))
+                    return {};
+            }
+            return QVariant::fromValue(QTransform(coefficient[0],coefficient[1],coefficient[2],
+                                                  coefficient[3],coefficient[4],coefficient[5],
+                                                  coefficient[6],coefficient[7],coefficient[8]));
+        }
         if (values.size() == 6) {
             const double m11 = values[0].toDouble();
             const double m12 = values[1].toDouble();
@@ -362,7 +379,8 @@ void VariableManager::writeOne(const QString& absoluteKey, const QVariant& value
     {
         QWriteLocker locker(&m_dataLock);
         m_data.insert(key, normalizedValue);
-        if (persistence == Persistence::Runtime)
+        if (persistence == Persistence::Runtime ||
+            key.section('.', 1, 1) == "VisionLists" || key.section('.', 1, 1) == "VisionItems")
             m_runtimeKeys.insert(key);
         else
             m_runtimeKeys.remove(key);
@@ -378,6 +396,31 @@ void VariableManager::writeOne(const QString& absoluteKey, const QVariant& value
 void VariableManager::addVar(const QString& key, const QVariant& value)
 {
     writeOne(key, value, Persistence::Persistent, true, true);
+}
+
+QVariant VariableManager::getPersistentVarScoped(const QString& scope, const QString& key) const
+{
+    const QString absoluteKey = scopedKey(scope, key);
+    QReadLocker locker(&m_dataLock);
+    return m_runtimeKeys.contains(absoluteKey) ? QVariant() : m_data.value(absoluteKey);
+}
+
+bool VariableManager::compareAndSetPersistentVarScoped(const QString& scope, const QString& key,
+                                                       const QVariant& expected, const QVariant& value)
+{
+    const QString absoluteKey = scopedKey(scope, key);
+    const QVariant normalized = normalizeInputValue(value);
+    {
+        QWriteLocker locker(&m_dataLock);
+        auto current = m_data.find(absoluteKey);
+        if (current == m_data.end() || m_runtimeKeys.contains(absoluteKey) ||
+            current->userType() != expected.userType() || *current != expected)
+            return false;
+        *current = normalized;
+    }
+    emit varUpdated(absoluteKey, normalized);
+    scheduleSave();
+    return true;
 }
 
 void VariableManager::addVarSilent(const QString& key, const QVariant& value)
@@ -431,7 +474,8 @@ void VariableManager::updateBatchAbsolute(const QHash<QString, QVariant>& values
         QWriteLocker locker(&m_dataLock);
         for (auto it = normalized.cbegin(); it != normalized.cend(); ++it) {
             m_data.insert(it.key(), it.value());
-            if (persistence == Persistence::Runtime)
+            if (persistence == Persistence::Runtime ||
+                it.key().section('.', 1, 1) == "VisionLists" || it.key().section('.', 1, 1) == "VisionItems")
                 m_runtimeKeys.insert(it.key());
             else
                 m_runtimeKeys.remove(it.key());
@@ -451,6 +495,59 @@ void VariableManager::updateBatchScoped(const QString& scope,
     for (auto it = values.cbegin(); it != values.cend(); ++it)
         qualified.insert(scopedKey(scope, it.key()), it.value());
     updateBatchAbsolute(qualified, persistence, notify);
+}
+
+bool VariableManager::replaceRuntimeGroupScoped(const QString& scope, const QString& group,
+                                                const QHash<QString, QVariant>& fields,
+                                                const QVariant& expectedRequest)
+{
+    if (normalizeKey(scope).isEmpty() || normalizeKey(group).isEmpty()) return false;
+    const QString root = scopedKey(scope, group);
+    if (!isValidKey(root)) return false;
+    const QString prefix = root + '.';
+    QHash<QString, QVariant> values;
+    for (auto it = fields.cbegin(); it != fields.cend(); ++it) {
+        const auto key = scopedKey(root, it.key());
+        if (!key.startsWith(prefix) || !isValidKey(key)) return false;
+        values.insert(key, normalizeInputValue(it.value()));
+    }
+    QStringList removed;
+    {
+        QWriteLocker locker(&m_dataLock);
+        if (expectedRequest.isValid() &&
+            m_data.value(prefix + "RequestId").toULongLong() != expectedRequest.toULongLong())
+            return false;
+        for (auto it = m_data.begin(); it != m_data.end();) {
+            if (it.key().startsWith(prefix) && !values.contains(it.key())) {
+                removed << it.key();
+                m_runtimeKeys.remove(it.key());
+                it = m_data.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (auto it = values.cbegin(); it != values.cend(); ++it) {
+            m_data.insert(it.key(), it.value());
+            m_runtimeKeys.insert(it.key());
+        }
+    }
+    if (!removed.isEmpty()) {
+        emit varsRemoved(removed);
+        for (const auto& key : removed) emit varRemoved(key);
+    }
+    if (!values.isEmpty()) emit varsUpdated(values);
+    return true;
+}
+
+QHash<QString, QVariant> VariableManager::readGroupScoped(const QString& scope, const QString& group) const
+{
+    if (normalizeKey(scope).isEmpty() || normalizeKey(group).isEmpty()) return {};
+    const QString prefix = scopedKey(scope, group) + '.';
+    QHash<QString, QVariant> fields;
+    QReadLocker locker(&m_dataLock);
+    for (auto it = m_data.cbegin(); it != m_data.cend(); ++it)
+        if (it.key().startsWith(prefix)) fields.insert(it.key().mid(prefix.size()), it.value());
+    return fields;
 }
 
 QVariant VariableManager::getVar(const QString& absoluteKey,
@@ -593,6 +690,8 @@ QVariant VariableManager::getObjectInfoValue(const QString& absoluteKey) const
     if (property.compare(QStringLiteral("W"), Qt::CaseInsensitive) == 0) return object.width;
     if (property.compare(QStringLiteral("L"), Qt::CaseInsensitive) == 0) return object.height;
     if (property.compare(QStringLiteral("A"), Qt::CaseInsensitive) == 0) return object.angle;
+    if (property.compare(QStringLiteral("AngleKnown"), Qt::CaseInsensitive) == 0) return object.angleKnown;
+    if (property.compare(QStringLiteral("AngleDirected"), Qt::CaseInsensitive) == 0) return object.angleDirected;
     if (property.compare(QStringLiteral("UID"), Qt::CaseInsensitive) == 0) return object.uid;
     if (property.compare(QStringLiteral("Type"), Qt::CaseInsensitive) == 0) return object.type;
     if (property.compare(QStringLiteral("IsPicked"), Qt::CaseInsensitive) == 0) return object.isPicked;
@@ -641,6 +740,40 @@ QStringList VariableManager::keys(const QString& scope, bool includeRuntime) con
     return result;
 }
 
+void VariableManager::clearRuntimeScoped(const QString& scope)
+{
+    const auto root = normalizeKey(scope);
+    if (root.isEmpty())
+        return;
+
+    QStringList removed;
+    {
+        QWriteLocker lock(&m_dataLock);
+        for (auto it = m_runtimeKeys.begin(); it != m_runtimeKeys.end();) {
+            if (!isSameOrDescendant(*it, root)) {
+                ++it;
+                continue;
+            }
+            removed.append(*it);
+            m_data.remove(*it);
+            it = m_runtimeKeys.erase(it);
+        }
+    }
+    {
+        QWriteLocker lock(&m_objectLock);
+        for (auto it = m_objectSnapshots.begin(); it != m_objectSnapshots.end();) {
+            if (isSameOrDescendant(it.key(), root))
+                it = m_objectSnapshots.erase(it);
+            else
+                ++it;
+        }
+    }
+    if (!removed.isEmpty())
+        emit varsRemoved(removed);
+    for (const auto& key : removed)
+        emit varRemoved(key);
+}
+
 void VariableManager::scheduleSave(int delayMs)
 {
     const int safeDelay = qMax(0, delayMs);
@@ -653,20 +786,29 @@ void VariableManager::scheduleSave(int delayMs)
     m_saveTimer->start(safeDelay);
 }
 
-void VariableManager::saveToQSettings()
+bool VariableManager::saveToQSettings()
 {
     if (QThread::currentThread() != thread()) {
-        QMetaObject::invokeMethod(this, &VariableManager::saveToQSettings,
-                                  Qt::QueuedConnection);
-        return;
+        bool saved = false;
+        QMetaObject::invokeMethod(this, [this, &saved] { saved = saveToQSettings(); },
+                                  Qt::BlockingQueuedConnection);
+        return saved;
+    }
+
+    m_saveTimer->stop();
+    QSettings settings(m_settings.fileName(), QSettings::IniFormat);
+    settings.sync();
+    if (settings.status() != QSettings::NoError) {
+        qWarning() << "VariableManager: Cannot read settings before saving" << settings.status();
+        return false;
     }
 
     const QHash<QString, QVariant> persistentValues = snapshot(false);
-    const QStringList oldKeys = m_settings.value(kManifestKey).toStringList();
+    const QStringList oldKeys = settings.value(kManifestKey).toStringList();
     for (const QString& oldKey : oldKeys) {
         if (!persistentValues.contains(oldKey)) {
-            m_settings.remove(oldKey);
-            m_settings.remove(kTypePrefix + oldKey);
+            settings.remove(oldKey);
+            settings.remove(kTypePrefix + oldKey);
         }
     }
 
@@ -678,18 +820,22 @@ void VariableManager::saveToQSettings()
         if (!encodeForSettings(it.value(), encoded, typeTag)) {
             qWarning() << "VariableManager: unsupported persistent type"
                        << it.key() << it.value().typeName();
+            if (oldKeys.contains(it.key()))
+                savedKeys.append(it.key());
             continue;
         }
-        if (m_settings.value(it.key()) != encoded)
-            m_settings.setValue(it.key(), encoded);
-        m_settings.setValue(kTypePrefix + it.key(), typeTag);
+        if (settings.value(it.key()) != encoded)
+            settings.setValue(it.key(), encoded);
+        settings.setValue(kTypePrefix + it.key(), typeTag);
         savedKeys.append(it.key());
     }
     savedKeys.sort();
-    m_settings.setValue(kManifestKey, savedKeys);
-    m_settings.sync();
-    if (m_settings.status() != QSettings::NoError)
-        qWarning() << "VariableManager: QSettings sync error" << m_settings.status();
+    settings.setValue(kManifestKey, savedKeys);
+    settings.sync();
+    if (settings.status() == QSettings::NoError)
+        return true;
+    qWarning() << "VariableManager: QSettings sync error" << settings.status();
+    return false;
 }
 
 void VariableManager::loadFromQSettings()

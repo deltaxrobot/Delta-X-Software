@@ -1,1 +1,6 @@
-<RCC><qresource prefix="/"><file alias="phone-camera/index.html">../../resources/phone-camera/index.html</file></qresource></RCC>
+<RCC>
+    <qresource prefix="/">
+        <file alias="phone-camera/index.html">../../resources/phone-camera/index.html</file>
+        <file alias="web/control-theme.css">../../resources/web/control-theme.css</file>
+    </qresource>
+</RCC>

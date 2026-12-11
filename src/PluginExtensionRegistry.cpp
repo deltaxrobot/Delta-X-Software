@@ -35,7 +35,8 @@ const QSet<QString>& builtInPrimitives()
     static const QSet<QString> values = {
         QStringLiteral("send"), QStringLiteral("assert"),
         QStringLiteral("waituntil"), QStringLiteral("updatetracking"),
-        QStringLiteral("captureanddetect"), QStringLiteral("claimobject"),
+        QStringLiteral("captureanddetect"), QStringLiteral("detect"), QStringLiteral("readdetection"),
+        QStringLiteral("claimobject"),
         QStringLiteral("releaseobject"), QStringLiteral("completeobject"),
         QStringLiteral("delay"), QStringLiteral("addobject"),
         QStringLiteral("clearobjects"), QStringLiteral("deletefirstobject"),

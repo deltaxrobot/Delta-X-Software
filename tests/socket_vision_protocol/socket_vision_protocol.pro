@@ -9,6 +9,7 @@ INCLUDEPATH += \
 
 DELTA_X_ROOT = $$clean_path($$PWD/../..)
 include($$DELTA_X_ROOT/config/opencv.pri)
+RESOURCES += $$DELTA_X_ROOT/resource.qrc
 
 SOURCES += \
     $$PWD/tst_socket_vision_protocol.cpp \
@@ -26,3 +27,5 @@ HEADERS += \
 win32:msvc* {
     QMAKE_CXXFLAGS += /std:c++17 /Zc:__cplusplus
 }
+
+include($$PWD/../common/test_isolation.pri)

@@ -1,6 +1,8 @@
 # G-Script Runtime Operator Guide
 
-This is the canonical guide for new G-Script programs. In Delta X Software, open **G-Script -> Help** to view it inside the application.
+In **Program → More → G-Script reference**, start with the
+[first program](programming-start.md), search a command, or select this runtime guide.
+For firmware commands, use the [G-code reference by device](programming-gcode.md).
 
 For executable examples of the built-in commands, start with the
 [G-Script command tour](gscript-command-tour.md). It separates software-only
@@ -26,36 +28,72 @@ The application analyzes every program before execution. Structural errors, inva
 
 ## 2. Minimal program
 
+**Hardware example:** the following program homes and moves a robot. For a first
+run without a device, use the [software-only exercise](programming-start.md).
+
 ```gcode
 SELECT robot0
 G28
 G01 X0 Y0 Z-100 F500
-M98 Pdelay(200)
+delay(200)
 ```
 
 `SELECT` chooses the active device for the thread. A device may also be addressed explicitly at the start of a line:
 
 ```gcode
 robot0 G01 X100 Y20 Z-80 F500
-conveyor0 M311 S100
+conveyor0 M311 100
 encoder0 M317
 device0 M42 P1
 ```
 
 Valid device names are `robotN`, `conveyorN`, `encoderN`, `sliderN`, and `deviceN`. Explicit device addressing is recommended in production programs.
 
+### X Conveyor
+
+In **Device**, select **X Conveyor**, check **Auto**, and click **Connect** to scan at 115200 baud. The app checks for `YesXConveyor` and prioritizes the conveyor's last-used port. Use **Cancel Scan** to stop scanning. For manual connection, uncheck **Auto** and click **Connect**, then choose **Serial** or **Socket**. The serial list shows the last device connected to each port. For Ethernet, enter the controller's configured IP address and port. On connection, the app reads the current mode. Use **Apply Mode** to change it.
+
+- In **Velocity Control** (`M310 2`), **Run at Speed** applies a signed speed in mm/s with `M311`. Hold **Forward** or **Backward** to jog. **Stop** sends `M311 0`.
+- In **Position Control** (`M310 1`), set a positive move speed with `M313`, then enter an absolute target in mm with `M312`. The controller acknowledges the move when it finishes. After stopping an active move with `M315 P`, click **Reset Position Origin**. The current motor position becomes 0 mm and the target field clears. Enter a new target to move again.
+- In **Input Control** mode (`M310 3`), the controller's input pins (`M332`) and the encoder buttons (`M316 3`) drive the belt. A Desktop Conveyor calls this mode **Potentiometer**, because its onboard knob drives the belt. **Output Control** (`M310 0`) exposes the PUL, DIR, and EN motor pins.
+- To use the built-in encoder, choose **X Encoder**, enable **Link to X Conveyor**, and select the conveyor. The X Conveyor and X Encoder are one controller board, so one connection serves both: **Connect** on either page opens the conveyor's connection, and the encoder page then shows `Via conveyorN`. Use absolute encoder reporting (`M316 0`) for tracking. The app reads `P0` with `M317` and resets the encoder with `M317 R`. The motor origin and encoder origin are separate.
+
+[X Conveyor / X Encoder firmware command reference](https://docs.deltaxrobot.com/reference/gcodes/gc_industrial_conveyor/)
+
+### Call by name
+
+Write `delay(200)`, `logMessage("Ready")`, or `captureCamera()` directly. Parentheses are required even when there are no arguments. The same syntax calls a user-defined `FUNCTION`, a plugin primitive, or a named legacy subprogram (for example, `PickPart()` calls `OPickPart`). To pass parameters to your own routine, declare it with `FUNCTION`.
+
+`M98 Pdelay(200)` and other legacy spellings still work. Keep using `M98 P2000` for a numbered subprogram such as `O2000`.
+
 ### Editor assistance
 
+- Use **New**, **Open**, and **Save** on the editor toolbar. **New** creates a blank program and asks before replacing unsaved work. **Files** opens the optional browser; click a file once to open it. Switch to an idle worker before loading another program while one is running. Each worker keeps its own unsaved draft while the project is open.
+- When closing a project or quitting, the app lists unsaved programs across the affected workers. **Save All** asks for a path for unnamed programs; canceling a file picker or encountering a save error keeps the window open. Files saved before a later failure stay saved. **Discard** closes without saving the listed drafts, and **Cancel** keeps them open. If two drafts use the same file, use **Save as…** to separate them before closing.
+- Select the **Default robot** before pressing **Run**. Explicit device IDs in source are unchanged. **Stop** affects the selected worker; **Workers** shows other running workers. The syntax indicator does not describe hardware readiness.
+- **More → Run current line** runs only the line at the cursor after confirmation. Clicking source text never runs it.
+- **Find** (`Ctrl+F`) searches the current program. Use line numbers in the editor to match diagnostics and runtime messages.
+- **Format code** renumbers the statements `N0`, `N5`, `N10`… and updates every `GOTO` to the new number of its statement. It removes indentation and repeated spaces and keeps at most one blank line in a row. Comments, `%`, `LABEL`, `O…` and block lines (`IF`, `ELSE`, `FOR`, `WHILE`, `FUNCTION`, `RETURN` and their `END…` lines) get no number. A number written on one of those lines moves to the next statement, so do not make a `GOTO` point at a block line. Programs over 4000 lines are not formatted.
+- Click a number to open the dial beside the script. Turning the outer ring adjusts it by 1. Turning the inner ring adjusts it by 0.1. To type a value, press **Enter** when finished. While the worker is idle, editing a literal updates the script text.
+- While a program runs, you can tune its numbers with the dial. Click a coordinate (`X`, `Y`, `Z`, `W`, `U`, `V`) or a feed (`F`) in a `G0`–`G3` robot move. A coordinate must be a plain number; a feed can also be a direct variable such as `F[#BeltTune.Speed]`. X Conveyor `M311` and `M313` speed arguments work the same way. **Next cycle** marks a queued change.
+  - A speed takes effect at the next iteration of the outer loop, or at the next backward jump that starts a cycle.
+  - A coordinate takes effect only when a whole pass of the loop that runs it is about to start. This keeps one pass from mixing old and new positions, for example an approach at the old X and a descent at the new one. A move in a function or subprogram counts as part of the loop that calls it.
+  - A coordinate can stay queued. This happens when the move also runs after the loop ends, when a polling loop waits between two moves, or when the program jumps into the middle of the loop. It also happens when one physical cycle is split across several passes through the same label, as in a state machine. In those programs, tune the value while the program is stopped.
+  - Each worker keeps its tuned values private to its own run. A qualified feed variable changes the speed on the lines that use it directly. Its shared project value stays available to other workers.
+  - When the run ends, the values that took effect are written back into the program as unsaved edits, so you can review them and save. A value that the device rejected is not written back. Runs started from the command line leave the source unchanged.
 - Autocomplete opens after entering a keyword or variable; press `Ctrl+Space` explicitly. Suggestions include control flow, G/M codes, primitives, devices, and variables in the active project.
-- Inside `M98 P...(...)`, the editor displays the primitive signature and active argument.
-- **Details** shows or hides the Problems, Watch, Threads, and Console pane. It is closed initially to leave more room for source code; validation errors open Problems automatically. Software cell faults remain visible outside this pane.
+- At the start of a line, choose a `WHILE`, `IF`, or `FOR` block to insert its opening and closing lines. Fill in the header and press **Tab** to enter the body. Choose **Insert example** to insert the previewed code. In a condition, type `#` for variables or add a space after a variable to see comparison operators.
+- Inside a primitive call such as `delay(...)` or `M98 Pdelay(...)`, the editor displays the signature and active argument.
+- **Inspect** shows or hides Problems, Watch, Workers, and Console. When validation finds problems, the button shows their count, for example **Inspect (2)**, and opens on Problems. The editor keeps its full height until you open the pane. The run status and software cell state share one line below the editor; hover over a shortened message to read all of it.
 - **Problems** lists diagnostics; double-click an entry to navigate to the source line.
 - **Watch** automatically follows `#...` variables referenced by source. Use **Pin variable** for telemetry or I/O not present in source. Values come from the current project's `VariableManager` namespace.
-- **Threads** displays state, line, device, and detail for every G-Script thread. Double-click a row to switch editors.
+- **Workers** displays the program, state, line, device, and detail for every G-Script worker. Double-click a row to switch editors.
 - **Console** contains the device log, command input, and destination selector. Submitting a command can operate hardware; opening the tab alone does not.
 - **New from template** creates a vision worker or robot pick worker. Generated code still requires real mapping, zone, pose, and machine-limit review.
 
-`Validate`, autocomplete, Watch, and the template wizard never send hardware commands.
+**Validate syntax**, autocomplete, Watch, and the template wizard never send hardware commands.
+
+The workshop file `01-fixed-pick-place.gcode` is configured for a **Delta X 2** at `robot0` with a physical lower limit of `Z = -345 mm`. **Run** homes once and then repeats the pick-and-place path without vacuum by default. Clear the full path first. Set `#Fixed.Cycles = 1` for a supervised one-cycle test or keep `0` to repeat continuously. During a run, set the shared variable `Fixed.StopAfterCycle` to `1` to finish the current cycle and stop at clearance without an in-flight stop. The default XY and Z feed limits are 200 and 100 mm/s. The demo checks for zero work offsets and does not command a move below `Z = -335 mm`. Use `#Fixed.RunRobot = 0` to preview without sending commands. Do not use this setup on another machine without reviewing its limits and fixture clearances.
 
 ## 3. Generic commands and responses
 
@@ -77,7 +115,7 @@ M98 Passert(#SafeZ > #PickZ, "Safe Z must be above Pick Z")
 M98 Psend(device0, #IoCommand, #IoReply, 1500)
 ```
 
-While waiting, the thread is in `WaitingForDevice`. A device error or timeout transitions it to `Faulted`; execution does not continue automatically.
+While waiting, the thread is in `WaitingForDevice`. A motion or device fault stops the program. In a diagnostic script that has only sent read-only robot queries such as `Position` or `ROBOTMODEL`, a query timeout ends that program in `Failed` and leaves the cell available. The robot is checked and accepts commands again after a moment; press **Run** to retry. If it stays locked, use **Reconnect robot** in Program. A program that has already sent device actions still uses the cell fault path.
 
 Each physical device processes only one response-bearing command at a time. `DeviceCommandBroker` queues commands from multiple G-Script threads in FIFO order and routes each response to the owning request. Manual and remote motion commands are blocked in AUTO. Safety stop commands have priority and may cancel queued work. Do not bypass the broker with another G-code path.
 
@@ -154,6 +192,8 @@ Objects.0.State / Confirmed / IsClaimed / ClaimOwner
 ```
 
 G-Script can read every value published by a backend into the active project's `VariableManager`. It cannot access UI widgets or internal Qt objects directly.
+
+In **Program**, click a stored numeric project variable to adjust it. The outer ring steps by 1 and the inner ring by 0.1. **Apply** updates the project value for the next variable read. If another writer changes the value first, use **Reload** to see the latest value.
 
 ## 5. Functions and local variables
 
@@ -235,6 +275,48 @@ step or a counter that cannot advance within its numeric range faults.
 
 ## 7. Multi-robot vision and tracking
 
+For stationary parts or a one-frame result without encoder input, see
+[Detector Tools](detector-tools.md). `detect(profile, list)` publishes an
+editable `VisionLists.<list>` and does not update tracking.
+
+In **Vision**, use **Calibrate XY** and verify several points that
+were not used for calibration. This maps image pixels to millimeters on the
+calibrated plane, including the object's orientation and dimensions. Use the
+surface of the part at the pick height as the calibration plane. Set the
+robot's pick Z separately. A camera image without valid mapping cannot feed the
+tracking list. For a shared conveyor, define zones in the calibrated conveyor
+frame and transform each pick to its robot frame.
+
+### Read, claim, edit, and remove
+
+The configured tracked list is readable as `#Objects.Count`, `#Objects.0.UID`,
+`#Objects.0.X`, `#Objects.0.Y` and other fields. Indices change as the list is
+updated. Use the UID and claim owner for writes. Use a separate result name
+per worker.
+
+```gcode
+objectsInArea(0, #Zone, -180, 180, 300, 450)
+; #Zone.Status is READY when a current query is possible.
+; #Zone.Count and #Zone.Found describe unclaimed, selectable parts.
+; #Zone.0.UID, #Zone.0.X and #Zone.0.A describe the first result.
+```
+
+Add a final type argument to filter by object type. Use `claimObject` to
+reserve a part atomically. A positive area count is an observation and can
+change before the claim. To correct a claimed pose, use
+`setObjectOffset(trackingId, uid, owner, dx, dy, dz[, dAngle])` in mm and degrees.
+The correction replaces the previous offset for that UID, survives new frames,
+and leaves the detector's association geometry in its original frame. Claim
+again with the same owner and a window containing the corrected pose to
+refresh the result.
+
+After processing, `completeObject(trackingId, uid, owner)` leaves a visible
+`PICKED` row and excludes it from future selections. `removeObject(trackingId,
+uid, owner)` also removes the row from the published list. Both retain an
+internal processed record as it travels through the tracking bounds. Release
+an unprocessed claim with `releaseObject` if another worker should be able
+to select it. Direct calls and the corresponding `M98 P...` forms are supported.
+
 Vision thread:
 
 ```gcode
@@ -283,9 +365,28 @@ legacy uncorrelated signals should migrate to the correlated API. Stopping a
 worker does not automatically release a physical pick claim: its lease expires
 normally, or an explicitly reviewed recovery procedure releases it.
 
+### Follow a velocity vector during a dwell
+
+```gcode
+SYNC robot0 (70, -40, 0)
+syncDelay(robot0, 250)
+```
+
+`SYNC` sets signed X/Y/Z velocity components in the robot's frame, in mm/s.
+An existing `QVector3D` G-Script variable is also accepted. `syncDelay` replaces a
+stationary dwell with a straight move of `velocity × time`. Use a zero vector
+for a stationary dwell. On Delta X 2, establish the homed pose before following.
+The software uses the firmware time model to select a feed rate for the
+requested duration and rejects the move when the model cannot match it.
+When the Delta X 2 firmware acknowledges before the final interrupt, the
+software holds that acknowledgement until the modeled end of the dwell.
+The velocity ramps at the start and end, so verify allowable relative slip
+with the part. The programmed feed rate is modal on the controller. Specify
+`F` explicitly on the next move when it needs a different feed rate.
+
 ## 8. Runtime state and fault handling
 
-Runtime states are `Idle`, `Validating`, `Running`, `WaitingForDevice`, `WaitingForTimer`, `WaitingForCondition`, `Completed`, `Faulted`, and `Stopping`.
+Runtime states are `Idle`, `Validating`, `Running`, `WaitingForDevice`, `WaitingForTimer`, `WaitingForCondition`, `Completed`, `Failed`, `Faulted`, and `Stopping`.
 
 Stopping or finishing a run clears its function and legacy subprogram return
 stacks. A new run starts independently; `M99` without an active `M98` call faults
@@ -304,7 +405,7 @@ Resolve all **Problems** errors before running. On a fault, inspect:
 #LastError = #GScript.thread0.LastError
 ```
 
-Use `Passert` to stop when a process condition is invalid. Do not use fixed delays to guess that a camera or device has finished; use `PcaptureAndDetect`, `Psend`, and `PwaitUntil` for actual acknowledgements or state.
+Use `assert` or `M98 Passert` to stop the current worker with a line number and error message when a process condition is invalid. The worker enters **Program stopped** and releases its automation ownership. Do not use fixed delays to guess that a camera or device has finished; use `PcaptureAndDetect`, `Psend`, and `PwaitUntil` for actual acknowledgements or state.
 
 ### Cell state and controlled stop
 
@@ -312,15 +413,23 @@ The G-Script status bar reports `CELL: READY`, `AUTO RUNNING`, `PAUSED`, `FAULTE
 
 - Starting the first G-Script places the cell in `AutoRunning`; `Cell.ActiveWorkerCount` tracks all workers.
 - A worker fault or pause triggers controlled stop: stop camera cycling, cancel queues, send stop commands to registered robots/conveyors/sliders, and request all running G-Scripts to stop.
-- A device command timeout cancels that device's queued commands and faults the cell. It never sends the next command because a late response could be misidentified.
-- In `Faulted`, only safety commands are accepted. **Reset fault** is enabled only after all workers stop and always requires operator confirmation.
-- Reset clears only the software fault. Before confirmation, inspect E-stop/STO, robot workspaces, held parts, vacuum, and controller state. The old program never resumes automatically.
+- A motion command timeout faults the cell and cancels queued work. On Delta X 2 and Delta X 3, a command that runs past its timeout is not failed at once: the software asks the robot for its state (`DeltaState`) and keeps waiting while the robot reports that it is still moving. The command times out only if the robot reports it is idle or does not answer.
+- After a stop, a timeout or an interrupted query, a robot first refuses new commands while the software checks it, usually for under a second. The software discards late replies, asks `DeltaState`, and accepts new commands once the robot answers `Free` and no further reply arrives. No reconnect is needed. If the robot does not answer, reports `Stop` or `Pause`, or stays busy for 3 minutes, the robot stays locked and **Reconnect robot** or **Recover robot** appears. Conveyors and sliders still need a reconnect after a stop.
+- **Stop** during a delay after a completed move ends the script and leaves the motors holding. If a move is still awaiting acknowledgement, the in-flight stop path applies.
+- After all workers stop, **Recover robot** in **Device → Robot** or **Program**
+  reconnects to the robot's saved port and checks for a valid position reply.
+  The faulted cell permits this read-only check after a fresh connection.
+  A failed check leaves the fault active and displays the reason for retry.
+- Confirm the fault has been resolved and the cell is clear before recovery.
+  If nothing needs a robot reconnect, **Reset fault** acknowledges the software
+  fault. Recovery leaves Home, motor hold and program Run as separate actions.
+  Delta X 2 firmware re-enables released motors through **Home**.
 
 Terminal and custom conveyor commands must name their target, for example `conveyor0 M311 100`. Manual motion is rejected while the cell is in AUTO; stop commands such as `robot0 M84` retain safety priority.
 
 ### Network defaults
 
-The control server binds only to `127.0.0.1` by default. DXV1 external detection remains available on that endpoint, while legacy assignments that run G-Script, edit source, emit events, or write variables are disabled. Enable LAN access only on an assessed trusted network. The legacy protocol has no TLS or token and must never be exposed to the Internet. `Network.AllowLegacyRemoteControl = true` is only a compatibility switch for an explicitly reviewed deployment.
+The control server binds only to `127.0.0.1` by default. DXV2 external detection remains available on that endpoint, while legacy assignments that run G-Script, edit source, emit events, or write variables are disabled. Enable LAN access only on an assessed trusted network. The legacy protocol has no TLS or token and must never be exposed to the Internet. `Network.AllowLegacyRemoteControl = true` is only a compatibility switch for an explicitly reviewed deployment.
 
 ## 9. Tracking realtime settings
 
@@ -332,6 +441,11 @@ tracked-object list, direction-vector variable, and real-time limits, then click
 - `Maximum camera age` and `Maximum encoder age`: maximum input age before health becomes stale.
 - `Frame completion timeout`: maximum time for one frame to receive capture/detect encoder samples and detections.
 - `Maximum queued frames` and `Maximum queued encoder samples`: backlog limits. New work is rejected with an overflow counter when full.
+- `Confirm frames`: consecutive observations required before a part can be selected. Default 2.
+- `Duplicate radius`: reject an unmatched detection near the predicted position
+  of an already processed part. Default 5 mm. Set it below the minimum spacing
+  between parts or set it to **Off** to rely on ordinary association. Processed
+  records expire when they leave the tracking bounds or the tracking list is reset.
 
 The UI's **Tracking status** line shows health, input age, queue depth, commit latency, and last fault. Persistent settings use `trackingN.Realtime.*`; session telemetry uses `Tracking.N.*`.
 

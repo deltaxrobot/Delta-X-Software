@@ -6,4 +6,7 @@ CONFIG -= app_bundle
 TARGET = tst_cli_integration
 RC_ICONS =
 SOURCES -= $$clean_path($$PWD/../../src/main.cpp)
-SOURCES += $$PWD/tst_cli_integration.cpp
+INCLUDEPATH += $$PWD/../../cli
+SOURCES += $$PWD/tst_cli_integration.cpp $$PWD/../../cli/McpStdio.cpp
+
+include($$PWD/../common/test_isolation.pri)

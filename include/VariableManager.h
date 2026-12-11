@@ -53,11 +53,21 @@ public:
                            const QHash<QString, QVariant>& values,
                            Persistence persistence = Persistence::Persistent,
                            bool notify = true);
+    // Replace a bounded runtime result group in one transaction (including stale rows).
+    // With expectedRequest, only the writer that still owns RequestId may replace it.
+    bool replaceRuntimeGroupScoped(const QString& scope, const QString& group,
+                                   const QHash<QString, QVariant>& fields,
+                                   const QVariant& expectedRequest = {});
+    QHash<QString, QVariant> readGroupScoped(const QString& scope, const QString& group) const;
 
     QVariant getVar(const QString& absoluteKey,
                     QVariant defaultValue = QVariant()) const;
     QVariant getVarScoped(const QString& scope, const QString& key,
                           QVariant defaultValue = QVariant()) const;
+    // For operator edits of stored settings. Runtime producers keep ownership of telemetry.
+    QVariant getPersistentVarScoped(const QString& scope, const QString& key) const;
+    bool compareAndSetPersistentVarScoped(const QString& scope, const QString& key,
+                                          const QVariant& expected, const QVariant& value);
 
     void removeVar(const QString& absoluteKey);
     void removeVarScoped(const QString& scope, const QString& key = QString());
@@ -76,11 +86,12 @@ public:
     QStringList keys(const QString& scope = QString(),
                      bool includeRuntime = true) const;
 
+    void clearRuntimeScoped(const QString& scope);
     void scheduleSave(int delayMs = 750);
     QSettings* getSettings();
 
 public slots:
-    void saveToQSettings();
+    bool saveToQSettings();
     void loadFromQSettings();
     void UpdateVarToModel(QString key, QVariant value);
     void UpdateVarsToModels(QHash<QString, QVariant> values);

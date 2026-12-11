@@ -252,12 +252,15 @@ if (-not (Test-Path -LiteralPath $qtRuntimeNotice -PathType Leaf)) {
 Copy-Item -LiteralPath $qtRuntimeNotice -Destination $licenseOutput
 Copy-Item -LiteralPath $qtLgplPath -Destination $licenseOutput
 Copy-Item -LiteralPath $qtGplPath -Destination $licenseOutput
+Copy-Item -LiteralPath (Join-Path $repositoryRoot 'resources/feeder/vendor/Cannon-LICENSE.txt') -Destination $licenseOutput
+Copy-Item -LiteralPath (Join-Path $repositoryRoot 'icon/theme/LUCIDE-LICENSE.txt') -Destination $licenseOutput
 
 $scriptOutput = Join-Path $stagingDirectory 'script-example'
 New-Item -ItemType Directory -Path $scriptOutput | Out-Null
 foreach ($relativePath in @(
     'script-example\cli-smoke.gcode',
-    'script-example\dxv1_client.py',
+    'script-example\deltax_vision.py',
+    'script-example\opencv_detect.py',
     'script-example\receive_image_json.py',
     'script-example\yolov8_detect.py'
 )) {
@@ -267,6 +270,20 @@ foreach ($relativePath in @(
     }
     Copy-Item -LiteralPath $sourcePath -Destination $scriptOutput
 }
+$yoloRuntime = Join-Path $scriptOutput 'yolo-runtime'
+New-Item -ItemType Directory -Path $yoloRuntime | Out-Null
+foreach ($name in @('pyproject.toml', 'uv.lock', 'UV-LICENSE')) {
+    Copy-Item -LiteralPath (Join-Path $repositoryRoot "script-example/yolo-runtime/$name") -Destination $yoloRuntime
+}
+python (Join-Path $repositoryRoot "tools/stage-yolo-installer.py") $yoloRuntime --platform win_amd64
+if ($LASTEXITCODE -ne 0) { throw "Could not stage the YOLO runtime installer." }
+
+$trainingKit = Join-Path $scriptOutput 'yolo-training'
+New-Item -ItemType Directory -Path $trainingKit | Out-Null
+foreach ($name in @('README.md', 'train_pose.py', 'requirements.txt')) {
+    Copy-Item -LiteralPath (Join-Path $repositoryRoot "script-example/yolo-training/$name") -Destination $trainingKit
+}
+
 $sortingExample = Join-Path $repositoryRoot 'script-example\multi-robot-sorting'
 if (-not (Test-Path -LiteralPath $sortingExample -PathType Container)) {
     throw "Multi-robot G-Script example not found: $sortingExample"
@@ -277,6 +294,12 @@ if (-not (Test-Path -LiteralPath $commandTour -PathType Container)) {
     throw "G-Script command tour not found: $commandTour"
 }
 Copy-Item -LiteralPath $commandTour -Destination $scriptOutput -Recurse
+$workshopOutput = Join-Path $scriptOutput 'robot-workshop'
+New-Item -ItemType Directory -Path $workshopOutput -Force | Out-Null
+foreach ($example in @('01-fixed-pick-place', '02-area-to-grid', '03-vector-out-and-back',
+                        '04-table-color-sort', '05-tray-to-robot-preview')) {
+    Copy-Item -LiteralPath (Join-Path $repositoryRoot "script-example\robot-workshop\$example.gcode") -Destination $workshopOutput
+}
 $blockExample = Join-Path $repositoryRoot 'script-example\block-programming'
 if (-not (Test-Path -LiteralPath $blockExample -PathType Container)) {
     throw "Block Programming example not found: $blockExample"
@@ -297,12 +320,24 @@ $docsOutput = Join-Path $stagingDirectory 'docs'
 New-Item -ItemType Directory -Path $docsOutput | Out-Null
 $releaseDocs = @(
     'cli.md',
+    'mcp.md',
+    'releasing.md',
     'Delta-X-Multi-Robot-Installation-Calibration-Operation-Guide.docx',
     'camera-gige-usb3.md',
     'phone-camera.md',
     'block-programming.md',
     'external-vision.md',
     'gscript-runtime.md',
+    'programming-start.md',
+    'programming-gcode.md',
+    'programming-commands.md',
+    'command-signatures.md',
+    'point-tool-calibration.md',
+    'gscript-acceptance-checklist.md',
+    'robot-firmware-delta-x-3.md',
+    'delta-x2-motion-timing.md',
+    'plugin-system.md',
+    'detector-tools.md',
     'gscript-command-tour.md',
     'gscript-design.md',
     'gcode-motion-engine.md',

@@ -54,8 +54,7 @@ bool CliServer::listen(const QString& name, QString* error)
 {
     // The process lock allows recovery of a stale Unix socket without removing
     // an endpoint still owned by another application instance.
-    const auto key = QCryptographicHash::hash(name.toUtf8(), QCryptographicHash::Sha256).toHex();
-    m_lock = std::make_unique<QLockFile>(QDir::tempPath() + "/deltax-cli-" + key + ".lock");
+    m_lock = std::make_unique<QLockFile>(CliProtocol::endpointLock(name));
     if (!m_lock->tryLock(0)) {
         if (error) *error = "CLI endpoint is already owned by another Delta X instance";
         return false;
@@ -87,7 +86,12 @@ void CliServer::reply(QLocalSocket* socket, const QJsonObject& message, bool fin
         socket->abort();
         return;
     }
-    socket->write(CliProtocol::encode(message));
+    auto bytes = CliProtocol::encode(message);
+    if (bytes.size() > CliProtocol::MaxMessageBytes) {
+        bytes = CliProtocol::encode({{"event","error"},{"message","Response exceeds the IPC size limit."}});
+        final = true;
+    }
+    socket->write(bytes);
     if (final)
         socket->disconnectFromServer();
 }

@@ -31,6 +31,7 @@ public:
     ~Device();
 
     void SetSerialPortName(QString name);
+    static bool IsTcpAddress(const QString& address);
     QString GetSerialPortName();
     int GetSerialPortBaudrate();
     bool IsOpen();
@@ -57,12 +58,13 @@ public:
 signals:
     void receivedMsg(QString idName, QString);
     void infoReady(QString infoJson);
+    void transportClosed(QString deviceId, QString reason);
 
 public slots:
     void Run();
-    void OpenAtAddress(QString address);
-    void Connect();
-    void Disconnect();
+    void OpenAtAddress(QString address, int serialBaudrate = 0);
+    virtual void Connect();
+    virtual void Disconnect();
 
     void Delay(int msec);
 
@@ -74,9 +76,11 @@ public slots:
 protected:
     QSerialPort* serialPort = nullptr;
     QTcpSocket* tcpSocket = nullptr;
-    QMetaObject::Connection readDataConnection;
     QJsonObject jsonObject;
     QString idName;
+    void publishConnection(const QString& operation, const QString& error = {});
+    void adoptSerialPort(QSerialPort* verifiedPort);
+    virtual void deliverLine(const QString& line);
 
 private:
     QString serialPortName;
@@ -93,6 +97,8 @@ private:
     mutable QReadWriteLock stateLock;
 
     QIODevice* activeIODevice() const;
+    void watchSerialErrors();
+    void closeTransport(const QString& reason, bool publishIfClosed = false);
 };
 
 #endif // DEVICE_H

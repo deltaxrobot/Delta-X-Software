@@ -1,0 +1,29 @@
+[project]
+name = "deltax-yolo"
+version = "1.0.0"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+  "ultralytics==8.4.36",
+  "torch==2.8.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+  "torchvision==0.23.0; sys_platform != 'darwin' or platform_machine != 'x86_64'",
+  "torch==2.2.2; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+  "torchvision==0.17.2; sys_platform == 'darwin' and platform_machine == 'x86_64'",
+  "numpy==1.26.4",
+  "opencv-python==4.11.0.86",
+]
+
+[tool.uv]
+environments = [
+  "sys_platform == 'darwin'",
+  "sys_platform == 'win32' and platform_machine == 'AMD64'",
+  "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform != 'darwin'" }]
+torchvision = [{ index = "pytorch-cpu", marker = "sys_platform != 'darwin'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true

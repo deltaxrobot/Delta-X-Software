@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
 
@@ -25,7 +26,11 @@ class TestProject:
 
 
 TEST_PROJECTS = (
+    TestProject("update_release", "tst_update_release", "tests/update_release/update_release.pro"),
+    TestProject("app_storage_paths", "tst_app_storage_paths", "tests/app_storage_paths/app_storage_paths.pro"),
+    TestProject("cell_scene", "tst_cell_scene", "tests/cell_scene/cell_scene.pro"),
     TestProject("mouse_jog", "tst_mouse_jog", "tests/mouse_jog/mouse_jog.pro"),
+    TestProject("motion_time", "tst_motion_time", "tests/motion_time/motion_time.pro"),
     TestProject("phone_camera", "tst_phone_camera", "tests/phone_camera/phone_camera.pro"),
     TestProject("drawing", "tst_drawing", "tests/drawing/drawing.pro"),
     TestProject("cli_transport", "tst_cli_transport", "tests/cli_transport/cli_transport.pro"),
@@ -34,12 +39,31 @@ TEST_PROJECTS = (
     TestProject("control_plane", "tst_control_plane", "tests/control_plane/control_plane.pro"),
     TestProject("device_state", "tst_device_state", "tests/device_state/device_state.pro"),
     TestProject("gscript_analyzer", "tst_gscript_analyzer", "tests/gscript_analyzer/gscript_analyzer.pro"),
+    TestProject("gscript_formatter", "tst_gscript_formatter", "tests/gscript_formatter/gscript_formatter.pro"),
+    TestProject("gscript_functions", "tst_gscript_functions", "tests/gscript_functions/gscript_functions.pro"),
+    TestProject("gscript_expression", "tst_gscript_expression", "tests/gscript_expression/gscript_expression.pro"),
+    TestProject("gscript_program_index", "tst_gscript_program_index", "tests/gscript_program_index/gscript_program_index.pro"),
+    TestProject("gscript_templates", "tst_gscript_templates", "tests/gscript_templates/gscript_templates.pro"),
+    TestProject("position_variable", "tst_position_variable", "tests/position_variable/position_variable.pro"),
+    TestProject("plugin_host_bridge", "tst_plugin_host_bridge", "tests/plugin_host_bridge/plugin_host_bridge.pro"),
+    TestProject("phone_control_dialog", "tst_phone_control_dialog", "tests/phone_control_dialog/phone_control_dialog.pro"),
     TestProject("block_programming", "tst_block_programming", "tests/block_programming/block_programming.pro"),
     TestProject("variable_manager", "tst_variable_manager", "tests/variable_manager/variable_manager.pro"),
     TestProject("tracking_claim", "tst_tracking_claim", "tests/tracking_claim/tracking_claim.pro"),
     TestProject("vision_pipeline", "tst_vision_pipeline", "tests/vision_pipeline/vision_pipeline.pro"),
+    TestProject("vision_workflow", "tst_vision_workflow", "tests/vision_workflow/vision_workflow.pro"),
     TestProject("filter_worker", "tst_filter_worker", "tests/filter_worker/filter_worker.pro"),
     TestProject("calibration_core", "tst_calibration_core", "tests/calibration_core/calibration_core.pro"),
+    TestProject("lens_calibration", "tst_lens_calibration", "tests/lens_calibration/lens_calibration.pro"),
+    TestProject("detector_tools_dialog", "tst_detector_tools_dialog", "tests/detector_tools_dialog/detector_tools_dialog.pro"),
+    TestProject("xy_calibration_editor", "tst_xy_calibration_editor", "tests/xy_calibration_editor/xy_calibration_editor.pro"),
+    TestProject("program_find_bar", "tst_program_find_bar", "tests/program_find_bar/program_find_bar.pro"),
+    TestProject("device_pages", "tst_device_pages", "tests/device_pages/device_pages.pro"),
+    TestProject("geometry_page", "tst_geometry_page", "tests/geometry_page/geometry_page.pro"),
+    TestProject("vision_page", "tst_vision_page", "tests/vision_page/vision_page.pro"),
+    TestProject("program_code_page", "tst_program_code_page", "tests/program_code_page/program_code_page.pro"),
+    TestProject("worker_thread_shutdown", "tst_worker_thread_shutdown", "tests/worker_thread_shutdown/worker_thread_shutdown.pro"),
+    TestProject("external_vision_process", "tst_external_vision_process", "tests/external_vision_process/external_vision_process.pro"),
     TestProject(
         "socket_vision_protocol",
         "tst_socket_vision_protocol",
@@ -190,6 +214,21 @@ def run(command: list[str], cwd: Path, env: dict[str, str], capture: bool = Fals
     )
 
 
+def failed_qtest_totals(output: str) -> list[str]:
+    """Return the QtTest summary lines that report a failure.
+
+    A child that a test forks (QProcess before exec) inherits the QtTest signal
+    handlers. A signal there writes a second, failing summary into the result
+    file while the test itself exits 0, so the exit code alone is not enough.
+    """
+    failing = []
+    for line in output.splitlines():
+        match = re.match(r"Totals: \d+ passed, (\d+) failed", line)
+        if match and int(match.group(1)):
+            failing.append(line)
+    return failing
+
+
 def test_executable(build_dir: Path, project: TestProject) -> Path:
     if project.executable_subdir:
         build_dir = build_dir / project.executable_subdir
@@ -203,6 +242,70 @@ def print_process_output(result: subprocess.CompletedProcess[str]) -> None:
         print(result.stdout)
     if result.stderr:
         print(result.stderr, file=sys.stderr)
+
+
+# The application keeps its data in <data root>/DeltaXRobotics/DeltaRobotSoftware.
+# The folder without the organization belongs to older builds, and a suite that
+# links the application wrote there on macOS before tests/common isolated it.
+OPERATOR_SETTINGS_FILES = ("settings.ini", "settings_backup.ini", "preferences.ini")
+
+
+def user_data_roots(env: Mapping[str, str], platform: str = sys.platform) -> list[Path]:
+    """Return the per-user folders where Qt keeps application data and settings."""
+    if platform == "win32":
+        return [Path(env[name]) for name in ("APPDATA", "LOCALAPPDATA") if env.get(name)]
+    home = Path(env.get("HOME") or Path.home())
+    if platform == "darwin":
+        return [home / "Library/Application Support", home / "Library/Preferences"]
+    return [
+        Path(env.get("XDG_DATA_HOME") or home / ".local/share"),
+        Path(env.get("XDG_CONFIG_HOME") or home / ".config"),
+    ]
+
+
+def guarded_user_paths(roots: Iterable[Path], targets: Iterable[str]) -> list[Path]:
+    """Return the real user files and folders a test suite must never change.
+
+    These are the application's settings files, the older folder without the
+    organization, and the folder each suite would use if it were not isolated
+    (Qt names it after the executable).
+    """
+    targets = list(targets)
+    paths: list[Path] = []
+    for root in roots:
+        paths.extend(root / "DeltaXRobotics/DeltaRobotSoftware" / name for name in OPERATOR_SETTINGS_FILES)
+        paths.append(root / "DeltaRobotSoftware")
+        paths.extend(root / target for target in targets)
+    return paths
+
+
+def snapshot_user_paths(paths: Iterable[Path]) -> dict[str, tuple[int, int]]:
+    """Record size and modification time of every file and folder under paths."""
+    state: dict[str, tuple[int, int]] = {}
+    for path in paths:
+        if path.is_dir():
+            entries = [path, *path.rglob("*")]
+        elif path.exists():
+            entries = [path]
+        else:
+            continue
+        for entry in entries:
+            try:
+                if entry.is_dir():
+                    state[str(entry)] = (-1, -1)  # files inside are recorded on their own
+                else:
+                    info = entry.stat()
+                    state[str(entry)] = (info.st_size, info.st_mtime_ns)
+            except OSError:
+                continue
+    return state
+
+
+def changed_user_paths(
+    before: Mapping[str, tuple[int, int]], after: Mapping[str, tuple[int, int]]
+) -> list[str]:
+    """Return the paths created, removed or modified between two snapshots."""
+    return sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
 
 
 def find_opencv_world_version(opencv_dir: Path) -> str | None:
@@ -237,6 +340,10 @@ def find_opencv_pkgconfig(environment: dict[str, str]) -> tuple[str, str] | None
 
 
 def main() -> int:
+    # Qt diagnostics can contain Unicode even when the Windows console uses a
+    # legacy code page. Preserve the failure report and finish the other suites.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(errors="backslashreplace")
     args = parse_args()
     repo_root = Path(__file__).resolve().parents[1]
     build_root = (args.build_root or repo_root / "build-tests").resolve()
@@ -246,6 +353,9 @@ def main() -> int:
     qmake = find_qmake(args.qt_bin, environment)
     environment["PATH"] = str(qmake.parent) + os.pathsep + environment.get("PATH", "")
     environment.setdefault("QT_QPA_PLATFORM", "offscreen")
+    if os.name == "nt" and environment["QT_QPA_PLATFORM"] == "offscreen":
+        # The offscreen plugin uses a font directory instead of DirectWrite.
+        environment.setdefault("QT_QPA_FONTDIR", str(Path(os.environ["SystemRoot"]) / "Fonts"))
 
     opencv_value = args.opencv_dir
     if opencv_value is None:
@@ -309,6 +419,9 @@ def main() -> int:
     failures: list[str] = []
     skipped: list[str] = []
     passed: list[str] = []
+    guarded_paths = guarded_user_paths(
+        user_data_roots(os.environ), (project.target for project in TEST_PROJECTS)
+    )
 
     for project in selected:
         if project.requires_plugin and not plugin_path:
@@ -370,24 +483,36 @@ def main() -> int:
             test_env["DELTA_X_TEST_PLUGIN_DIR"] = str(build_dir / "plugins-v2")
             test_env["DELTA_X_TEST_PLUGIN_V3_DIR"] = str(build_dir / "plugins-v3")
             test_env["DELTA_X_BLOCK_PLUGIN_DIR"] = str(build_dir / "plugins-block")
+        user_files_before = snapshot_user_paths(guarded_paths)
         completed = run(
             [str(executable), "-o", f"{result_file},txt"],
             build_dir,
             test_env,
             capture=True,
         )
+        user_files_changed = changed_user_paths(user_files_before, snapshot_user_paths(guarded_paths))
         output = result_file.read_text(encoding="utf-8", errors="replace") if result_file.exists() else ""
-        total_line = next((line for line in output.splitlines() if line.startswith("Totals:")), "")
-        print(f"[{project.name}] {total_line or 'no QtTest summary'}")
-        if completed.returncode:
+        totals = [line for line in output.splitlines() if line.startswith("Totals:")]
+        print(f"[{project.name}] {' | '.join(totals) or 'no QtTest summary'}")
+        if completed.returncode or failed_qtest_totals(output):
             print(output or completed.stdout or completed.stderr)
             failures.append(project.name)
+        elif user_files_changed:
+            print(
+                f"[{project.name}] changed the user's real settings or data:\n  "
+                + "\n  ".join(user_files_changed)
+                + "\nA suite must stay in the folders tests/common/test_isolation.pri gives it. "
+                "If the Delta X application was running, it may have saved its own settings: "
+                "close it and run the suite again."
+            )
+            failures.append(f"{project.name} (changed user settings)")
         else:
             passed.append(project.name)
 
     if not args.build_only:
         python_test = run(
-            [sys.executable, str(repo_root / "tests/vision_protocol/test_dxv1.py"), "-v"],
+            [sys.executable, "-m", "unittest", "discover", "-s",
+             str(repo_root / "tests/vision_protocol"), "-p", "test_*.py", "-v"],
             repo_root,
             environment,
             capture=True,

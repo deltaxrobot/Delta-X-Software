@@ -31,6 +31,16 @@ python tools/check-repository.py
 python tools/check-english.py
 ```
 
+The repository check also holds `RobotWindow` (its sources, header and
+`ui/RobotWindow.ui` form) and `GcodeScript` to the line counts in
+`config/monolith-budget.json`. Give a new page its own form and class instead
+of adding widgets to `RobotWindow.ui`. After you move code or widgets out of
+one of them, record its smaller size:
+
+```bash
+python tools/check-monoliths.py --lower
+```
+
 Build the application with CMake from an out-of-source directory:
 
 ```bash
@@ -46,7 +56,7 @@ legacy kits.
 
 - C++17 compiler
 - Qt 6.2+ with Serial Port, Multimedia, SVG/SVG Widgets, Network, and Concurrent
-- OpenCV 4
+- OpenCV 4 or 5
 - Python 3.10+
 
 `cmake/DeltaXOpenCV.cmake` is the CMake discovery point. Set `OpenCV_DIR` for a
@@ -95,14 +105,18 @@ and the [plugin system guide](plugin-system.md).
 2. Give the QObject a clear owner/thread affinity.
 3. Avoid global singletons unless adapting an existing boundary.
 4. Add a focused test project under `tests/<module>/` and register it in
-   `tools/run-tests.py` and `tests/tests.pro`.
+   `tools/run-tests.py` and `tests/tests.pro`. End its `.pro` with
+   `include(../common/test_isolation.pri)`.
 5. Document runtime variables, commands, timeout behavior, and fault behavior.
 
 ## Definition of done
 
-- Release build succeeds.
+- Release build succeeds with no compiler warnings. With Clang and GCC the
+  CMake build turns on `-Wall -Wextra` (unused parameters are allowed).
 - Unified test runner passes.
 - No direct device-command bypass is introduced.
 - New queues are bounded and cancellation-safe.
 - User-visible changes have operator documentation.
-- Hardware-sensitive changes state their simulator/HIL coverage.
+- Hardware-sensitive changes state their simulator/HIL coverage, and add or
+  update a step in [Hardware checks](hardware-checks.md) for what only a real
+  device can show.

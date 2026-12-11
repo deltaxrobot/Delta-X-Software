@@ -10,10 +10,10 @@ and macOS.
 | --- | --- | --- | --- | --- |
 | Windows 10/11 x64 | Supported | Build and tests | ZIP; audited public packager is separate | Basler/Hikrobot SDK build supported |
 | Ubuntu 22.04+ x64 | Supported | Build, tests, and TGZ | System-dependent TGZ | Not currently supported |
-| macOS | Supported target | Build, tests, and DMG | Unsigned DMG | Not currently supported |
+| macOS | Supported target | Build, tests, and DMG | Unsigned DMG; releases add a notarized Apple silicon DMG | GigE Vision via optional Aravis plugin |
 
 The core application includes serial devices, G-Script, tracking, USB/UVC
-cameras, and the external DXV1 vision protocol. Vendor camera SDK support is an
+cameras, and the external DXV2 vision protocol. Vendor camera SDK support is an
 optional plugin and never prevents the core application from starting.
 
 Android, iOS, and BSD are not supported targets.
@@ -146,7 +146,7 @@ reviewed udev rules with the exact robot, encoder, and camera vendor/product IDs
 instead of broad device permissions.
 
 Other Linux distributions can build the same CMake project when they provide a
-C++17 compiler, CMake 3.21+, Ninja, Qt 6.2+ development modules, OpenCV 4
+C++17 compiler, CMake 3.21+, Ninja, Qt 6.2+ development modules, OpenCV 4 or 5
 development files, Python 3.10+, and `pkg-config`. Ubuntu is the Linux reference
 environment validated by CI.
 
@@ -159,9 +159,11 @@ xcode-select --install
 brew install cmake ninja qt opencv python
 ```
 
-The bootstrap tool asks Homebrew for the Qt and OpenCV prefixes, so keg-only Qt
-installations do not need to be added globally to `PATH`. An installation from
-the Qt online installer can be selected explicitly:
+Homebrew's `opencv` is OpenCV 5. The application also builds against OpenCV 4,
+so an existing `opencv@4` installation keeps working. The bootstrap tool asks
+Homebrew for the Qt and OpenCV prefixes, so keg-only Qt and OpenCV installations
+do not need to be added globally to `PATH`. An installation from the Qt online
+installer can be selected explicitly:
 
 ```bash
 python3 tools/bootstrap.py all --qt-root "$HOME/Qt/6.11.2/macos"
@@ -172,9 +174,32 @@ access was denied, enable it under **System Settings > Privacy & Security >
 Camera**.
 
 `python3 tools/bootstrap.py package` produces a DMG for contributor testing. It
-is not code-signed or notarized. Public macOS distribution requires a project
-signing identity, hardened-runtime review, notarization credentials, and a
-release-policy update.
+is not code-signed or notarized and depends on the Qt and OpenCV installed on
+the build machine. The public Apple silicon DMG is built by the release
+workflow; see [Release process](releasing.md#macos-package).
+
+### Where the macOS app keeps its files
+
+The application never writes inside `DeltaRobotSoftware.app`: changing a
+signed bundle breaks its code signature and can cost it the camera
+permission. Files it creates while it runs are in
+`~/Library/Application Support/DeltaXRobotics/DeltaRobotSoftware`:
+
+| File or folder | Contents |
+| --- | --- |
+| `customUI.ini` | Operator settings: password, dashboard widgets, variables and programs |
+| `Images/` | Images saved from the camera on the Vision page |
+| `gcode/` | G-code programs |
+| `mylog.txt` | Application message log of release builds |
+
+In Finder, choose **Go > Go to Folder** and paste the path above.
+
+Versions before this change kept operator settings and saved images inside
+the bundle, in `DeltaRobotSoftware.app/Contents/MacOS`. Operator settings are
+copied to the new folder on the first start. Saved images are not moved:
+right-click the old app, choose **Show Package Contents**, open
+`Contents/MacOS/Images`, and copy the images into the new `Images` folder.
+Windows and Linux keep these files beside the application, as before.
 
 ## Focused actions
 
@@ -209,7 +234,7 @@ python tools/bootstrap.py doctor --qt-root /path/to/Qt/6.x/<desktop-kit>
 
 ### OpenCV is installed but not found
 
-On Linux/macOS, verify `pkg-config --modversion opencv4`. Set `PKG_CONFIG_PATH`
+On Linux/macOS, verify `pkg-config --modversion opencv5` (or `opencv4`). Set `PKG_CONFIG_PATH`
 when the package is in a non-standard prefix. For CMake packages, pass the
 directory containing `OpenCVConfig.cmake`:
 

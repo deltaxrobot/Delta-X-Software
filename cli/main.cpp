@@ -1,4 +1,5 @@
 #include "CliProtocol.h"
+#include "McpStdio.h"
 #include "sdk/DeltaXVersion.h"
 #include <QCoreApplication>
 #include <QCommandLineParser>
@@ -6,6 +7,9 @@
 #include <QFile>
 #include <QJsonArray>
 #include <QLocalSocket>
+#include <QLockFile>
+#include <QProcess>
+#include <memory>
 #include <QTextStream>
 #include <QTimer>
 #include <csignal>
@@ -14,6 +18,41 @@
 namespace {
 volatile std::sig_atomic_t interrupted = 0;
 void onInterrupt(int) { interrupted = 1; }
+bool launchDesktopIfNeeded()
+{
+    // Multiple AI clients may initialize simultaneously. Only one launches
+    // the desktop, which owns its own IPC lock once initialization completes.
+    const auto endpoint = CliProtocol::serverName();
+    auto guard = std::make_shared<QLockFile>(QDir::temp().filePath(endpoint + "-launch.lock"));
+    if (!guard->tryLock(0)) return guard->error() == QLockFile::LockFailedError;
+    QLocalSocket probe;
+    probe.connectToServer(endpoint);
+    if (probe.waitForConnected(300)) return true;
+    QLockFile ownership(CliProtocol::endpointLock(endpoint));
+    if (!ownership.tryLock(0)) return ownership.error() == QLockFile::LockFailedError;
+    ownership.unlock();
+    QDir dir(QCoreApplication::applicationDirPath());
+#ifdef Q_OS_WIN
+    const QString name = QStringLiteral("DeltaRobotSoftware.exe");
+#elif defined(Q_OS_MACOS)
+    const QString name = QFileInfo::exists(dir.filePath("DeltaRobotSoftware"))
+        ? QStringLiteral("DeltaRobotSoftware") : QStringLiteral("DeltaRobotSoftware.app/Contents/MacOS/DeltaRobotSoftware");
+#else
+    const QString name = QStringLiteral("DeltaRobotSoftware");
+#endif
+    QProcess desktop;
+    desktop.setProgram(dir.filePath(name));
+    desktop.setWorkingDirectory(dir.absolutePath());
+    desktop.setStandardInputFile(QProcess::nullDevice());
+    desktop.setStandardOutputFile(QProcess::nullDevice());
+    desktop.setStandardErrorFile(QProcess::nullDevice());
+    if (!desktop.startDetached()) {
+        std::fprintf(stderr, "Cannot start the packaged Delta X desktop: %s\n", qPrintable(desktop.errorString()));
+        return false;
+    }
+    QTimer::singleShot(30000,QCoreApplication::instance(),[guard] {});
+    return true;
+}
 void output(const QJsonObject& event, bool json)
 {
     QTextStream out(stdout);
@@ -67,12 +106,30 @@ int main(int argc, char** argv)
     parser.addOption({"allow-unhomed", "Explicitly accept the GUI's existing Run Anyway Home warning"});
     parser.addOption({"confirm-safe", "Confirm E-stop, guards, robot, conveyor and tool are safe before reset-fault"});
     parser.addOption({"json", "Print newline-delimited JSON events"});
+    parser.addOption({"mcp", "Serve Delta X tools over MCP stdio"});
+    parser.addOption({"mcp-control", "Enable control tools in MCP mode"});
+    parser.addOption({"mcp-launch-app", "Start the packaged desktop if its local endpoint is offline at MCP startup"});
+    parser.addOption({"mcp-run-timeout", "G-Script deadline in seconds in MCP mode; 0 waits until completion or disconnect", "seconds", "120"});
     // QCommandLineParser::process/showHelp may use a Windows message box when
     // launched with redirected handles and no console. Keep this CLI pipeable.
     if (!parser.parse(app.arguments())) {
         output({{"event", "error"}, {"message", parser.errorText()}},
                app.arguments().contains("--json"));
         return 2;
+    }
+    if (parser.isSet("mcp") && !parser.isSet("help") && !parser.isSet("help-all")) {
+        if (!parser.positionalArguments().isEmpty()) {
+            std::fputs("MCP mode takes no positional arguments.\n", stderr);
+            return 2;
+        }
+        bool valid = false;
+        const int seconds = parser.value("mcp-run-timeout").toInt(&valid);
+        if (!valid || seconds < 0 || seconds > 2147483) {
+            std::fputs("Invalid --mcp-run-timeout (0-2147483 seconds).\n", stderr);
+            return 2;
+        }
+        if (parser.isSet("mcp-launch-app") && !launchDesktopIfNeeded()) return 2;
+        return runMcpStdio(app, parser.isSet("mcp-control"), CliProtocol::serverName(), seconds);
     }
     if (parser.isSet("version") || parser.isSet("build-info")) {
         QTextStream out(stdout);

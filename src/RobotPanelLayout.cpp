@@ -1,6 +1,6 @@
 #include "RobotPanelLayout.h"
 #include "UiTheme.h"
-#include "ui_RobotWindow.h"
+#include "ui_RobotPage.h"
 #include <QtWidgets>
 
 namespace {
@@ -30,16 +30,6 @@ QVBoxLayout* resetPanel(QWidget* panel)
     layout->setContentsMargins(10, 8, 10, 8);
     layout->setSpacing(8);
     return layout;
-}
-
-QLabel* note(const char* value, QWidget* parent)
-{
-    auto* label = new QLabel(text(value), parent);
-    label->setWordWrap(true);
-    label->setTextFormat(Qt::PlainText);
-    label->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-    label->setProperty("robotHint", true);
-    return label;
 }
 
 QScrollArea* page(QTabWidget* tabs, const char* title, const char* name)
@@ -102,12 +92,12 @@ void inputBank(QGroupBox* bank, const QString& suffix)
 }
 }
 
-void RobotPanelLayout::setup(Ui::RobotWindow& ui)
+void RobotPanelLayout::setup(Ui::RobotPage& ui, QWidget* tab, QTabWidget* devices)
 {
-    if (ui.tRobot->property("robotPanelLayoutReady").toBool())
+    if (tab->property("robotPanelLayoutReady").toBool())
         return;
-    ui.tRobot->setProperty("robotPanelLayoutReady", true);
-    auto* root = resetPanel(ui.tRobot);
+    tab->setProperty("robotPanelLayoutReady", true);
+    auto* root = resetPanel(tab);
     root->setContentsMargins(6, 6, 6, 6);
 
     // Keep selection/connection reachable while scrolling or changing pages.
@@ -116,34 +106,24 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     ui.robotTitile->hide();
     ui.frame_23->hide();
     auto* connectionRow = new QHBoxLayout;
-    auto* selectedLabel = new QLabel(text("Robot"));
-    selectedLabel->setBuddy(ui.cbSelectedRobot);
-    connectionRow->addWidget(selectedLabel);
-    ui.cbSelectedRobot->setMinimumWidth(110);
-    ui.cbSelectedRobot->setMaximumWidth(QWIDGETSIZE_MAX);
-    connectionRow->addWidget(ui.cbSelectedRobot, 1);
-    ui.tbAutoScanRobot->setText(text("Auto scan"));
+    connection->setContentsMargins(6, 2, 6, 2);
+    connection->setSpacing(2);
+    ui.frame_12->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    ui.lbComName->setFont(tab->font());
+    connectionRow->addWidget(ui.lbComName, 1);
+    ui.cbSelectedRobot->hide(); // The project device pills select the robot.
+    ui.tbAutoScanRobot->setText(text("Auto"));
     ui.tbAutoScanRobot->setToolButtonStyle(Qt::ToolButtonTextOnly);
     ui.tbAutoScanRobot->setToolTip(text("Automatically scan serial ports for this robot"));
+    connectionRow->addWidget(ui.tbAutoScanRobot);
     connectionRow->addWidget(ui.pbConnectRobot);
     connection->addLayout(connectionRow);
-    auto* connectionInfo = new QHBoxLayout;
-    connectionInfo->addWidget(ui.tbAutoScanRobot);
-    connectionInfo->addWidget(new QLabel(text("Port")));
-    ui.lbComName->setFont(ui.tRobot->font());
-    ui.lbComName->setMinimumWidth(0);
-    connectionInfo->addWidget(ui.lbComName);
-    connectionInfo->addStretch();
-    connectionInfo->addWidget(new QLabel(text("Baud")));
-    ui.lbBaudrate->setFont(ui.tRobot->font());
-    connectionInfo->addWidget(ui.lbBaudrate);
-    connection->addLayout(connectionInfo);
     root->addWidget(ui.frame_12);
 
-    auto* tabs = new QTabWidget(ui.tRobot);
+    auto* tabs = new QTabWidget(tab);
     tabs->setObjectName("robotControlTabs");
     tabs->setDocumentMode(true);
-    auto* control = page(tabs, "Control", "robotControlPage");
+    auto* control = page(tabs, "Manual control", "robotControlPage");
     auto* io = page(tabs, "I/O", "robotIoPage");
     auto* setup = page(tabs, "Setup", "robotSetupPage");
     root->addWidget(tabs, 1);
@@ -153,14 +133,18 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
 
     // Coordinates are editable motion targets, not read-only telemetry.
     auto* position = resetPanel(ui.frame_28);
+    position->setSpacing(6);
     ui.positionTitile->hide();
     ui.frame_29->hide();
     auto* positionTitle = new QLabel(text("Position / axis move"));
-    positionTitle->setProperty("robotSectionTitle", true);
+    positionTitle->setProperty("textRole", "section");
     position->addWidget(positionTitle);
     auto* coordinates = new QGridLayout;
+    coordinates->setHorizontalSpacing(6);
+    coordinates->setVerticalSpacing(4);
     const QList<QLineEdit*> axes = {ui.leX, ui.leY, ui.leZ, ui.leW, ui.leU, ui.leV};
     const QStringList axisNames = {"X", "Y", "Z", "W", "U", "V"};
+    QList<QLabel*> axisLabels;
     for (int i = 0; i < axes.size(); ++i) {
         auto* field = axes[i];
         field->setMinimumWidth(0);
@@ -168,29 +152,33 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
         field->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         field->setAlignment(Qt::AlignRight);
         const QString caption = axisNames[i] + (i < 3 ? text(" (mm)") : text(" (deg)"));
-        auto* label = new QLabel(caption);
+        auto* label = new QLabel(axisNames[i]);
         label->setBuddy(field);
+        axisLabels.append(label);
         field->setAccessibleName(caption);
-        field->setToolTip(text("Press Enter to move this axis to the entered coordinate"));
-        coordinates->addWidget(label, (i / 3) * 2, i % 3);
-        coordinates->addWidget(field, (i / 3) * 2 + 1, i % 3);
-        coordinates->setColumnStretch(i % 3, 1);
+        field->setToolTip(text("%1. Press Enter to move to the entered coordinate.").arg(caption));
+        const int column = (i % 3) * 2;
+        coordinates->addWidget(label, i / 3, column, Qt::AlignVCenter);
+        coordinates->addWidget(field, i / 3, column + 1);
+        coordinates->setColumnStretch(column + 1, 1);
     }
+    auto* linearUnit = new QLabel(text("mm"));
+    auto* rotaryUnit = new QLabel(QStringLiteral("°"));
+    linearUnit->setProperty("textRole", "hint");
+    rotaryUnit->setProperty("textRole", "hint");
+    coordinates->addWidget(linearUnit, 0, 6, Qt::AlignVCenter);
+    coordinates->addWidget(rotaryUnit, 1, 6, Qt::AlignVCenter);
     position->addLayout(coordinates);
     auto* positionActions = new QHBoxLayout;
     ui.pbHome->setText(text("Home"));
     ui.pbHome->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     ui.pbHome->setToolTip(text("Run the robot homing motion (G28). Clear the workspace first."));
-    ui.tbDisableRobot->setText(text("Motor hold"));
+    ui.tbDisableRobot->setAccessibleName(text("Motor hold"));
     ui.tbDisableRobot->setToolTip(text("Toggle motor holding state (M85 / M84). This is not an emergency stop."));
     ui.tbCopyRobotPosition->setToolTip(text("Copy X, Y, Z, W, U and V coordinates"));
     ui.tbRequestPosition->setToolTip(text("Read the current position from the robot controller"));
     positionActions->addWidget(ui.pbHome);
     positionActions->addWidget(ui.tbDisableRobot);
-    auto* mouseControl = new QPushButton(text("Mouse control"), ui.frame_28);
-    mouseControl->setObjectName(QStringLiteral("pbMouseRobotControl"));
-    mouseControl->setToolTip(text("Hold and drag for X/Y; mouse wheel for Z"));
-    positionActions->addWidget(mouseControl);
     positionActions->addStretch();
     positionActions->addWidget(ui.tbRequestPosition);
     positionActions->addWidget(ui.tbCopyRobotPosition);
@@ -198,14 +186,12 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     controlLayout->addWidget(ui.frame_28);
 
     auto* jogging = resetPanel(ui.frame_30);
+    jogging->setContentsMargins(6, 8, 6, 8);
     ui.robotTitile_4->hide();
-    auto* jogTitle = new QLabel(text("Jogging"));
-    jogTitle->setProperty("robotSectionTitle", true);
-    jogging->addWidget(jogTitle);
     const QList<QPair<QToolButton*, QString>> jogCaptions = {
-        {ui.pbLeft, "X −"}, {ui.pbRight, "X +"},
-        {ui.pbForward, "Y +"}, {ui.pbBackward, "Y −"},
-        {ui.pbUp, "Z +"}, {ui.pbDown, "Z −"},
+        {ui.tbStepXMinus, "X −"}, {ui.tbStepXPlus, "X +"},
+        {ui.tbStepYPlus, "Y +"}, {ui.tbStepYMinus, "Y −"},
+        {ui.tbStepZPlus, "Z +"}, {ui.tbStepZMinus, "Z −"},
         {ui.pbSubRoll, "W −"}, {ui.pbPlusRoll, "W +"},
         {ui.pbSubYaw, "U −"}, {ui.pbPlusYaw, "U +"},
         {ui.pbSubPitch, "V −"}, {ui.pbPlusPitch, "V +"},
@@ -215,42 +201,40 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
         caption.first->setAccessibleName(text("Jog ") + caption.second);
         caption.first->setToolTip(text("Move one step: ") + caption.second);
     }
+    for (auto* button : {ui.tbStepXMinus, ui.tbStepXPlus, ui.tbStepYMinus,
+                         ui.tbStepYPlus, ui.tbStepZMinus, ui.tbStepZPlus}) {
+        const QString hint = text("Tap to move one step. Hold for 0.3 s to jog continuously in 1 mm steps. Release to stop.");
+        button->setToolTip(hint);
+        button->setAccessibleDescription(hint);
+    }
     auto* cluster = resetPanel(ui.frame_31);
     cluster->setContentsMargins(0, 0, 0, 0);
-    // Use stable rows in a dock: changing direction during resize can leave a
-    // stale minimum height and overlap the step selector while Qt relayouts.
-    auto* clusterRow = new QBoxLayout(QBoxLayout::TopToBottom);
+    auto* clusterRow = new QHBoxLayout;
+    clusterRow->setSpacing(6);
     auto* xyz = new QWidget(ui.frame_31);
     auto* xyzGrid = new QGridLayout(xyz);
     xyzGrid->setContentsMargins(0, 0, 0, 0);
-    xyzGrid->setSpacing(6);
-    xyzGrid->addWidget(ui.pbContinuousForward, 0, 2);
-    xyzGrid->addWidget(ui.pbForward, 1, 2);
-    xyzGrid->addWidget(ui.pbContinuousLeft, 2, 0);
-    xyzGrid->addWidget(ui.pbLeft, 2, 1);
-    xyzGrid->addWidget(ui.pbRight, 2, 3);
-    xyzGrid->addWidget(ui.pbContinuousRight, 2, 4);
-    xyzGrid->addWidget(ui.pbBackward, 3, 2);
-    xyzGrid->addWidget(ui.pbContinuousBackward, 4, 2);
-    xyzGrid->setColumnMinimumWidth(5, 10);
-    xyzGrid->addWidget(ui.pbContinuousUp, 0, 6);
-    xyzGrid->addWidget(ui.pbUp, 1, 6);
-    xyzGrid->addWidget(ui.pbDown, 3, 6);
-    xyzGrid->addWidget(ui.pbContinuousDown, 4, 6);
+    xyzGrid->setHorizontalSpacing(2);
+    xyzGrid->setVerticalSpacing(6);
+    xyzGrid->addWidget(ui.tbStepYPlus, 0, 1);
+    xyzGrid->addWidget(ui.tbStepXMinus, 1, 0);
+    xyzGrid->addWidget(ui.tbStepXPlus, 1, 2);
+    xyzGrid->addWidget(ui.tbStepYMinus, 2, 1);
+    xyzGrid->addWidget(ui.tbStepZPlus, 0, 3);
+    xyzGrid->addWidget(ui.tbStepZMinus, 2, 3);
     clusterRow->addWidget(xyz, 0, Qt::AlignLeft | Qt::AlignVCenter);
     auto* rotary = new QWidget(ui.frame_31);
     rotary->setObjectName("robotRotaryJog");
     auto* rotaryGrid = new QGridLayout(rotary);
     rotaryGrid->setContentsMargins(0, 0, 0, 0);
+    rotaryGrid->setSpacing(4);
     const QList<QToolButton*> minus = {ui.pbSubRoll, ui.pbSubYaw, ui.pbSubPitch};
     const QList<QToolButton*> plus = {ui.pbPlusRoll, ui.pbPlusYaw, ui.pbPlusPitch};
     const QList<QLabel*> rotaryLabels = {ui.label_276, ui.label_275, ui.label_274};
     for (int i = 0; i < 3; ++i) {
-        rotaryLabels[i]->setText(axisNames[i + 3] + text(" (deg)"));
-        rotaryLabels[i]->setAlignment(Qt::AlignCenter);
-        rotaryGrid->addWidget(minus[i], 0, i);
-        rotaryGrid->addWidget(rotaryLabels[i], 1, i);
-        rotaryGrid->addWidget(plus[i], 2, i);
+        rotaryLabels[i]->hide();
+        rotaryGrid->addWidget(minus[i], i, 0);
+        rotaryGrid->addWidget(plus[i], i, 1);
     }
     clusterRow->addWidget(rotary, 0, Qt::AlignLeft | Qt::AlignVCenter);
     clusterRow->addStretch();
@@ -261,17 +245,17 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
         unused->setShortcut(QKeySequence());
         unused->hide();
     }
-    const auto updateAxes = [axes, minus, plus, rotaryLabels, rotary](int dofIndex) {
-        rotary->setVisible(dofIndex > 0);
+    const auto updateAxes = [axes, axisLabels, rotaryUnit, minus, plus](int dofIndex) {
+        rotaryUnit->setEnabled(dofIndex > 0);
         for (int i = 0; i < 3; ++i) {
             const bool supported = dofIndex > i;
             axes[i + 3]->setEnabled(supported);
+            axisLabels[i + 3]->setEnabled(supported);
             minus[i]->setEnabled(supported);
             plus[i]->setEnabled(supported);
-            rotaryLabels[i]->setEnabled(supported);
         }
     };
-    QObject::connect(ui.cbRobotDOF, qOverload<int>(&QComboBox::currentIndexChanged), ui.tRobot, updateAxes);
+    QObject::connect(ui.cbRobotDOF, qOverload<int>(&QComboBox::currentIndexChanged), tab, updateAxes);
     updateAxes(ui.cbRobotDOF->currentIndex());
     jogging->addWidget(ui.frame_31);
 
@@ -279,12 +263,18 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     ui.label_33->hide();
     ui.label_273->hide();
     step->setContentsMargins(0, 0, 0, 0);
-    step->addWidget(note("Step size · XYZ: mm / WUV: deg", ui.frame_32));
-    auto* steps = new QGridLayout;
+    auto* steps = new QHBoxLayout;
     steps->setSpacing(4);
+    auto* stepLabel = new QLabel(text("Step"), ui.frame_32);
+    stepLabel->setToolTip(text("Distance per press in mm for X/Y/Z and degrees for W/U/V."));
+    steps->addWidget(stepLabel);
     const QList<QRadioButton*> stepButtons = {ui.rb01, ui.rb05, ui.rb10, ui.rb50, ui.rb100, ui.rb500, ui.rb1000};
-    for (int i = 0; i < stepButtons.size(); ++i)
-        steps->addWidget(stepButtons[i], i / 4, i % 4);
+    for (auto* button : stepButtons) {
+        button->setMaximumWidth(44);
+        button->setToolTip(text("%1 mm or degrees per press").arg(button->text()));
+        steps->addWidget(button, 1);
+    }
+    steps->addStretch();
     step->addLayout(steps);
     jogging->addWidget(ui.frame_32);
     auto* speedRow = new QHBoxLayout;
@@ -295,7 +285,23 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     speedRow->addWidget(ui.leVelocity, 1);
     speedRow->addWidget(new QLabel(text("mm/s")));
     jogging->addLayout(speedRow);
+    auto* mode = new QTabBar;
+    mode->setObjectName(QStringLiteral("robotInputMode"));
+    mode->setExpanding(false);
+    mode->addTab(text("Jog"));
+    mode->addTab(text("Mouse"));
+    controlLayout->addWidget(mode);
     controlLayout->addWidget(ui.frame_30);
+    auto* mouseHost = new QWidget;
+    mouseHost->setObjectName(QStringLiteral("mouseControlHost"));
+    auto* mouseLayout = new QVBoxLayout(mouseHost);
+    mouseLayout->setContentsMargins(0, 0, 0, 0);
+    controlLayout->addWidget(mouseHost);
+    mouseHost->hide();
+    QObject::connect(mode, &QTabBar::currentChanged, mouseHost, [mouseHost, jog = ui.frame_30](int index) {
+        jog->setVisible(index == 0);
+        mouseHost->setVisible(index == 1);
+    });
     controlLayout->addStretch();
 
     ioLayout->addWidget(ui.frame_34);
@@ -366,7 +372,7 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     ui.frame->hide();
     ui.frame_24->hide();
     auto* motionTitle = new QLabel(text("Motion profile"));
-    motionTitle->setProperty("robotSectionTitle", true);
+    motionTitle->setProperty("textRole", "section");
     motion->addWidget(motionTitle);
     auto* profile = new QFormLayout;
     profile->setRowWrapPolicy(QFormLayout::WrapLongRows);
@@ -384,5 +390,17 @@ void RobotPanelLayout::setup(Ui::RobotWindow& ui)
     setupLayout->addWidget(ui.frame_22);
     setupLayout->addStretch();
     ui.scrollArea_2->hide();
-    UiTheme::polishWidgetTree(ui.tRobot);
+    // QStackedLayout normally uses the widest page, even when it is hidden.
+    // Let Robot fit the dock instead of inheriting a wider device form's minimum.
+    const auto fitActiveDevice = [tabs = devices](int current) {
+        for (int i = 0; i < tabs->count(); ++i) {
+            auto* page = tabs->widget(i);
+            auto policy = page->sizePolicy();
+            policy.setHorizontalPolicy(i == current ? QSizePolicy::Preferred : QSizePolicy::Ignored);
+            page->setSizePolicy(policy);
+        }
+    };
+    QObject::connect(devices, &QTabWidget::currentChanged, devices, fitActiveDevice);
+    fitActiveDevice(devices->currentIndex());
+    UiTheme::polishWidgetTree(tab);
 }

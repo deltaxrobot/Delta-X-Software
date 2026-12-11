@@ -19,6 +19,14 @@ Contributor entry points: [contribution guide](CONTRIBUTING.md),
 
 ## Quick start
 
+On Windows, run the x64 setup EXE from [GitHub Releases](https://github.com/deltaxrobot/Delta-X-Software/releases/latest)
+when offered. Setup installs for your Windows account without administrator
+access. The portable ZIP is also available; extract it to a writable folder.
+Starting with 2.1.1, use **Help > Check for Updates** or enable automatic
+downloads in **Help > Update Settings**. The status bar shows download progress,
+then **Install and restart** once verification succeeds. You can also choose to
+install the ready update when closing the app.
+
 The repository provides one entry point for Windows, Ubuntu, and macOS:
 
 ```bash
@@ -46,11 +54,21 @@ Use `connect-robot` for UI-equivalent auto-connect and `reset-fault --confirm-sa
 after an operator safety check. See the [CLI guide](docs/cli.md)
 for Windows commands, results, Stop and build instructions.
 
+Use [Delta X MCP](docs/mcp.md) to operate the desktop without clicking its UI:
+manage projects and devices, edit and run G-Script, inspect detector frames
+and tracking, or generate drawing programs. Control and desktop auto-launch
+are opt-in; the default connection is read-only.
+
+Use [Web Control and Control API v1](docs/web-control-api.md) to jog from a
+phone or control an open project from another application on a trusted LAN.
+
 Learn and test the built-in language with the [G-Script command tour](docs/gscript-command-tour.md):
 software-only examples, isolated device-contract tests, and a read-only robot probe.
 
-Use [Mouse control](docs/mouse-robot-control.md) in the Robot tab to hold-drag X/Y
-and adjust Z with the wheel, with configurable sensitivity. The shared
+Use [Mouse control](docs/mouse-robot-control.md) in the Robot tab: hold the left
+button on a map of the robot's reach and the tool follows the pointer; release
+and it stops, or place a target (snapped to taught points) and press Go. The
+wheel adjusts Z above a floor you set. The shared
 [G-code motion engine](docs/gcode-motion-engine.md) provides look-ahead speed
 planning, a two-command transmission window, and an ordered-path API.
 
@@ -67,14 +85,14 @@ planning, a two-command transmission window, and an ordered-path API.
 ### Ubuntu Linux
 - Ubuntu 22.04 or newer
 - GCC with C++17 support, CMake 3.21+, and Ninja
-- Qt 6.2+ development packages and OpenCV 4 development packages
+- Qt 6.2+ development packages and OpenCV 4 or 5 development packages
 
 ### macOS
 - macOS 13 Ventura or newer (Intel or Apple Silicon)
 - Xcode Command Line Tools (`xcode-select --install`)
 - Qt 6.2+ (clang_64) with Qt Serial Port, Qt Multimedia, Qt SVG, and Qt SVG
   Widgets components.
-- OpenCV 4.x (`brew install opencv`).
+- OpenCV 4 or 5 (`brew install opencv`).
 
 ### Common
 - Python 3.10+ (for external scripts and YOLO integration)
@@ -109,13 +127,16 @@ a new computer.
 
 Operator documentation is available directly in **G-Script -> Help** and from the
 relevant workspaces. The main commissioning guides are
-`docs/gscript-runtime.md`, `docs/point-tool-calibration.md`,
-`docs/multi-robot-conveyor-sorting.md`, `docs/camera-gige-usb3.md`,
+[Cell 3D: placing project devices](docs/cell-3d.md),
+`docs/gscript-runtime.md`, [G-Script guide](docs/gscript-guide.md),
+`docs/point-tool-calibration.md`, [Cloud Point Mapping](docs/cloud-point-mapping.md),
+`docs/multi-robot-conveyor-sorting.md`, [Encoder Pick Check](docs/encoder-pick-check.md), `docs/camera-gige-usb3.md`,
 [Phone Camera setup](docs/phone-camera.md), and
 `docs/external-vision.md`. The source-derived controller baseline and hardware
 inspection checklist for this firmware snapshot are in the
 [Delta X 3 firmware reference](docs/robot-firmware-delta-x-3.md); other robot
-models require their own branch-specific profiles.
+models require their own branch-specific profiles. Before a release, run the
+[hardware checks](docs/hardware-checks.md) on a real cell.
 
 The versioned plugin SDK supports permission-checked host services, dynamic
 G-Script primitives, namespaced devices, tracking/vision access, operator
@@ -221,7 +242,7 @@ Every package is checked automatically; rerun the audit later with
    py -3.10 -m venv %LOCALAPPDATA%\DeltaX\py
    %LOCALAPPDATA%\DeltaX\py\Scripts\pip install ultralytics==8.0.200 opencv-python==4.9.0.80 numpy==1.26.4
    ```
-2. In the application, open *Settings > General* and set `pythonPath` to the interpreter in that environment (`python.exe` on Windows, typically `/usr/bin/python3` or the virtualenv's `bin/python3` on macOS/Linux). The field now defaults to the first `python3` found on your `PATH`.
+2. In the application, select **Vision → Parts → External Script** and set **Python executable** to the interpreter in that environment (`python.exe` on Windows, typically the virtualenv's `bin/python3` on macOS/Linux). The field defaults to `python` on Windows and `python3` elsewhere, found on your `PATH`.
 3. Obtain a model from a source whose license and provenance you have verified,
    place it under `models/`, and verify that the external script can load it.
 

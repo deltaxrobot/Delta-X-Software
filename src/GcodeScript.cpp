@@ -3,7 +3,10 @@
 */
 
 #include "GcodeScript.h"
+#include "GScriptExpression.h"
+#include "GScriptProgramIndex.h"
 #include "GScriptSyntax.h"
+#include "DeviceReplies.h"
 #include <atomic>
 #include <QPointer>
 #include <QMutexLocker>
@@ -17,21 +20,17 @@
 #include <limits>
 
 namespace {
-class GScriptEvaluationError final : public std::runtime_error
-{
-public:
-    explicit GScriptEvaluationError(const QString& message)
-        : std::runtime_error(message.toStdString()) {}
-};
+using GScriptEvaluationError = GScriptExpression::Error;
+using GScriptExpression::conditionNumber;
+using GScriptExpression::finiteNumber;
 
-double finiteNumber(const QString& value, const QString& context)
+QString liveSpeedText(double speed)
 {
-    bool ok = false;
-    const double number = value.trimmed().toDouble(&ok);
-    if (!ok || !std::isfinite(number))
-        throw GScriptEvaluationError(QString("%1 requires a finite number; received '%2'.")
-                                         .arg(context, value));
-    return number;
+    const QString simple = QString::number(speed, 'g', 15);
+    if (!simple.contains('e', Qt::CaseInsensitive))
+        return simple;
+    static const QRegularExpression trailingZeroes(QStringLiteral("\\.?0+$"));
+    return QString::number(speed, 'f', 16).remove(trailingZeroes);
 }
 
 int boundedInteger(double value, int minimum, int maximum, const QString& context)
@@ -88,26 +87,25 @@ QString transformUnquotedText(const QString& input, Transform transform,
     return result + transform(input.mid(start));
 }
 }
-#include "CloudPointMapper.h"
+#include "GScriptCloudPoint.h"
+#include "GScriptFunctions.h"
+#include "PlanarPointMap.h"
 #include "PluginExtensionRegistry.h"
 #include "VariableManager.h"
 #include "SoftwareManager.h"
-#include <QStandardPaths>
-#include <QDir>
 #include <QDateTime>
 #include <QDebug>
 #include <QTimer>
 #include <QRegularExpression>
+#include <numeric>
 #include <QPointF>
 
-// Initialize cloud point mapper member variables
 GcodeScript::GcodeScript(QObject* parent)
     : QObject(parent)
     , isRunning(false)
-    , m_cloudPointMapper(nullptr)
-    , m_cloudPointMapperInitialized(false)
     , returnPointerOrder(-1)
     , IsConveyorSync(false)
+    , m_cloudPoint(std::make_unique<GScriptCloudPoint>())
 {
     qRegisterMetaType<GScriptDiagnostic>("GScriptDiagnostic");
     qRegisterMetaType<QList<GScriptDiagnostic>>("QList<GScriptDiagnostic>");
@@ -117,57 +115,11 @@ GcodeScript::GcodeScript(QObject* parent)
     for (int i = 0; i < 20; i++) {
         returnSubProPointer[i] = -1;
     }
-    
-    // Initialize cloud point mapper
-    initializeCloudPointMapper();
 }
 
 GcodeScript::~GcodeScript()
 {
     releaseDeviceLease(transmitDeviceId);
-    if (m_cloudPointMapper) {
-        delete m_cloudPointMapper;
-    }
-}
-
-void GcodeScript::initializeCloudPointMapper()
-{
-    if (!m_cloudPointMapperInitialized) {
-        m_cloudPointMapper = new CloudPointMapper(this);
-        m_cloudPointMapperInitialized = true;
-        
-        // Don't auto-import during initialization to avoid unnecessary error messages
-        // User can manually import when needed via UI or GScript commands
-        // if (m_cloudPointMapper) {
-        //     m_cloudPointMapper->importFromVariableManager("CloudMapping");
-        // }
-    }
-}
-
-CloudPointMapper* GcodeScript::getCloudPointMapper()
-{
-    if (!m_cloudPointMapperInitialized) {
-        initializeCloudPointMapper();
-    }
-    if (m_cloudPointMapper && m_cloudPointMapperProject != ProjectName) {
-        m_cloudPointMapper->clearMapping();
-        m_cloudPointMapperProject = ProjectName;
-        const QString variableName = VariableManager::scopedKey(ProjectName, QStringLiteral("CloudMapping"));
-        if (VariableManager::instance().containsFullKey(variableName + QStringLiteral("_mapping")))
-            m_cloudPointMapper->importFromVariableManager(variableName);
-    }
-    return m_cloudPointMapper;
-}
-
-bool GcodeScript::isCloudPointMapperAvailable()
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return false;
-    }
-    
-    CloudPointMapper::MappingStats stats = mapper->getMappingStats();
-    return stats.isValid && mapper->getPointCount() >= 3;
 }
 
 void GcodeScript::SetGcodeScript(QString gcode)
@@ -210,6 +162,464 @@ bool GcodeScript::IsRunning()
 GcodeScript::ExecutionState GcodeScript::State() const
 {
     return executionState.load(std::memory_order_acquire);
+}
+
+std::optional<GScriptSyntax::LiveSpeed> GcodeScript::liveSpeed(int line, const QString& source) const
+{
+    const auto speed = GScriptSyntax::liveSpeedOperand(source);
+    return speed ? liveValue(line, source, speed->start) : std::nullopt;
+}
+
+bool GcodeScript::queueLiveSpeed(int line, const QString& source, quint64 run, double speed)
+{
+    const auto operand = GScriptSyntax::liveSpeedOperand(source);
+    return operand && queueLiveValue(line, source, operand->start, run, speed);
+}
+
+const GcodeScript::SpeedTarget* GcodeScript::liveTarget(int line, const QString& source, int start) const
+{
+    // Caller holds m_liveSpeedLock.
+    const auto targets = m_speedTargets.constFind(line);
+    if (targets == m_speedTargets.cend())
+        return nullptr;
+    for (const SpeedTarget& target : *targets) {
+        if (target.operand.start == start && target.source == source)
+            return &target;
+    }
+    return nullptr;
+}
+
+std::optional<GScriptSyntax::LiveSpeed> GcodeScript::liveValue(int line, const QString& source, int start) const
+{
+    QMutexLocker locker(&m_liveSpeedLock);
+    const SpeedTarget* target = liveTarget(line, source, start);
+    if (!m_liveSpeedRun || !isRunning || !target)
+        return std::nullopt;
+    bool ok = true;
+    double active = 0;
+    if (m_liveSpeeds.contains(target->key))
+        active = m_liveSpeeds.value(target->key);
+    else if (target->operand.text.startsWith('#'))
+        active = VariableManager::instance().getVarScoped(ProjectName, target->operand.text).toDouble(&ok);
+    else
+        active = target->operand.text.toDouble(&ok);
+    if (!ok || !std::isfinite(active))
+        return std::nullopt;
+    const auto pending = m_pendingSpeeds.constFind(target->key);
+    return GScriptSyntax::LiveSpeed{m_liveSpeedRun, active,
+        pending == m_pendingSpeeds.cend() ? std::nullopt : std::optional<double>(*pending),
+        !m_positiveSpeeds.contains(target->key)};
+}
+
+bool GcodeScript::queueLiveValue(int line, const QString& source, int start, quint64 run, double value)
+{
+    if (!std::isfinite(value) || (value != 0 && liveSpeedText(value).toDouble() == 0))
+        return false;
+    QMutexLocker locker(&m_liveSpeedLock);
+    const SpeedTarget* target = liveTarget(line, source, start);
+    if (!run || run != m_liveSpeedRun || !isRunning || State() == ExecutionState::Stopping ||
+        !target || (value <= 0 && m_positiveSpeeds.contains(target->key)))
+        return false;
+    m_pendingSpeeds.insert(target->key, value);
+    return true;
+}
+
+void GcodeScript::prepareLiveSpeeds(const QStringList& lines)
+{
+    static const QRegularExpression jump(QStringLiteral("^JUMP\\s+#?(\\S+)$"),
+                                         QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression goTo(QStringLiteral("^GOTO\\s+(\\d+)$"),
+                                         QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression subprogram(QStringLiteral("^O[A-Za-z0-9_]+$"),
+                                               QRegularExpression::CaseInsensitiveOption);
+    const auto jumpTarget = [this](const QString& code, const QString& statement) {
+        if (code == "JUMP") {
+            const auto match = jump.match(statement);
+            return labelDefinitions.value(match.captured(1).toUpper(), -2) + 1;
+        }
+        if (code == "GOTO") {
+            const auto match = goTo.match(statement);
+            if (match.hasMatch()) {
+                buildLineNumberCache();
+                return lineNumberCache.value(match.captured(1).toInt(), -1);
+            }
+        }
+        return -1;
+    };
+
+    bool hasLoop = false;
+    m_backwardCycles.clear();
+    QList<bool> conditionalCycle;
+    QList<bool> unconditionalJump;
+    int depth = 0;
+    for (int line = 0; line < lines.size(); ++line) {
+        const QString plain = GScriptSyntax::withoutLineNumber(GScriptSyntax::stripComment(lines.at(line)));
+        const QString written = GScriptSyntax::command(plain);
+        const QString statement = GScriptSyntax::effectiveStatement(lines.at(line));
+        const QString code = GScriptSyntax::command(statement);
+        hasLoop |= code == "WHILE" || code == "FOR";
+        // A jump behind an inline IF or inside a block is only taken sometimes.
+        const bool conditional = written != code || depth > 0;
+        unconditionalJump.append(!conditional && (code == "JUMP" || code == "GOTO"));
+        const int target = jumpTarget(code, statement);
+        if (target >= 0 && target <= line) {
+            m_backwardCycles.append({target, line});
+            conditionalCycle.append(conditional);
+        }
+        if ((written == "IF" && GScriptSyntax::inlineStatement(plain).isEmpty()) || written == "SWITCH" ||
+            written == "WHILE" || written == "FOR" || written == "FUNCTION")
+            ++depth;
+        else if (written == "ENDIF" || written == "ENDSWITCH" || written == "ENDWHILE" ||
+                 written == "ENDFOR" || written == "ENDFUNCTION")
+            depth = std::max(0, depth - 1);
+    }
+
+    QMutexLocker locker(&m_liveSpeedLock);
+    m_liveSpeedRun = executionGeneration;
+    m_speedTargets.clear();
+    m_positiveSpeeds.clear();
+    m_pendingSpeeds.clear();
+    m_liveSpeeds.clear();
+    m_speedLines.clear();
+    m_liveBodies.clear();
+    m_lineBody.clear();
+    m_keyLines.clear();
+    m_cycleGroupOf.clear();
+    m_cycleGroups.clear();
+    if (!hasLoop && m_backwardCycles.isEmpty())
+        return;
+
+    // Bodies that run through calls, keyed the way the runtime resolves them:
+    // FUNCTIONs as preprocessGcodeScript registered them, O-subprograms by
+    // their name without the O and underscores (first definition wins, as in
+    // the M98 dispatcher).
+    QHash<QString, QPair<int, int>> bodies;  // "F:NAME" / "O:name" -> [first, end)
+    QHash<int, int> skipTo;                  // definition line -> first line after it
+    for (auto it = functionDefinitions.cbegin(); it != functionDefinitions.cend(); ++it) {
+        if (it->startLine < 0 || it->endLine <= it->startLine || it->endLine >= lines.size())
+            continue;
+        bodies.insert(QStringLiteral("F:") + it.key(), {it->startLine + 1, it->endLine});
+        skipTo.insert(it->startLine, it->endLine + 1);
+    }
+    for (int line = 0; line < lines.size(); ++line) {
+        const QString token = GScriptSyntax::command(GScriptSyntax::stripComment(lines.at(line)));
+        if (!subprogram.match(token).hasMatch())
+            continue;
+        const int end = GScriptSyntax::findSubprogramEnd(lines, line);
+        if (end <= line)
+            continue;
+        const QString key = QStringLiteral("O:") + QString(token).remove('_').toLower().mid(1);
+        if (!bodies.contains(key))
+            bodies.insert(key, {line + 1, end});
+        skipTo.insert(line, end + 1);
+    }
+    QHash<QString, int> bodyIndex;
+    for (auto it = bodies.cbegin(); it != bodies.cend(); ++it) {
+        bodyIndex.insert(it.key(), m_liveBodies.size());
+        m_liveBodies.append({it->first, it->second, {}});
+        for (int line = it->first; line < it->second; ++line)
+            m_lineBody.insert(line, m_liveBodies.size() - 1);
+    }
+
+    // Who calls each body. A direct call prefers a FUNCTION, then an
+    // O-subprogram (as the runtime does); M98 only reaches O-subprograms.
+    static const QRegularExpression directCall(QStringLiteral(R"(\b([A-Za-z_][A-Za-z0-9_]*)\s*\()"));
+    static const QRegularExpression m98(QStringLiteral(R"(\bM98\s+([A-Za-z0-9_]+))"),
+                                        QRegularExpression::CaseInsensitiveOption);
+    QSet<int> busyLines;  // lines that move something or call a body
+    for (int line = 0; line < lines.size(); ++line) {
+        // The whole line, so a call in an IF or WHILE condition counts too.
+        const QString masked = GScriptSyntax::maskStringsAndComments(lines.at(line));
+        if (GScriptSyntax::command(GScriptSyntax::effectiveStatement(masked)) == "FUNCTION")
+            continue;
+        QStringList callees;
+        auto names = directCall.globalMatch(masked);
+        while (names.hasNext()) {
+            const QString name = names.next().captured(1);
+            const QString function = QStringLiteral("F:") + name.toUpper();
+            const QString named = QStringLiteral("O:") + QString(name).remove('_').toLower();
+            if (bodies.contains(function))
+                callees.append(function);
+            else if (bodies.contains(named) && !GScriptSyntax::findPrimitive(name))
+                callees.append(named);
+        }
+        auto macros = m98.globalMatch(masked);
+        while (macros.hasNext()) {
+            const QString named = QStringLiteral("O:") + GScriptSyntax::normalizeMacroTarget(macros.next().captured(1));
+            if (bodies.contains(named))
+                callees.append(named);
+        }
+        for (const QString& callee : std::as_const(callees)) {
+            QList<int>& callers = m_liveBodies[bodyIndex.value(callee)].callers;
+            if (!callers.contains(line))
+                callers.append(line);
+        }
+        if (!callees.isEmpty())
+            busyLines.insert(line);
+    }
+
+    for (int line = 0; line < lines.size(); ++line) {
+        const QString& source = lines.at(line);
+        QList<SpeedTarget> targets;
+        for (const auto& operand : GScriptSyntax::liveOperands(source)) {
+            // Qualified variables can be used by several moves. Keep the
+            // override private to this worker rather than changing the shared store.
+            const QString key = operand.text.startsWith('#') && operand.text.contains('.')
+                ? operand.text : QStringLiteral("%1:%2").arg(line).arg(operand.start);
+            targets.append({source, key, operand});
+            if (!operand.signedSpeed)
+                m_positiveSpeeds.insert(key);
+            QList<int>& keyLines = m_keyLines[key];
+            if (keyLines.isEmpty() || keyLines.last() != line)
+                keyLines.append(line);
+        }
+        if (targets.isEmpty())
+            continue;
+        m_speedTargets.insert(line, targets);
+        busyLines.insert(line);
+    }
+
+    // Group the jump cycles. Two cycles that cross (a label block entered and
+    // left by JUMPs) or that return to the same label belong to one pass.
+    const int cycleCount = m_backwardCycles.size();
+    QList<int> parent(cycleCount);
+    std::iota(parent.begin(), parent.end(), 0);
+    const auto root = [&parent](int index) {
+        while (parent[index] != index)
+            index = parent[index] = parent[parent[index]];
+        return index;
+    };
+    for (int a = 0; a < cycleCount; ++a) {
+        for (int b = a + 1; b < cycleCount; ++b) {
+            const auto& one = m_backwardCycles.at(a);
+            const auto& two = m_backwardCycles.at(b);
+            const bool overlap = one.first <= two.second && two.first <= one.second;
+            const bool nested = (one.first <= two.first && one.second >= two.second) ||
+                                (two.first <= one.first && two.second >= one.second);
+            if (one.first == two.first || (overlap && !nested))
+                parent[root(a)] = root(b);
+        }
+    }
+    // Labels and blank lines do nothing, so a pass entering on one of them
+    // starts where the next statement does.
+    const auto settle = [&lines](int line) {
+        while (line >= 0 && line < lines.size()) {
+            const QString code = GScriptSyntax::command(GScriptSyntax::effectiveStatement(lines.at(line)));
+            if (!code.isEmpty() && code != "LABEL")
+                break;
+            ++line;
+        }
+        return line;
+    };
+    // Where straight-line execution from the top first reaches [first, last],
+    // following unconditional jumps and skipping definitions.
+    const auto entryOf = [&](int first, int last) {
+        QSet<int> seen;
+        int line = 0;
+        while (line >= 0 && line < lines.size() && !seen.contains(line)) {
+            seen.insert(line);
+            if (line >= first && line <= last)
+                return settle(line);
+            if (skipTo.contains(line)) {
+                line = skipTo.value(line);
+            } else if (unconditionalJump.at(line)) {
+                const QString statement = GScriptSyntax::effectiveStatement(lines.at(line));
+                line = jumpTarget(GScriptSyntax::command(statement), statement);
+            } else {
+                ++line;
+            }
+        }
+        return -1;
+    };
+    QHash<int, int> groupOfRoot;
+    for (int index = 0; index < cycleCount; ++index) {
+        const int top = root(index);
+        if (!groupOfRoot.contains(top)) {
+            groupOfRoot.insert(top, m_cycleGroups.size());
+            m_cycleGroups.append({m_backwardCycles.at(index).first, m_backwardCycles.at(index).second, -1});
+        }
+        const int group = groupOfRoot.value(top);
+        m_cycleGroupOf.append(group);
+        m_cycleGroups[group].first = std::min(m_cycleGroups[group].first, m_backwardCycles.at(index).first);
+        m_cycleGroups[group].last = std::max(m_cycleGroups[group].last, m_backwardCycles.at(index).second);
+    }
+    for (int group = 0; group < m_cycleGroups.size(); ++group) {
+        QSet<int> destinations;
+        QSet<int> unconditional;
+        for (int index = 0; index < cycleCount; ++index) {
+            if (m_cycleGroupOf.at(index) != group)
+                continue;
+            destinations.insert(m_backwardCycles.at(index).first);
+            if (!conditionalCycle.at(index))
+                unconditional.insert(m_backwardCycles.at(index).first);
+        }
+        // A pass starts where execution enters the group and runs on to the
+        // first label the group jumps back to. When reaching that label takes
+        // a jump back after a move or a call, the back-edges to it fall in
+        // the middle of the pass, and no back-edge can switch coordinates.
+        // A conditional jump to another label (retry, recover, restart) is a
+        // detour inside the pass.
+        const QSet<int>& ends = unconditional.isEmpty() ? destinations : unconditional;
+        QHash<int, int> startAt;  // settled line -> destination
+        for (int destination : ends)
+            startAt.insert(settle(destination), destination);
+        int mainStart = -1;
+        const int entry = entryOf(m_cycleGroups.at(group).first, m_cycleGroups.at(group).last);
+        if (entry >= 0) {
+            QSet<int> seen;
+            bool busy = false;
+            bool midPass = false;
+            int line = entry;
+            while (line >= 0 && line < lines.size() && !seen.contains(line)) {
+                seen.insert(line);
+                const auto start = startAt.constFind(line);
+                if (start != startAt.cend()) {
+                    mainStart = midPass ? -1 : *start;
+                    break;
+                }
+                busy |= busyLines.contains(line);
+                if (skipTo.contains(line)) {
+                    line = skipTo.value(line);
+                } else if (unconditionalJump.at(line)) {
+                    const QString statement = GScriptSyntax::effectiveStatement(lines.at(line));
+                    const int target = jumpTarget(GScriptSyntax::command(statement), statement);
+                    midPass |= busy && target >= 0 && target <= line;
+                    line = target;
+                } else {
+                    ++line;
+                }
+            }
+        } else if (ends.size() == 1) {
+            // Reached only through calls or conditional jumps: keep the
+            // label every back-edge returns to.
+            mainStart = *ends.cbegin();
+        }
+        m_cycleGroups[group].mainStart = mainStart;
+    }
+
+}
+
+void GcodeScript::latchLiveSpeeds(int firstLine, int lastLine)
+{
+    QMutexLocker locker(&m_liveSpeedLock);
+    if (m_pendingSpeeds.isEmpty())
+        return;
+    const int self = m_backwardCycles.indexOf(QPair<int, int>(firstLine, lastLine));
+    // A structured loop or short jump inside a larger label cycle is still
+    // part of that cycle. Only the enclosing back edge may take the update.
+    // Jumps back to the same label all end a pass there, so none of them
+    // waits for another.
+    for (const auto& range : std::as_const(m_backwardCycles)) {
+        const bool sameLabel = self >= 0 && range.first == firstLine;
+        if (!sameLabel && range.first <= firstLine && range.second >= lastLine &&
+            (range.first != firstLine || range.second != lastLine))
+            return;
+        const auto inCycle = [&range](int line) {
+            return line >= range.first && line < range.second;
+        };
+        for (const auto& frame : std::as_const(callStack))
+            if (inCycle(frame.callLine - 1))
+                return;
+        for (int depth = 0; depth <= returnPointerOrder; ++depth)
+            if (inCycle(returnSubProPointer[depth]))
+                return;
+    }
+
+    // A tuned coordinate only takes effect at a back-edge that ends a pass in
+    // which its line runs, so one pass never mixes an old and a new position
+    // (an approach at the old X and a descent at the new one). Speeds may
+    // change at any back-edge, as before: mixing feeds does not change the path.
+    int windowFirst = firstLine;
+    int windowLast = lastLine;
+    bool coordinates = true;
+    if (self >= 0) {
+        const LiveCycleGroup& group = m_cycleGroups.at(m_cycleGroupOf.at(self));
+        windowFirst = group.first;
+        windowLast = group.last;
+        coordinates = group.mainStart == firstLine;
+    } else {
+        // A FOR/WHILE that a jump enters or leaves part-way has no clean pass.
+        for (const auto& range : std::as_const(m_backwardCycles)) {
+            const bool overlap = range.first <= lastLine && range.second >= firstLine;
+            const bool nested = (range.first <= firstLine && range.second >= lastLine) ||
+                                (range.first >= firstLine && range.second <= lastLine);
+            coordinates = coordinates && (!overlap || nested);
+        }
+    }
+    // A line runs in the pass when it lies in the window, in the window's own
+    // scope (the program text, or the function/O-subprogram the loop is in).
+    // A line in another body runs there when a call into it, followed back to
+    // that scope, lies in the window and none lies after it: a call after
+    // the loop would run the new value next to moves the loop ran with the
+    // old one. A body reached from outside that scope is not in the pass.
+    const int scope = m_lineBody.value(windowFirst, -1) == m_lineBody.value(windowLast, -1)
+        ? m_lineBody.value(windowFirst, -1) : -1;
+    const auto runsOnlyInPass = [&](int line) {
+        const int body = m_lineBody.value(line, -1);
+        if (body < 0 || body == scope)
+            return body == scope && line >= windowFirst && line <= windowLast;
+        QList<int> sites = m_liveBodies.at(body).callers;
+        QSet<int> visited{body};
+        bool called = false;
+        while (!sites.isEmpty()) {
+            const int site = sites.takeLast();
+            const int owner = m_lineBody.value(site, -1);
+            if (owner == scope) {
+                if (site > windowLast)
+                    return false;
+                called = called || site >= windowFirst;
+            } else if (owner < 0) {
+                return false;
+            } else if (!visited.contains(owner)) {
+                visited.insert(owner);
+                sites += m_liveBodies.at(owner).callers;
+            }
+        }
+        return called;
+    };
+    QHash<QString, double> latched;
+    for (auto it = m_pendingSpeeds.cbegin(); it != m_pendingSpeeds.cend(); ++it) {
+        bool ready = true;
+        for (int line : m_keyLines.value(it.key())) {
+            const auto targets = m_speedTargets.constFind(line);
+            if (targets == m_speedTargets.cend())
+                continue;
+            for (const SpeedTarget& target : *targets) {
+                const bool coordinate = !target.operand.axis.isNull() && target.operand.axis != 'F';
+                if (target.key == it.key() && coordinate)
+                    ready = ready && coordinates && runsOnlyInPass(line);
+            }
+        }
+        if (ready)
+            latched.insert(it.key(), it.value());
+    }
+    if (latched.isEmpty())
+        return;
+    QSet<int> touched;
+    for (auto it = latched.cbegin(); it != latched.cend(); ++it) {
+        m_liveSpeeds.insert(it.key(), it.value());
+        m_pendingSpeeds.remove(it.key());
+        for (int line : m_keyLines.value(it.key()))
+            touched.insert(line);
+    }
+    for (int lineIndex : std::as_const(touched)) {
+        const auto found = m_speedTargets.constFind(lineIndex);
+        if (found == m_speedTargets.cend())
+            continue;
+        // Rebuild from the source with every live value of the line, right to
+        // left so earlier columns stay valid.
+        QList<SpeedTarget> targets = *found;
+        std::sort(targets.begin(), targets.end(), [](const SpeedTarget& a, const SpeedTarget& b) {
+            return a.operand.start > b.operand.start;
+        });
+        QString line = targets.first().source;
+        for (const SpeedTarget& target : std::as_const(targets)) {
+            const auto value = m_liveSpeeds.constFind(target.key);
+            if (value != m_liveSpeeds.cend())
+                line.replace(target.operand.start, target.operand.length, liveSpeedText(*value));
+        }
+        m_speedLines.insert(lineIndex, DeleteExcessSpace(line));
+    }
 }
 
 QList<GScriptDiagnostic> GcodeScript::Validate(const QString& source) const
@@ -276,6 +686,7 @@ void GcodeScript::ExecuteGcode(QString gcodes, int startMode)
 
     SetGcodeScript(gcodes);
     ++executionGeneration;
+    stopAfterReply = false;
     isRunning = true;
     SoftwareManager::GetInstance()->ScriptStarted();
     setExecutionState(ExecutionState::Running, "Program running");
@@ -295,6 +706,7 @@ void GcodeScript::ExecuteGcode(QString gcodes, int startMode)
     response.clear();
     transmitMsg.clear();
     transmitDeviceId.clear();
+    completedDeviceAction = false;
     waitForHomePosition = false;
     pendingResponseToken++;
     expectedVisionRequestId = 0;
@@ -364,12 +776,37 @@ void GcodeScript::ExecuteGcode(QString gcodes, int startMode)
         gcodeList.push_back(line);
     }
 
-    tempGcodeList.clear();
-
     // Pre-scan to collect all function definitions before execution
     preprocessGcodeScript();
+    prepareLiveSpeeds(tempGcodeList);
 
     TransmitNextGcode();
+}
+
+void GcodeScript::GetDetectionList(quint64 requestId, quint64 frameId, QVariantMap result)
+{
+    const QString device = QStringLiteral("visionList");
+    if (!isRunning || State() != ExecutionState::WaitingForDevice || transmitDeviceId != device ||
+        !requestId || requestId != expectedVisionRequestId || pendingDetectionList.isEmpty())
+        return;
+    auto& vars = VariableManager::instance();
+    const auto group = std::exchange(pendingDetectionList, QString());
+    const auto ticket = QVariant::fromValue(requestId);
+    QString error = result.value("Error").toString();
+    if (!frameId && error.isEmpty()) error = QStringLiteral("No detection frame");
+    QHash<QString, QVariant> fields{{"RequestId", ticket}, {"Status", error.isEmpty() ? "OK" : "Error"},
+                                   {"FrameId", QVariant::fromValue(frameId)}, {"Count", 0}};
+    if (error.isEmpty()) {
+        for (auto it = result.cbegin(); it != result.cend(); ++it) fields.insert(it.key(), it.value());
+        fields.insert("Profile", vars.getVarScoped(ProjectName, group + ".Profile"));
+    } else {
+        fields.insert("Error", error);
+    }
+    if (!vars.replaceRuntimeGroupScoped(ProjectName, group, fields, ticket))
+        error = QStringLiteral("A newer request replaced this output list; use a separate name per worker");
+    GetResponse(device, error.isEmpty()
+        ? QStringLiteral("FrameReady:%1:%2").arg(requestId).arg(frameId)
+        : QStringLiteral("VisionError:%1:%2").arg(requestId).arg(error));
 }
 
 void GcodeScript::GetResponse(QString deviceId, QString response)
@@ -397,7 +834,7 @@ void GcodeScript::GetResponse(QString deviceId, QString response)
                 saveRuntimeVariable("LastError", message);
                 emit LogMessage(message);
                 expectedVisionRequestId = 0;
-                finishExecution(true, message, true);
+                finishExecution(true, message, ExecutionState::Faulted);
                 return;
             }
         }
@@ -414,19 +851,20 @@ void GcodeScript::GetResponse(QString deviceId, QString response)
                                     .arg(response, deviceId);
         saveRuntimeVariable("LastError", message);
         emit LogMessage(message);
-        finishExecution(true, message, true);
+        finishExecution(true, message, ExecutionState::Faulted);
         return;
     }
 
     if (deviceId == transmitDeviceId &&
-        (response == "CompleteRejected" || response == "ReleaseRejected"))
+        (response == "CompleteRejected" || response == "ReleaseRejected" ||
+         response == "RemoveRejected" || response == "UpdateRejected"))
     {
         saveRuntimeVariable("Response", response);
         const QString message = QString("Tracking ownership operation failed: %1 (%2).")
                                     .arg(response, deviceId);
         saveRuntimeVariable("LastError", message);
         emit LogMessage(message);
-        finishExecution(true, message, true);
+        finishExecution(true, message, ExecutionState::Faulted);
         return;
     }
 
@@ -474,10 +912,35 @@ void GcodeScript::GetResponse(QString deviceId, QString response)
         if (!pendingResponseVariable.isEmpty())
             saveVariable(pendingResponseVariable, response);
         pendingResponseVariable.clear();
+        const bool infoQuery = DeviceReplies::isRobotInfoQuery(deviceId, transmitMsg);
+        if (!infoQuery)
+            completedDeviceAction = true;
+        // Acknowledged point moves are complete. Continuous actuators can
+        // still be moving during a later delay, so keep their stop context.
+        const auto command = transmitMsg.simplified().section(' ', 0, 0).toUpper();
+        const bool pointMove = deviceId.startsWith(QStringLiteral("robot")) &&
+            (command == "G0" || command == "G00" || command == "G1" || command == "G01");
+        if (infoQuery || pointMove) {
+            transmitDeviceId.clear();
+            transmitMsg.clear();
+        }
         releaseDeviceLease(deviceId);
+        if (stopAfterReply) {
+            setExecutionState(ExecutionState::Stopping, "Stopping program");
+            finishExecution(false, "GScript execution stopped.", ExecutionState::Idle);
+            return;
+        }
         setExecutionState(ExecutionState::Running, "Device response received");
         TransmitNextGcode();
     }
+}
+
+void GcodeScript::FailDeviceRequest(const QString& device, const QString& command, const QString& reason)
+{
+    if (!isRunning || State() != ExecutionState::WaitingForDevice ||
+        transmitDeviceId != device || transmitMsg != command)
+        return;
+    finishExecution(false, reason, completedDeviceAction ? ExecutionState::Faulted : ExecutionState::Failed);
 }
 
 void GcodeScript::GetTrackingResponse(quint64 requestId, QString deviceId,
@@ -533,7 +996,7 @@ void GcodeScript::TransmitNextGcode()
     int statementsExecuted = 0;
     while (true)
     {
-        currentLine = gcodeList.at(gcodeOrder);
+        currentLine = m_speedLines.value(gcodeOrder, gcodeList.at(gcodeOrder));
         publishExecutionVariable("CurrentLine", gcodeOrder + 1);
         publishExecutionVariable("CurrentSource", currentLine);
         bool isGcode = true;
@@ -583,33 +1046,6 @@ void GcodeScript::TransmitNextGcode()
     }
 }
 
-void GcodeScript::ExecuteFunction(QString functionName, QStringList paras)
-{
-    // Ensure functions are pre-scanned
-    if (functionDefinitions.isEmpty())
-    {
-        preprocessGcodeScript();
-    }
-
-    // Normalize function name for lookup
-    QString normalizedName = functionName;
-    if (normalizedName.startsWith("#"))
-        normalizedName = normalizedName.mid(1);
-    normalizedName = normalizedName.toUpper();
-
-    // If function not found, try to pre-scan again (in case script changed)
-    if (!functionDefinitions.contains(normalizedName))
-    {
-        preprocessGcodeScript();
-    }
-
-    // Call function if exists
-    if (functionDefinitions.contains(normalizedName))
-    {
-        callFunction(normalizedName, paras);
-    }
-}
-
 void GcodeScript::Stop()
 {
     if (!isRunning) {
@@ -617,7 +1053,36 @@ void GcodeScript::Stop()
         return;
     }
     setExecutionState(ExecutionState::Stopping, "Stopping program");
-    finishExecution(true, "GScript execution stopped.");
+    finishExecution(true, "GScript execution stopped.", ExecutionState::Idle);
+}
+
+void GcodeScript::StopAfterCurrentCommand()
+{
+    if (!isRunning) {
+        setExecutionState(ExecutionState::Idle, "Ready");
+        return;
+    }
+    const bool robotActive = transmitDeviceId.startsWith(QLatin1String("robot"));
+    // First press: let the robot finish the command it is running (a move ends
+    // at its target, so the position stays known), then end the program
+    // without releasing the motors. A second press stops at once.
+    if (stopAfterReply) {
+        Stop();
+        return;
+    }
+    if (robotActive && State() == ExecutionState::WaitingForDevice) {
+        stopAfterReply = true;
+        emit LogMessage(QStringLiteral("Stop requested: finishing the current robot command."));
+        setExecutionState(ExecutionState::WaitingForDevice,
+                          QStringLiteral("Stopping after the current robot command. "
+                                         "Press Stop again to stop now."));
+        return;
+    }
+    // Not waiting on the robot: end now. A robot whose last command already
+    // replied is left as it is; other devices (conveyors, sliders) still get
+    // their stop command.
+    setExecutionState(ExecutionState::Stopping, "Stopping program");
+    finishExecution(!robotActive, "GScript execution stopped.", ExecutionState::Idle);
 }
 
 void GcodeScript::setExecutionState(ExecutionState state, const QString& message)
@@ -630,15 +1095,22 @@ void GcodeScript::setExecutionState(ExecutionState state, const QString& message
 }
 
 void GcodeScript::finishExecution(bool abortActiveMotion, const QString& detail,
-                                  bool faulted)
+                                  ExecutionState result)
 {
     if (!isRunning)
         return;
 
     const QString activeDeviceId = transmitDeviceId;
     const QString activeMsg = transmitMsg;
+    if (!pendingDetectionList.isEmpty()) {
+        const auto request = QVariant::fromValue(expectedVisionRequestId);
+        VariableManager::instance().replaceRuntimeGroupScoped(ProjectName, pendingDetectionList,
+            {{"RequestId", request}, {"Status", "Error"}, {"Count", 0}, {"FrameId", 0},
+             {"Error", detail.isEmpty() ? QStringLiteral("Detection was cancelled") : detail}}, request);
+        pendingDetectionList.clear();
+    }
     QString reason = detail;
-    if (faulted) {
+    if (result == ExecutionState::Faulted || result == ExecutionState::Failed) {
         const int sourceLine = currentGcodeEditorCursor + 1;
         const QString source = sourceLine > 0 && sourceLine <= gcodeList.size()
             ? gcodeList.at(sourceLine - 1) : currentLine;
@@ -672,7 +1144,42 @@ void GcodeScript::finishExecution(bool abortActiveMotion, const QString& detail,
     }
 
     isRunning = false;
+    stopAfterReply = false;
     ++executionGeneration;
+    QVariantList keptValues;
+    {
+        QMutexLocker locker(&m_liveSpeedLock);
+        // Values that took effect stay with the program; queued ones never ran.
+        // A failed run drops the values of the line it stopped on: the device
+        // may have rejected exactly that value.
+        const bool failed = result == ExecutionState::Faulted || result == ExecutionState::Failed;
+        for (auto it = m_speedTargets.cbegin(); it != m_speedTargets.cend(); ++it) {
+            if (failed && it.key() == currentGcodeEditorCursor)
+                continue;
+            for (const SpeedTarget& target : *it) {
+                const auto value = m_liveSpeeds.constFind(target.key);
+                if (value == m_liveSpeeds.cend() || target.operand.text.startsWith('#'))
+                    continue;
+                keptValues.append(QVariantMap{{"line", it.key()},
+                                              {"start", target.operand.start},
+                                              {"length", target.operand.length},
+                                              {"source", target.source},
+                                              {"text", liveSpeedText(*value)}});
+            }
+        }
+        m_liveSpeedRun = 0;
+        m_speedTargets.clear();
+        m_pendingSpeeds.clear();
+        m_liveSpeeds.clear();
+        m_speedLines.clear();
+        m_liveBodies.clear();
+        m_lineBody.clear();
+        m_keyLines.clear();
+        m_cycleGroupOf.clear();
+        m_cycleGroups.clear();
+    }
+    if (!keptValues.isEmpty())
+        emit LiveValuesKept(keptValues);
     pendingResponseToken++;
     pendingConditionToken = 0;
     pendingConditionExpression.clear();
@@ -687,7 +1194,8 @@ void GcodeScript::finishExecution(bool abortActiveMotion, const QString& detail,
     transmitMsg.clear();
     transmitDeviceId.clear();
 
-    if (abortActiveMotion && !activeDeviceId.isEmpty())
+    if (abortActiveMotion && !activeDeviceId.isEmpty() &&
+        !DeviceReplies::isRobotInfoQuery(activeDeviceId, activeMsg))
         requestActiveDeviceStop(activeDeviceId, activeMsg);
     releaseDeviceLease(activeDeviceId);
 
@@ -717,20 +1225,13 @@ void GcodeScript::finishExecution(bool abortActiveMotion, const QString& detail,
     if (!reason.isEmpty())
         emit LogMessage(reason);
 
-    const bool userStopped = reason == QStringLiteral("GScript execution stopped.");
-    const bool success = !faulted && !userStopped;
+    const bool success = result == ExecutionState::Completed;
     publishExecutionVariable("Running", false);
     publishExecutionVariable("Succeeded", success);
     publishExecutionVariable("ActiveCondition", QString());
     publishExecutionVariable("FinishedAt",
                              QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
-    if (faulted)
-        setExecutionState(ExecutionState::Faulted, reason);
-    else if (userStopped)
-        setExecutionState(ExecutionState::Idle, reason);
-    else
-        setExecutionState(ExecutionState::Completed,
-                          reason.isEmpty() ? QStringLiteral("Program completed") : reason);
+    setExecutionState(result, reason.isEmpty() ? QStringLiteral("Program completed") : reason);
 
     emit ExecutionFinished(success, reason);
     emit Finished();
@@ -805,7 +1306,11 @@ void GcodeScript::startPendingResponseTimeout(const QString& deviceId, const QSt
         publishExecutionVariable("Response", response);
         publishExecutionVariable("LastError", timeoutMessage);
         emit LogMessage(timeoutMessage);
-        finishExecution(true, "GScript execution stopped after a device response timeout.", true);
+        if (DeviceReplies::isRobotInfoQuery(deviceId, msg)) {
+            FailDeviceRequest(deviceId, msg, tr("Robot query timed out."));
+        } else {
+            finishExecution(true, "GScript execution stopped after a device response timeout.", ExecutionState::Faulted);
+        }
     });
 }
 
@@ -886,7 +1391,7 @@ void GcodeScript::faultExecution(const QString& message, bool abortActiveMotion)
 {
     saveRuntimeVariable("LastError", message);
     publishExecutionVariable("LastError", message);
-    finishExecution(abortActiveMotion, message, true);
+    finishExecution(abortActiveMotion, message, ExecutionState::Faulted);
 }
 
 void GcodeScript::pollPendingCondition()
@@ -897,7 +1402,7 @@ void GcodeScript::pollPendingCondition()
 
     double value;
     try {
-        value = finiteNumber(calculateExpressions(pendingConditionExpression), "waitUntil condition");
+        value = finiteNumber(conditionNumber(calculateExpressions(pendingConditionExpression)), "waitUntil condition");
     } catch (const GScriptEvaluationError& error) {
         faultExecution(QString::fromUtf8(error.what()));
         return;
@@ -1102,841 +1607,9 @@ void GcodeScript::normalizeOperators()
     }
 }
 
-void GcodeScript::normalizeExpressionOperators(QString& expression)
-{
-    // This method normalizes operators specifically for expressions in brackets [...]
-    // It handles ALL cases of missing spaces around operators comprehensively
-    
-    // Remove the brackets first to work with the content
-    if (expression.startsWith('[') && expression.endsWith(']')) {
-        expression = expression.mid(1, expression.length() - 2);
-    }
-    
-    // Comprehensive normalization of all operators
-    // Handle each operator type to ensure spaces before AND after
-    
-    // 1. Handle comparison operators first (longer operators first to avoid conflicts)
-    expression.replace(QRegularExpression("([^\\s])<=([^\\s])"), "\\1 <= \\2");  // both missing
-    expression.replace(QRegularExpression("([^\\s])<=\\s"), "\\1 <= ");          // missing before
-    expression.replace(QRegularExpression("\\s<=([^\\s])"), " <= \\1");          // missing after
-    
-    expression.replace(QRegularExpression("([^\\s])>=([^\\s])"), "\\1 >= \\2");
-    expression.replace(QRegularExpression("([^\\s])>=\\s"), "\\1 >= ");
-    expression.replace(QRegularExpression("\\s>=([^\\s])"), " >= \\1");
-    
-    expression.replace(QRegularExpression("([^\\s])!=([^\\s])"), "\\1 != \\2");
-    expression.replace(QRegularExpression("([^\\s])!=\\s"), "\\1 != ");
-    expression.replace(QRegularExpression("\\s!=([^\\s])"), " != \\1");
-    
-    expression.replace(QRegularExpression("([^\\s=])=([^\\s=])"), "\\1 = \\2");
-    expression.replace(QRegularExpression("([^\\s=])=\\s"), "\\1 = ");
-    expression.replace(QRegularExpression("\\s=([^\\s=])"), " = \\1");
-    
-    expression.replace(QRegularExpression("([^\\s])\\*([^\\s])"), "\\1 * \\2");
-    expression.replace(QRegularExpression("([^\\s])\\*\\s"), "\\1 * ");
-    expression.replace(QRegularExpression("\\s\\*([^\\s])"), " * \\1");
-    
-    expression.replace(QRegularExpression("([^\\s])/([^\\s])"), "\\1 / \\2");
-    expression.replace(QRegularExpression("([^\\s])/\\s"), "\\1 / ");
-    expression.replace(QRegularExpression("\\s/([^\\s])"), " / \\1");
-    
-    expression.replace(QRegularExpression("([^\\s])%([^\\s])"), "\\1 % \\2");
-    expression.replace(QRegularExpression("([^\\s])%\\s"), "\\1 % ");
-    expression.replace(QRegularExpression("\\s%([^\\s])"), " % \\1");
-    
-    expression.replace(QRegularExpression("([^\\s])\\+([^\\s])"), "\\1 + \\2");
-    expression.replace(QRegularExpression("([^\\s])\\+\\s"), "\\1 + ");
-    expression.replace(QRegularExpression("\\s\\+([^\\s])"), " + \\1");
-    
-    // 2. Handle subtraction carefully - avoid breaking negative numbers and G-code coordinates
-    // Only add spaces if it's clearly a subtraction operation (not a negative number or G-code coordinate)
-    // Use negative lookahead to avoid matching single letter followed by minus and digit
-    expression.replace(QRegularExpression("(?<![A-Z])([a-zA-Z0-9_\\.\\]])\\-(?![0-9])([a-zA-Z0-9_\\.\\#])"), "\\1 - \\2");
-    expression.replace(QRegularExpression("(?<![A-Z])([a-zA-Z0-9_\\.\\]])\\-\\s"), "\\1 - ");
-    expression.replace(QRegularExpression("\\s\\-(?![0-9])([a-zA-Z0-9_\\.\\#])"), " - \\1");
-    
-    // 3. Handle single < and > (after handling <= and >=)
-    expression.replace(QRegularExpression("([^\\s<])(<)([^\\s=])"), "\\1 \\2 \\3");
-    expression.replace(QRegularExpression("([^\\s<])(<)\\s"), "\\1 \\2 ");
-    expression.replace(QRegularExpression("\\s(<)([^\\s=])"), " \\1 \\2");
-    
-    expression.replace(QRegularExpression("([^\\s>])(>)([^\\s=])"), "\\1 \\2 \\3");
-    expression.replace(QRegularExpression("([^\\s>])(>)\\s"), "\\1 \\2 ");
-    expression.replace(QRegularExpression("\\s(>)([^\\s=])"), " \\1 \\2");
-    
-    // Clean up multiple spaces that might be created
-    while (expression.contains("  ")) {
-        expression.replace("  ", " ");
-    }
-    
-    // Put the brackets back
-    expression = "[" + expression + "]";
-}
-
-float GcodeScript::GetResultOfMathFunction(QString expression)
-{
-    if (expression.isEmpty())
-        return NULL_NUMBER;
-
-    if (expression.isEmpty() || expression.at(0) != '#')
-        return NULL_NUMBER;
-
-    int p1 = expression.indexOf('(');
-    int p2 = expression.lastIndexOf(')');
-
-    if (p1 == -1 && p2 == -1)
-        return NULL_NUMBER;
-
-    QString functionName = expression.mid(1, p1 - 1);
-    QString value = expression.mid(p1 + 1,  p2 - p1 - 1);
-    QString cleanValue = value.replace(" ", "");  // Create a normalized copy for parsing.
-    QStringList values = cleanValue.split(',');
-
-    // Handle a function with zero or one argument and no comma.
-    if (value.indexOf(',') == -1 && !value.isEmpty())
-    {
-        values.clear();
-        values.append(cleanValue);
-    }
-
-    values.append("0");
-    values.append("0");
-
-    for (int i = 0; i < values.size(); i++)
-    {
-        if (!values.at(i).isEmpty())
-        {
-            if (!values.at(i).isEmpty() && values.at(i).at(0) == '#')
-            {
-                QString val = getValueAsString(values.at(i));
-                values.replace(i, val);
-            }
-        }
-    }
-
-    // Built-in math functions
-    if (functionName.toLower() == "sin")
-    {
-        return sin((values[0].toFloat()/180) * M_PI);
-    }
-
-    if (functionName.toLower() == "cos")
-    {
-        return cos((values[0].toFloat()/180) * M_PI);
-    }
-
-    if (functionName.toLower() == "tan")
-    {
-        return tan((values[0].toFloat()/180) * M_PI);
-    }
-
-    if (functionName.toLower() == "atan")
-    {
-        return atan(values[0].toFloat()) * 180 / M_PI;
-    }
-
-    if (functionName.toLower() == "atan2")
-    {
-        return atan2(values[0].toFloat(), values.at(1).toFloat()) * 180 / M_PI;
-    }
-
-    if (functionName.toLower() == "sqrt")
-    {
-        return sqrt(values[0].toFloat());
-    }
-
-    if (functionName.toLower() == "abs")
-    {
-        return fabs(values[0].toFloat());
-    }
-
-    if (functionName.toLower() == "round")
-    {
-        return round(values[0].toFloat());
-    }
-
-    if (functionName.toLower() == "floor")
-    {
-        return floor(values[0].toFloat());
-    }
-
-    if (functionName.toLower() == "ceil")
-    {
-        return ceil(values[0].toFloat());
-    }
-
-    if (functionName.toLower() == "min")
-    {
-        return qMin(values[0].toFloat(), values[1].toFloat());
-    }
-
-    if (functionName.toLower() == "max")
-    {
-        return qMax(values[0].toFloat(), values[1].toFloat());
-    }
-
-    if (functionName.toLower() == "pow")
-    {
-        return pow(values[0].toFloat(), values[1].toFloat());
-    }
-
-    if (functionName.toLower() == "log")
-    {
-        return log(values[0].toFloat());
-    }
-
-    if (functionName.toLower() == "log10")
-    {
-        return log10(values[0].toFloat());
-    }
-
-    if (functionName.toLower() == "exp")
-    {
-        return exp(values[0].toFloat());
-    }
-
-    // ======== CLOUD POINT MAPPING FUNCTIONS ========
-
-    // Add calibration point: #cloudPointAddCalibration(imageX, imageY, imageZ, realX, realY, realZ, confidence, label)
-    if (functionName.toLower() == "cloudpointaddcalibration")
-    {
-        return cloudPointAddCalibration(
-            values[0].toFloat(),  // imageX
-            values[1].toFloat(),  // imageY  
-            values[2].toFloat(),  // imageZ
-            values[3].toFloat(),  // realX
-            values[4].toFloat(),  // realY
-            values[5].toFloat(),  // realZ
-            values.size() > 6 ? values[6].toFloat() : 1.0f,  // confidence
-            values.size() > 7 ? values[7] : ""  // label
-        );
-    }
-
-    // Transform functions: #cloudPointTransformX(imageX, imageY, imageZ, method)
-    if (functionName.toLower() == "cloudpointtransformx")
-    {
-        return cloudPointTransformX(
-            values[0].toFloat(),  // imageX
-            values[1].toFloat(),  // imageY
-            values[2].toFloat(),  // imageZ
-            values.size() > 3 ? values[3].toInt() : 1  // method
-        );
-    }
-
-    if (functionName.toLower() == "cloudpointtransformy")
-    {
-        return cloudPointTransformY(
-            values[0].toFloat(),  // imageX
-            values[1].toFloat(),  // imageY
-            values[2].toFloat(),  // imageZ
-            values.size() > 3 ? values[3].toInt() : 1  // method
-        );
-    }
-
-    if (functionName.toLower() == "cloudpointtransformz")
-    {
-        return cloudPointTransformZ(
-            values[0].toFloat(),  // imageX
-            values[1].toFloat(),  // imageY
-            values[2].toFloat(),  // imageZ
-            values.size() > 3 ? values[3].toInt() : 1  // method
-        );
-    }
-
-    // Confidence and error functions
-    if (functionName.toLower() == "cloudpointgetconfidence")
-    {
-        return cloudPointGetConfidence(
-            values[0].toFloat(),  // imageX
-            values[1].toFloat(),  // imageY
-            values[2].toFloat(),  // imageZ
-            values.size() > 3 ? values[3].toInt() : 1  // method
-        );
-    }
-
-    if (functionName.toLower() == "cloudpointgeterror")
-    {
-        return cloudPointGetError(
-            values[0].toFloat(),  // imageX
-            values[1].toFloat(),  // imageY
-            values[2].toFloat(),  // imageZ
-            values.size() > 3 ? values[3].toInt() : 1  // method
-        );
-    }
-
-    // Mapping information functions
-    if (functionName.toLower() == "cloudpointgetcount")
-    {
-        return cloudPointGetCount();
-    }
-
-    if (functionName.toLower() == "cloudpointisvalid")
-    {
-        return cloudPointIsValid();
-    }
-
-    if (functionName.toLower() == "cloudpointclear")
-    {
-        return cloudPointClear();
-    }
-
-    if (functionName.toLower() == "cloudpointbuildgrid")
-    {
-        return cloudPointBuildGrid(
-            values.size() > 0 ? values[0].toFloat() : 10.0f  // resolution
-        );
-    }
-
-    if (functionName.toLower() == "cloudpointvalidate")
-    {
-        return cloudPointValidate(
-            values.size() > 0 ? values[0].toFloat() : 0.2f  // validationRatio
-        );
-    }
-
-    if (functionName.toLower() == "cloudpointsave")
-    {
-        return cloudPointSave(
-            values.size() > 0 ? values[0] : ""  // filename
-        );
-    }
-
-    if (functionName.toLower() == "cloudpointload")
-    {
-        return cloudPointLoad(
-            values.size() > 0 ? values[0] : ""  // filename
-        );
-    }
-
-    if (functionName.toLower() == "cloudpointexport")
-    {
-        return cloudPointExport(
-            values.size() > 0 ? values[0] : "CloudMapping"  // variableName
-        );
-    }
-
-    if (functionName.toLower() == "cloudpointimport")
-    {
-        return cloudPointImport(
-            values.size() > 0 ? values[0] : "CloudMapping"  // variableName
-        );
-    }
-
-    if (functionName.toLower() == "cloudpointremove")
-    {
-        return cloudPointRemove(
-            values[0].toInt()  // index
-        );
-    }
-
-    if (functionName.toLower() == "cloudpointupdate")
-    {
-        return cloudPointUpdate(
-            values[0].toInt(),    // index
-            values[1].toFloat(),  // imageX
-            values[2].toFloat(),  // imageY
-            values[3].toFloat(),  // imageZ
-            values[4].toFloat(),  // realX
-            values[5].toFloat(),  // realY
-            values[6].toFloat(),  // realZ
-            values.size() > 7 ? values[7].toFloat() : 1.0f  // confidence
-        );
-    }
-
-    // Get calibration point data functions
-    if (functionName.toLower() == "cloudpointgetimagex")
-    {
-        return cloudPointGetImageX(values[0].toInt());
-    }
-
-    if (functionName.toLower() == "cloudpointgetimagey")
-    {
-        return cloudPointGetImageY(values[0].toInt());
-    }
-
-    if (functionName.toLower() == "cloudpointgetimagez")
-    {
-        return cloudPointGetImageZ(values[0].toInt());
-    }
-
-    if (functionName.toLower() == "cloudpointgetrealx")
-    {
-        return cloudPointGetRealX(values[0].toInt());
-    }
-
-    if (functionName.toLower() == "cloudpointgetrealy")
-    {
-        return cloudPointGetRealY(values[0].toInt());
-    }
-
-    if (functionName.toLower() == "cloudpointgetrealz")
-    {
-        return cloudPointGetRealZ(values[0].toInt());
-    }
-
-    if (functionName.toLower() == "cloudpointgetpointconfidence")
-    {
-        return cloudPointGetPointConfidence(values[0].toInt());
-    }
-
-    if (functionName.toLower() == "cloudpointgetpointerror")
-    {
-        return cloudPointGetPointError(values[0].toInt());
-    }
-
-    // ======== OBJECT MANAGEMENT FUNCTIONS ========
-
-    // Set object picked: #setObjectPicked(index) or #setObjectPicked(listName, index)
-    if (functionName.toLower() == "setobjectpicked")
-    {
-        if (values.size() == 1) {
-            // #setObjectPicked(#PickableObjects.[#i]) uses the list name from context.
-            // Keep "PickableObjects" as the compatibility default.
-            return setObjectPickedByIndex("PickableObjects", values[0].toInt());
-        } else if (values.size() >= 2) {
-            // #setObjectPicked("Objects", #PickableObjects.[#i])
-            return setObjectPickedByIndex(values[0], values[1].toInt());
-        }
-        return 0.0f;
-    }
-
-    // Get object index by UID: #getObjectIndex(listName, uid)  
-    if (functionName.toLower() == "getobjectindex")
-    {
-        return getObjectIndex(
-            values.size() > 0 ? values[0] : "Objects",  // listName
-            values.size() > 1 ? values[1].toInt() : -1  // uid
-        );
-    }
-
-    return NULL_NUMBER;
-}
-
-// ======== CLOUD POINT MAPPING FUNCTIONS IMPLEMENTATION ========
-
-float GcodeScript::cloudPointAddCalibration(float imageX, float imageY, float imageZ, float realX, float realY, float realZ, float confidence, QString label)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return -1.0f;
-    }
-    
-    QVector3D imageCoord(imageX, imageY, imageZ);
-    QVector3D realCoord(realX, realY, realZ);
-    
-    int index = mapper->addCalibrationPoint(imageCoord, realCoord, confidence, label);
-    
-    // Auto-export to variables after adding point
-    if (index >= 0) {
-        mapper->exportToVariableManager(
-            VariableManager::scopedKey(ProjectName, QStringLiteral("CloudMapping")));
-    }
-    
-    return static_cast<float>(index);
-}
-
-float GcodeScript::cloudPointTransformX(float imageX, float imageY, float imageZ, int method)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return NULL_NUMBER;
-    }
-    
-    QVector3D imageCoord(imageX, imageY, imageZ);
-    CloudPointMapper::InterpolationMethod interpMethod = static_cast<CloudPointMapper::InterpolationMethod>(method);
-    
-    CloudPointMapper::MappingResult result = mapper->transformImageToReal(imageCoord, interpMethod);
-    
-    if (result.isValid) {
-        return result.transformedPoint.x();
-    }
-    
-    return NULL_NUMBER;
-}
-
-float GcodeScript::cloudPointTransformY(float imageX, float imageY, float imageZ, int method)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return NULL_NUMBER;
-    }
-    
-    QVector3D imageCoord(imageX, imageY, imageZ);
-    CloudPointMapper::InterpolationMethod interpMethod = static_cast<CloudPointMapper::InterpolationMethod>(method);
-    
-    CloudPointMapper::MappingResult result = mapper->transformImageToReal(imageCoord, interpMethod);
-    
-    if (result.isValid) {
-        return result.transformedPoint.y();
-    }
-    
-    return NULL_NUMBER;
-}
-
-float GcodeScript::cloudPointTransformZ(float imageX, float imageY, float imageZ, int method)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return NULL_NUMBER;
-    }
-    
-    QVector3D imageCoord(imageX, imageY, imageZ);
-    CloudPointMapper::InterpolationMethod interpMethod = static_cast<CloudPointMapper::InterpolationMethod>(method);
-    
-    CloudPointMapper::MappingResult result = mapper->transformImageToReal(imageCoord, interpMethod);
-    
-    if (result.isValid) {
-        return result.transformedPoint.z();
-    }
-    
-    return NULL_NUMBER;
-}
-
-float GcodeScript::cloudPointGetConfidence(float imageX, float imageY, float imageZ, int method)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    QVector3D imageCoord(imageX, imageY, imageZ);
-    CloudPointMapper::InterpolationMethod interpMethod = static_cast<CloudPointMapper::InterpolationMethod>(method);
-    
-    CloudPointMapper::MappingResult result = mapper->transformImageToReal(imageCoord, interpMethod);
-    
-    if (result.isValid) {
-        return result.confidence;
-    }
-    
-    return 0.0f;
-}
-
-float GcodeScript::cloudPointGetError(float imageX, float imageY, float imageZ, int method)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 999.0f;
-    }
-    
-    QVector3D imageCoord(imageX, imageY, imageZ);
-    CloudPointMapper::InterpolationMethod interpMethod = static_cast<CloudPointMapper::InterpolationMethod>(method);
-    
-    CloudPointMapper::MappingResult result = mapper->transformImageToReal(imageCoord, interpMethod);
-    
-    if (result.isValid) {
-        return result.estimatedError;
-    }
-    
-    return 999.0f;
-}
-
-QString GcodeScript::cloudPointGetStats()
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return "Cloud mapping not available";
-    }
-    
-    CloudPointMapper::MappingStats stats = mapper->getMappingStats();
-    
-    QString statsText;
-    statsText += QString("Reference pairs: %1, ").arg(stats.totalPoints);
-    statsText += QString("Mean residual: %1 mm, ").arg(stats.averageError, 0, 'f', 2);
-    statsText += QString("Maximum residual: %1 mm, ").arg(stats.maxError, 0, 'f', 2);
-    statsText += QString("Image-area coverage: %1%, ").arg(stats.coverage, 0, 'f', 1);
-    statsText += QString("Validation: %1").arg(stats.isValid ? "Passed" : "Not passed");
-    
-    return statsText;
-}
-
-float GcodeScript::cloudPointGetCount()
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    return static_cast<float>(mapper->getPointCount());
-}
-
-float GcodeScript::cloudPointIsValid()
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    CloudPointMapper::MappingStats stats = mapper->getMappingStats();
-    return stats.isValid ? 1.0f : 0.0f;
-}
-
-float GcodeScript::cloudPointClear()
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    mapper->clearMapping();
-    return 1.0f;
-}
-
-float GcodeScript::cloudPointBuildGrid(float resolution)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    bool success = mapper->buildMappingGrid(resolution);
-    
-    if (success) {
-        // Auto-export to variables after building grid
-        mapper->exportToVariableManager(
-            VariableManager::scopedKey(ProjectName, QStringLiteral("CloudMapping")));
-    }
-    
-    return success ? 1.0f : 0.0f;
-}
-
-float GcodeScript::cloudPointValidate(float validationRatio)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 999.0f;
-    }
-    
-    CloudPointMapper::MappingStats stats = mapper->validateMapping(validationRatio);
-    return stats.averageError;
-}
-
-float GcodeScript::cloudPointSave(QString filename)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    if (filename.isEmpty()) {
-        // Generate default filename
-        QString defaultPath = QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation);
-        QDir().mkpath(defaultPath + "/CloudPointMappings");
-        filename = defaultPath + "/CloudPointMappings/mapping_" + QDateTime::currentDateTime().toString("yyyyMMdd_hhmmss") + ".json";
-    }
-    
-    bool success = mapper->saveToFile(filename);
-    return success ? 1.0f : 0.0f;
-}
-
-float GcodeScript::cloudPointLoad(QString filename)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    if (filename.isEmpty()) {
-        return 0.0f;
-    }
-    
-    bool success = mapper->loadFromFile(filename);
-    
-    if (success) {
-        // Auto-export to variables after loading
-        mapper->exportToVariableManager(
-            VariableManager::scopedKey(ProjectName, QStringLiteral("CloudMapping")));
-    }
-    
-    return success ? 1.0f : 0.0f;
-}
-
-float GcodeScript::cloudPointExport(QString variableName)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    if (variableName.isEmpty()) {
-        variableName = "CloudMapping";
-    }
-    
-    bool success = mapper->exportToVariableManager(
-        VariableManager::scopedKey(ProjectName, variableName));
-    return success ? 1.0f : 0.0f;
-}
-
-float GcodeScript::cloudPointImport(QString variableName)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    if (variableName.isEmpty()) {
-        variableName = "CloudMapping";
-    }
-    
-    bool success = mapper->importFromVariableManager(
-        VariableManager::scopedKey(ProjectName, variableName));
-    return success ? 1.0f : 0.0f;
-}
-
-float GcodeScript::cloudPointRemove(int index)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    bool success = mapper->removeCalibrationPoint(index);
-    
-    if (success) {
-        // Auto-export to variables after removing point
-        mapper->exportToVariableManager(
-            VariableManager::scopedKey(ProjectName, QStringLiteral("CloudMapping")));
-    }
-    
-    return success ? 1.0f : 0.0f;
-}
-
-float GcodeScript::cloudPointUpdate(int index, float imageX, float imageY, float imageZ, float realX, float realY, float realZ, float confidence)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper) {
-        return 0.0f;
-    }
-    
-    QVector3D imageCoord(imageX, imageY, imageZ);
-    QVector3D realCoord(realX, realY, realZ);
-    
-    bool success = mapper->updateCalibrationPoint(index, imageCoord, realCoord, confidence);
-    
-    if (success) {
-        // Auto-export to variables after updating point
-        mapper->exportToVariableManager(
-            VariableManager::scopedKey(ProjectName, QStringLiteral("CloudMapping")));
-    }
-    
-    return success ? 1.0f : 0.0f;
-}
-
-float GcodeScript::cloudPointGetImageX(int index)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper || index < 0 || index >= mapper->getPointCount()) {
-        return NULL_NUMBER;
-    }
-    
-    const CloudPointMapper::CalibrationPoint& point = mapper->getCalibrationPoint(index);
-    return point.imageCoord.x();
-}
-
-float GcodeScript::cloudPointGetImageY(int index)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper || index < 0 || index >= mapper->getPointCount()) {
-        return NULL_NUMBER;
-    }
-    
-    const CloudPointMapper::CalibrationPoint& point = mapper->getCalibrationPoint(index);
-    return point.imageCoord.y();
-}
-
-float GcodeScript::cloudPointGetImageZ(int index)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper || index < 0 || index >= mapper->getPointCount()) {
-        return NULL_NUMBER;
-    }
-    
-    const CloudPointMapper::CalibrationPoint& point = mapper->getCalibrationPoint(index);
-    return point.imageCoord.z();
-}
-
-float GcodeScript::cloudPointGetRealX(int index)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper || index < 0 || index >= mapper->getPointCount()) {
-        return NULL_NUMBER;
-    }
-    
-    const CloudPointMapper::CalibrationPoint& point = mapper->getCalibrationPoint(index);
-    return point.realCoord.x();
-}
-
-float GcodeScript::cloudPointGetRealY(int index)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper || index < 0 || index >= mapper->getPointCount()) {
-        return NULL_NUMBER;
-    }
-    
-    const CloudPointMapper::CalibrationPoint& point = mapper->getCalibrationPoint(index);
-    return point.realCoord.y();
-}
-
-float GcodeScript::cloudPointGetRealZ(int index)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper || index < 0 || index >= mapper->getPointCount()) {
-        return NULL_NUMBER;
-    }
-    
-    const CloudPointMapper::CalibrationPoint& point = mapper->getCalibrationPoint(index);
-    return point.realCoord.z();
-}
-
-float GcodeScript::cloudPointGetPointConfidence(int index)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper || index < 0 || index >= mapper->getPointCount()) {
-        return 0.0f;
-    }
-    
-    const CloudPointMapper::CalibrationPoint& point = mapper->getCalibrationPoint(index);
-    return point.confidence;
-}
-
-float GcodeScript::cloudPointGetPointError(int index)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper || index < 0 || index >= mapper->getPointCount()) {
-        return 999.0f;
-    }
-    
-    const CloudPointMapper::CalibrationPoint& point = mapper->getCalibrationPoint(index);
-    return point.error;
-}
-
-QString GcodeScript::cloudPointGetLabel(int index)
-{
-    CloudPointMapper* mapper = getCloudPointMapper();
-    if (!mapper || index < 0 || index >= mapper->getPointCount()) {
-        return "";
-    }
-    
-    const CloudPointMapper::CalibrationPoint& point = mapper->getCalibrationPoint(index);
-    return point.label;
-}
-
-bool GcodeScript::isGlobalVariable(QString name)
-{
-    if (name.isNull())
-        return false;
-
-    if (name.length() > 6)
-    {
-        if (name.indexOf("#GLOBAL") == 0)
-            return true;
-    }
-
-    return false;
-}
-
 bool GcodeScript::isConveyorGcode(QString gcode)
 {
-    QString conveyorGcodes = "M310 M311 M312 M313";
+    QString conveyorGcodes = "M310 M311 M312 M313 M314 M315";
     QString prefix = gcode.trimmed().section(' ', 0, 0).toUpper();
     if (conveyorGcodes.split(' ').contains(prefix))
         return true;
@@ -1990,11 +1663,31 @@ bool GcodeScript::executeCurrentStatement()
     prepareCurrentLine();
     
     if (shouldSkipLine()) return false;
+    const auto direct = GScriptSyntax::parseDirectCall(currentLine);
+    if (direct.valid) {
+        if (!direct.complete) {
+            faultExecution(QString("Malformed call to %1. Use name(arguments).").arg(direct.name));
+            return true;
+        }
+        const QString functionName = direct.name.toUpper();
+        if (functionDefinitions.contains(functionName)) {
+            callFunction(functionName, direct.arguments);
+            return false;
+        }
+        const bool primitive = GScriptSyntax::findPrimitive(direct.target) ||
+            PluginExtensionRegistry::instance().hasGScriptPrimitive(direct.target);
+        if (!primitive && !direct.arguments.isEmpty()) {
+            faultExecution(QString("Undefined function call: %1.").arg(direct.name));
+            return true;
+        }
+        // Use the existing M98 dispatcher for primitives and named O subprograms.
+        // Only the current statement is rewritten; source text and line tracing stay intact.
+        currentLine = QStringLiteral("M98 P") + direct.name +
+            (primitive ? currentLine.mid(direct.openParenthesis) : QString());
+    }
     collapseGcodeLine();
     if (!isRunning)
         return true;
-
-//    processVARIABLE();
 
     //-------------- Find macro ------------------------
 
@@ -2053,159 +1746,47 @@ bool GcodeScript::executeCurrentStatement()
                 }
                 
                 // Handle regular variable assignment
-                if(valuePairs[i + 2].contains(".Map("))
-                {
-                    if (!rightExpression.isEmpty() && rightExpression[0] == '#')
-                    {
-                        QString matrix;
-                        QString point;
-
-                        int mapIndex = rightExpression.indexOf(".Map(");
-                        int pointIndex = rightExpression.indexOf('(', mapIndex);
-                        int pointIndex2 = rightExpression.indexOf(')', pointIndex);
-
-                        if (pointIndex != -1)
-                        {
-                            matrix = rightExpression.mid(0, mapIndex);
-                            point = rightExpression.mid(pointIndex + 1, pointIndex2 - pointIndex - 1);
-                        }
-
-                        if (matrix != "" && point != "")
-                        {
-                            QString matrixName = matrix;
-                            QString pointName = point;
-                            QStringList paras = pointName.split(',');
-                            QVariant matrixVar = getValueAsQVariant(matrixName);
-                            QPointF point;
-
-                            // Robustly parse Map arguments: support variables and numeric expressions
-                            QStringList args = splitArgsRespectingParens(pointName);
-                            if (args.size() >= 2)
-                            {
-                                // Evaluate each component separately to allow '#var', literals, or expressions
-                                QString xs = calculateExpressions(args[0]).trimmed();
-                                QString ys = calculateExpressions(args[1]).trimmed();
-                                point.setX(xs.toFloat());
-                                point.setY(ys.toFloat());
-                            }
-                            else if (!pointName.isEmpty() && pointName[0] == '#')
-                            {
-                                if (pointName.contains("."))
-                                {
-                                    bool result;
-                                    pointName.split('.')[1].toInt(&result);
-                                    if (result == true)
-                                    {
-                                        point.setX(getValueAsQVariant(pointName + ".X").toFloat());
-                                        point.setY(getValueAsQVariant(pointName + ".Y").toFloat());
-                                    }
-                                    else
-                                    {
-                                        // Try direct scalar variables
-                                        point.setX(getValueAsQVariant(pointName).toFloat());
-                                        point.setY(0.0);
-                                    }
-                                }
-                                else
-                                {
-                                    QVariant pv = getValueAsQVariant(pointName);
-                                    if (pv.canConvert<QPointF>())
-                                        point = pv.value<QPointF>();
-                                    else
-                                    {
-                                        // Fallback: try separate .X/.Y
-                                        point.setX(getValueAsQVariant(pointName + ".X").toFloat());
-                                        point.setY(getValueAsQVariant(pointName + ".Y").toFloat());
-                                    }
-                                }
-                            }
-                            else if (paras.count() > 1)
-                            {
-                                point.setX(calculateExpressions(paras[0]).toFloat());
-                                point.setY(calculateExpressions(paras[1]).toFloat());
-                            }
-                            if (matrixVar.canConvert<QTransform>())
-                            {
-                                QTransform matrix = matrixVar.value<QTransform>();
-
-                                point = matrix.map(point);
-
-                                QString varName = currentToken.mid(1);
-                                saveVariable(varName, point);
-
-                                gcodeOrder++;
-                                return false;
-                            }
-                            else if (matrixVar.canConvert<QMatrix>())
-                            {
-                                QMatrix matrix = matrixVar.value<QMatrix>();
-
-                                point = matrix.map(point);
-
-                                QString varName = currentToken.mid(1);
-                                saveVariable(varName, point);
-
-                                gcodeOrder++;
-                                return false;
-                            }
-                            else if (matrixVar.canConvert<std::vector<double>>()) {
-                                std::vector<double> matrixArray = matrixVar.value<std::vector<double>>();
-                                if (matrixArray.size() == 9) {
-                                    cv::Mat transformMatrix = cv::Mat(matrixArray).reshape(1, 3);
-                                    // Convert QPointF to cv::Point2f.
-                                    cv::Point2f cvInputPoint(point.x(), point.y());
-
-                                    // Build the input point array.
-                                    std::vector<cv::Point2f> inputPoints;
-                                    inputPoints.push_back(cvInputPoint);
-
-                                    // Allocate the output point array.
-                                    std::vector<cv::Point2f> outputPoints;
-
-                                    // Apply the perspective transformation.
-                                    cv::perspectiveTransform(inputPoints, outputPoints, transformMatrix);
-
-                                    // Retrieve the transformed point.
-                                    cv::Point2f cvOutputPoint = outputPoints[0];
-
-                                    // Convert cv::Point2f back to QPointF.
-                                    QPointF outputPoint(cvOutputPoint.x, cvOutputPoint.y);
-
-                                    QString varName = currentToken.mid(1);
-                                    saveVariable(varName, outputPoint);
-
-                                    gcodeOrder++;
-                                    return false;
-                                }
-                            }
-                            else if (matrixVar.type() == QVariant::String) {
-                                // Try to parse "m11,m12,m21,m22,dx,dy"
-                                QString s = matrixVar.toString().trimmed();
-                                QStringList parts = s.split(',');
-                                if (parts.size() == 6) {
-                                    bool ok[6] = {false,false,false,false,false,false};
-                                    double a = parts[0].toDouble(&ok[0]);
-                                    double b = parts[1].toDouble(&ok[1]);
-                                    double c = parts[2].toDouble(&ok[2]);
-                                    double d = parts[3].toDouble(&ok[3]);
-                                    double tx= parts[4].toDouble(&ok[4]);
-                                    double ty= parts[5].toDouble(&ok[5]);
-                                    if (ok[0]&&ok[1]&&ok[2]&&ok[3]&&ok[4]&&ok[5]) {
-                                        QTransform matrix(a,b,0,
-                                                          c,d,0,
-                                                          tx,ty,1);
-                                        point = matrix.map(point);
-
-                                        QString varName = currentToken.mid(1);
-                                        saveVariable(varName, point);
-
-                                        gcodeOrder++;
-                                        return false;
-                                    }
-                                }
-                            }
-                        }
+                if (valuePairs[i + 2].contains(".Map(")) {
+                    const int pos = rightExpression.indexOf(".Map(");
+                    if (!rightExpression.startsWith('#') || pos < 2 || !rightExpression.endsWith(')'))
+                        throw GScriptEvaluationError("Malformed transform.Map call.");
+                    const auto matrix = getValueAsQVariant(rightExpression.left(pos));
+                    const auto args = splitArgsRespectingParens(rightExpression.mid(pos + 5, rightExpression.size() - pos - 6));
+                    QPointF input;
+                    if (args.size() == 2) {
+                        input = {finiteNumber(calculateExpressions(args[0]), "Map source X"),
+                                 finiteNumber(calculateExpressions(args[1]), "Map source Y")};
+                    } else if (args.size() == 1 && args[0].trimmed().startsWith('#')) {
+                        const auto key = args[0].trimmed();
+                        const auto value = getValueAsQVariant(key);
+                        if (value.canConvert<QPointF>()) input = value.toPointF();
+                        else if (value.canConvert<QVector3D>()) input = value.value<QVector3D>().toPointF();
+                        else input = {finiteNumber(getValueAsQVariant(key + ".X").toString(), "Map source X"),
+                                      finiteNumber(getValueAsQVariant(key + ".Y").toString(), "Map source Y")};
+                    } else {
+                        throw GScriptEvaluationError("Map requires a point variable or two coordinates.");
                     }
+                    QTransform t;
+                    if (matrix.canConvert<QTransform>()) t = matrix.value<QTransform>();
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+                    else if (matrix.canConvert<QMatrix>()) t = QTransform(matrix.value<QMatrix>());
+#endif
+                    else if (matrix.canConvert<std::vector<double>>()) {
+                        const auto m = matrix.value<std::vector<double>>();
+                        if (m.size() != 9) throw GScriptEvaluationError("Expected nine projective coefficients.");
+                        t.setMatrix(m[0],m[3],m[6],m[1],m[4],m[7],m[2],m[5],m[8]);
+                    } else {
+                        const auto parts = matrix.toString().split(',');
+                        if (parts.size() != 6) throw GScriptEvaluationError("Unknown or invalid transform variable.");
+                        double m[6];
+                        for (int k = 0; k < 6; ++k) m[k] = finiteNumber(parts[k], "Map coefficient");
+                        t = QTransform(m[0],m[1],m[2],m[3],m[4],m[5]);
+                    }
+                    const auto mapped = PlanarPointMap::map(t, input);
+                    if (!mapped) throw GScriptEvaluationError("Transform has no finite result at this point.");
+                    saveVariable(currentToken.mid(1), *mapped);
+                    ++gcodeOrder;
+                    return false;
                 }
                 if (rightExpression.startsWith("#GetObjectInArea", Qt::CaseInsensitive))
                 {
@@ -2408,7 +1989,7 @@ bool GcodeScript::executeCurrentStatement()
                     return value.trimmed();
                 };
 
-                auto textParameter = [this, &identifierParameter](QString value) {
+                auto textParameter = [this](QString value) {
                     value = value.trimmed();
                     if (value.size() >= 2 &&
                         ((value.startsWith('"') && value.endsWith('"')) ||
@@ -2453,18 +2034,21 @@ bool GcodeScript::executeCurrentStatement()
                 if (functionName == "assert")
                 {
                     if (paramList.isEmpty() || paramList.size() > 2) {
-                        faultExecution("assert requires: condition[, message].");
+                        finishExecution(false, "assert requires: condition[, message].", ExecutionState::Failed);
                         return true;
                     }
-                    const bool passed = !qFuzzyIsNull(
-                        static_cast<float>(numericParameter(paramList[0], 0.0)));
-                    if (!passed) {
-                        const QString message = paramList.size() > 1
-                            ? textParameter(paramList[1]) : QStringLiteral("G-Script assertion failed.");
-                        faultExecution(message.isEmpty()
-                                           ? QStringLiteral("G-Script assertion failed.")
-                                           : message,
-                                       true);
+                    try {
+                        const bool passed = !qFuzzyIsNull(static_cast<float>(
+                            finiteNumber(conditionNumber(calculateExpressions(paramList[0])), "assert condition")));
+                        if (!passed) {
+                            const QString message = paramList.size() > 1 ? textParameter(paramList[1]) : QString();
+                            finishExecution(false, message.isEmpty() ? QStringLiteral("G-Script assertion failed.")
+                                                                     : message,
+                                            ExecutionState::Failed);
+                            return true;
+                        }
+                    } catch (const GScriptEvaluationError& error) {
+                        finishExecution(false, QString::fromUtf8(error.what()), ExecutionState::Failed);
                         return true;
                     }
                     gcodeOrder++;
@@ -2527,6 +2111,54 @@ bool GcodeScript::executeCurrentStatement()
                     return true;
                 }
 
+                if (functionName == "detect" || functionName == "readdetection") {
+                    const auto name = [&](int parameter) {
+                        const auto value = identifierParameter(paramList.at(parameter));
+                        static const QRegularExpression valid(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]{0,47}$"));
+                        if (!valid.match(value).hasMatch())
+                            throw GScriptEvaluationError(QStringLiteral("Vision names must be simple identifiers (up to 48 characters)."));
+                        return value;
+                    };
+                    auto& vars = VariableManager::instance();
+                    if (functionName == "detect") {
+                        const auto profile = name(0);
+                        const auto group = "VisionLists." + name(1);
+                        const bool media = paramList.size() == 3 && integerParameter(paramList[2], 0, 1, "Allow test media");
+                        const quint64 request = nextVisionRequestId();
+                        if (!vars.replaceRuntimeGroupScoped(ProjectName, group,
+                            {{"RequestId", QVariant::fromValue(request)}, {"Profile", profile},
+                             {"Status", "Pending"}, {"Count", 0}, {"FrameId", 0}}))
+                            throw GScriptEvaluationError(QStringLiteral("Cannot initialize the vision output list."));
+                        pendingDetectionList = group;
+                        transmitDeviceId = QStringLiteral("visionList");
+                        transmitMsg = QStringLiteral("detect()");
+                        expectedVisionRequestId = request;
+                        ++pendingResponseToken;
+                        ++gcodeOrder;
+                        startPendingResponseTimeout(transmitDeviceId, transmitMsg, 8500);
+                        if (isSignalConnected(QMetaMethod::fromSignal(&GcodeScript::DetectRequest)))
+                            emit DetectRequest(request, profile, media);
+                        else
+                            GetDetectionList(request, 0, {{"Error", QStringLiteral("This runner has no Vision module")}});
+                        return true;
+                    }
+                    const auto list = vars.readGroupScoped(ProjectName, "VisionLists." + name(0));
+                    const auto result = "VisionItems." + name(2);
+                    const int index = integerParameter(paramList[1], 0, std::numeric_limits<int>::max(), "Detection index");
+                    QHash<QString, QVariant> fields{{"Found", 0}};
+                    const QString prefix = QString::number(index) + '.';
+                    if (list.value("Status") == "OK" && index < list.value("Count").toInt() &&
+                        list.contains(prefix + "X") && list.contains(prefix + "Y")) {
+                        for (auto it = list.cbegin(); it != list.cend(); ++it)
+                            if (it.key().startsWith(prefix)) fields.insert(it.key().mid(prefix.size()), it.value());
+                        fields.insert("FrameId", list.value("FrameId"));
+                        fields.insert("Found", 1);
+                    }
+                    vars.replaceRuntimeGroupScoped(ProjectName, result, fields);
+                    ++gcodeOrder;
+                    return false;
+                }
+
                 // Unified handling: M98 PcaptureAndDetect / PcaptureAndDetect(0)
                 if (GScriptSyntax::findPrimitive(functionName) &&
                     GScriptSyntax::findPrimitive(functionName)->name == "captureanddetect")
@@ -2560,7 +2192,7 @@ bool GcodeScript::executeCurrentStatement()
                 {
                     if (paramList.size() < 7) {
                         emit LogMessage("claimObject requires: trackingId, resultName, owner, minX, maxX, minY, maxY[, type[, leaseMs]].");
-                        finishExecution(true, "Invalid claimObject parameters.", true);
+                        finishExecution(true, "Invalid claimObject parameters.", ExecutionState::Faulted);
                         return true;
                     }
 
@@ -2602,7 +2234,7 @@ bool GcodeScript::executeCurrentStatement()
                 {
                     if (paramList.size() < 3) {
                         emit LogMessage("releaseObject requires: trackingId, uid, owner.");
-                        finishExecution(true, "Invalid releaseObject parameters.", true);
+                        finishExecution(true, "Invalid releaseObject parameters.", ExecutionState::Faulted);
                         return true;
                     }
 
@@ -2630,7 +2262,7 @@ bool GcodeScript::executeCurrentStatement()
                 {
                     if (paramList.size() < 3) {
                         emit LogMessage("completeObject requires: trackingId, uid, owner.");
-                        finishExecution(true, "Invalid completeObject parameters.", true);
+                        finishExecution(true, "Invalid completeObject parameters.", ExecutionState::Faulted);
                         return true;
                     }
 
@@ -2653,11 +2285,76 @@ bool GcodeScript::executeCurrentStatement()
                     return true;
                 }
 
+                if (functionName == "objectsinarea" || functionName == "setobjectoffset" ||
+                    functionName == "removeobject")
+                {
+                    const int trackingId = integerParameter(paramList[0], 0, std::numeric_limits<int>::max(), "Tracking ID");
+                    const bool isQuery = functionName == "objectsinarea";
+                    const bool isUpdate = functionName == "setobjectoffset";
+                    const QString resultName = isQuery ? identifierParameter(paramList[1]) : QString();
+                    const int uid = isQuery ? -1 :
+                        integerParameter(paramList[1], 0, std::numeric_limits<int>::max(), "Object UID");
+                    const QString owner = isQuery ? QString() : textParameter(paramList[2]);
+                    double bounds[4] = {};
+                    int type = -1;
+                    QVector3D offset;
+                    double angleOffset = 0;
+                    if (isQuery) {
+                        for (int bound = 0; bound < 4; ++bound)
+                            bounds[bound] = numericParameter(paramList[bound + 2], 0);
+                        if (resultName.isEmpty() || bounds[0] > bounds[1] || bounds[2] > bounds[3])
+                            throw GScriptEvaluationError("Invalid area bounds or result variable.");
+                        if (paramList.size() > 6)
+                            type = integerParameter(paramList[6], -1, std::numeric_limits<int>::max(), "Type filter");
+                    } else if (isUpdate) {
+                        for (int axis = 0; axis < 3; ++axis) {
+                            const double delta = numericParameter(paramList[axis + 3], 0);
+                            if (std::abs(delta) > std::numeric_limits<float>::max())
+                                throw GScriptEvaluationError("Object offset exceeds the supported coordinate range.");
+                            offset[axis] = static_cast<float>(delta);
+                        }
+                        if (paramList.size() > 6)
+                            angleOffset = numericParameter(paramList[6], 0);
+                    }
+                    if (!isQuery && owner.isEmpty())
+                        throw GScriptEvaluationError("A claim owner is required.");
+
+                    transmitDeviceId = QString("tracking%1").arg(trackingId);
+                    transmitMsg = currentLine;
+                    ++pendingResponseToken;
+                    expectedTrackingRequestId = nextVisionRequestId();
+                    pendingClaimResult = resultName;
+                    pendingAreaResult = isQuery;
+                    requireCorrelatedTrackingResponse = true;
+                    gcodeOrder++;
+                    startPendingResponseTimeout(transmitDeviceId, transmitMsg, 1500);
+                    if (isQuery)
+                        emit ObjectsInRectangleRequest(expectedTrackingRequestId, trackingId,
+                                                       bounds[0], bounds[1], bounds[2], bounds[3], type);
+                    else if (isUpdate)
+                        emit SetObjectOffsetRequest(expectedTrackingRequestId, trackingId, uid, owner, offset, angleOffset);
+                    else
+                        emit RemoveObjectRequest(expectedTrackingRequestId, trackingId, uid, owner);
+                    return true;
+                }
+
+                if (functionName == "syncdelay")
+                {
+                    const QString robot = textParameter(paramList[0]).trimmed().toLower();
+                    const int delayMs = integerParameter(paramList[1], 0, 86400000, "Sync delay duration");
+                    static const QRegularExpression robotId(QStringLiteral(R"(^robot\d+$)"));
+                    if (!robotId.match(robot).hasMatch())
+                        throw GScriptEvaluationError("syncDelay requires an explicit robot ID such as robot0.");
+                    gcodeOrder++;
+                    beginDeviceRequest(robot, QString("G04 P%1 SYNC").arg(delayMs), delayMs + 5000);
+                    return true;
+                }
+
                 if (functionName == "delay")
                 {
                     if (paramList.size() != 1) {
                         emit LogMessage("delay requires exactly one duration in milliseconds.");
-                        finishExecution(true, "Invalid delay parameters.", true);
+                        finishExecution(true, "Invalid delay parameters.", ExecutionState::Faulted);
                         return true;
                     }
 
@@ -2955,7 +2652,7 @@ bool GcodeScript::executeCurrentStatement()
                     else
                     {
                         int pos = subProName.indexOf("tracking") + 8;
-                        if (pos < subProName.count())
+                        if (pos < subProName.size())
                         {
                             valueS = subProName.mid(pos);
                         }
@@ -2996,8 +2693,6 @@ bool GcodeScript::executeCurrentStatement()
                     gcodeOrder++;
                     return true;
                 }
-
-                //QString funcName = "sendExternalMCU";
 
                 if (subProName == "send")
                 {
@@ -3056,8 +2751,6 @@ bool GcodeScript::executeCurrentStatement()
 
                         gcodeOrder = order + 1;
 
-                        //TransmitNextGcode();
-
                         return false;
                     }
                 }
@@ -3112,7 +2805,10 @@ bool GcodeScript::executeCurrentStatement()
 
                 if (vector.at(0) == '#')
                 {
-                    QVector3D val = getValueAsQVariant(vector).value<QVector3D>();
+                    const auto value = getValueAsQVariant(vector);
+                    if (value.userType() != qMetaTypeId<QVector3D>())
+                        throw GScriptEvaluationError("SYNC requires a three-component velocity vector.");
+                    const auto val = value.value<QVector3D>();
                     vector = QString("(%1, %2, %3)")
                             .arg(val.x())
                             .arg(val.y())
@@ -3228,44 +2924,6 @@ bool GcodeScript::executeCurrentStatement()
     return handleGCODE(transmitGcode);
 }
 
-void GcodeScript::processVARIABLE()
-{
-    QList<QChar> endCharList = {']', '=', '+', '-', '*', '/', '^', '%', ' ', '\n'};
-
-    QString varName = "";
-    bool isImporting = false;
-    QString newLine = "";
-
-    for (int i = 0; i < currentLine.length(); i++)
-    {
-        if (i < currentLine.length() && currentLine[i] == '#')
-            isImporting = true;
-        if (i < currentLine.length() - 1)
-        {
-            if (endCharList.contains(currentLine[i + 1]))
-            {
-                isImporting = false;
-                QVariant varValue = getValueAsQVariant(varName);
-
-            }
-            else if (currentLine[i + 1] == '(')
-            {
-                QString paraLine = currentLine.mid(i + 1, currentLine.indexOf(')') - i);
-                QStringList paras = paraLine.split(',');
-
-                processFUNCTION(varName, paras);
-            }
-        }
-
-        if (isImporting == true && i < currentLine.length())
-            varName += currentLine[i];
-        else if (i < currentLine.length())
-            newLine += currentLine[i];
-    }
-
-    currentLine = newLine;
-}
-
 QString GcodeScript::processFUNCTION(QString funcName, QStringList paras)
 {
     return "";
@@ -3297,7 +2955,7 @@ bool GcodeScript::handleIF(QList<QString> valuePairs, int i)
     else
         conditionStr = valuePairs.size() > i + 1 ? valuePairs[i + 1] : "";
 
-    bool conditionResult = finiteNumber(calculateExpressions(conditionStr), "IF condition") != 0;
+    bool conditionResult = finiteNumber(conditionNumber(calculateExpressions(conditionStr)), "IF condition") != 0;
     
     // Check if there's a single-line THEN statement
     QString statement;
@@ -3369,13 +3027,9 @@ bool GcodeScript::handleVARIABLE(QList<QString> valuePairs, int i)
         QString y = match.captured(2);
         QString z = match.captured(3);
 
-//        saveVariable(varName + ".X", calculateExpressions(x));
-//        saveVariable(varName + ".Y", calculateExpressions(y));
-
 
 
         if (!z.isEmpty()) {
-//            saveVariable(varName + ".Z", calculateExpressions(z));
             saveVariable(varName, QVector3D(calculateExpressions(x).toFloat(), calculateExpressions(y).toFloat(), calculateExpressions(z).toFloat()));
         }
         else
@@ -3478,266 +3132,10 @@ void GcodeScript::handleSENT_TO_DEVICE(QList<QString> valuePairs, int i)
     gcodeOrder++;
 }
 
-QString GcodeScript::calculateExpressions2(QString expression)
-{
-    expression.replace(" ", "");
-
-    int startIndex = 0;
-    while ((startIndex = expression.lastIndexOf("[", startIndex)) != -1) {
-        int endIndex = expression.indexOf("]", startIndex);
-        if (startIndex != -1 && endIndex != -1) {
-            QString subExpression = expression.mid(startIndex + 1, endIndex - startIndex - 1);
-            QString result = calculateExpressions(subExpression);
-            expression.replace(startIndex, endIndex - startIndex + 1, result);
-        }
-    }
-
-    startIndex = 0;
-    while ((startIndex = expression.lastIndexOf("(", startIndex)) != -1) {
-        int endIndex = expression.indexOf(")", startIndex);
-        if (startIndex != -1 && endIndex != -1) {
-            QString subExpression = expression.mid(startIndex + 1, endIndex - startIndex - 1);
-            QString result = calculateExpressions(subExpression);
-            expression.replace(startIndex, endIndex - startIndex + 1, result);
-        }
-    }
-
-    QStringList operators = {">=", "<=", "==", "!=", ">", "<", "*", "/", "%", "+", "-", "AND", "OR", "XOR"};
-
-    while (true) {
-        int operatorIndex = -1;
-        int operatorPosition = -1;
-
-        for (const QStringList &operatorGroup : {operators.mid(6, 3), operators.mid(9, 2), operators.mid(0, 6), operators.mid(11, 3)}) {
-            for (const QString &op : operatorGroup) {
-                QRegularExpression opRegex("\\b" + QRegularExpression::escape(op) + "\\b");
-                int index = expression.indexOf(opRegex);
-                if (index != -1 && (operatorPosition == -1 || index < operatorPosition)) {
-                    operatorPosition = index;
-                    operatorIndex = operators.indexOf(op);
-                }
-            }
-            if (operatorIndex > -1) {
-                break;
-            }
-        }
-
-        if (operatorIndex == -1) {
-            break;
-        }
-
-        QString value1S = expression.left(operatorPosition).trimmed();
-        QString value2S = expression.right(expression.size() - operatorPosition - operators[operatorIndex].size()).trimmed();
-
-        value1S = getValueAsString(value1S);
-        value2S = getValueAsString(value2S);
-
-        float value1 = value1S.toFloat();
-        float value2 = value2S.toFloat();
-        float result;
-
-        switch (operatorIndex) {
-            case 0: // ">="
-                result = value1 >= value2;
-                break;
-            case 1: // "<="
-                result = value1 <= value2;
-                break;
-            case 2: // "=="
-                if (value1S.startsWith("\"") && value1S.endsWith("\"")) {
-                    result = value1S == value2S;
-                } else {
-                    result = value1 == value2;
-                }
-                break;
-            case 3: // "!="
-                result = value1 != value2;
-                break;
-            case 4: // ">"
-                result = value1 > value2;
-                break;
-            case 5: // "<"
-                result = value1 < value2;
-                break;
-            case 6: // "*"
-                result = value1 * value2;
-                break;
-            case 7: // "/"
-                if (value2 != 0) {
-                    result = value1 / value2;
-                } else {
-                    result = 0;
-                }
-                break;
-            case 8: // "%"
-                if (value2 != 0) {
-                    result = static_cast<int>(value1) % static_cast<int>(value2);
-                } else {
-                    result = 0;
-                }
-                break;
-            case 9: // "+"
-                result = value1 + value2;
-                break;
-            case 10: // "-"
-                result = value1 - value2;
-                break;
-            case 11: // "AND"
-                result = value1 * value2;
-                result = (result > 0) ? 1 : 0;
-                break;
-            case 12: // "OR"
-                result = value1 + value2;
-                result = (result > 0) ? 1 : 0;
-                break;
-            case 13: // "XOR"
-                value1 = (value1 > 0) ? 1 : 0;
-                value2 = (value2 > 0) ? 1 : 0;
-                result = (value1 != value2) ? 1 : 0;
-                break;
-        }
-
-        QString resultString = QString::number(result);
-        expression.replace(0, expression.size(), resultString);
-    }
-
-    return expression;
-}
-
-
 QString GcodeScript::calculateExpressions(QString expression)
 {
-    expression = expression.trimmed();
-    if (expression.isEmpty())
-        throw GScriptEvaluationError("Expression is empty or has a missing operand.");
-    QStack<QChar> delimiters;
-    QChar expressionQuote;
-    for (const QChar ch : expression) {
-        if (!expressionQuote.isNull()) {
-            if (ch == expressionQuote) expressionQuote = QChar();
-            continue;
-        }
-        if (ch == '\'' || ch == '"') { expressionQuote = ch; continue; }
-        if (ch == '(' || ch == '[') delimiters.push(ch);
-        else if (ch == ')' || ch == ']') {
-            if (delimiters.isEmpty() || delimiters.pop() != (ch == ')' ? '(' : '['))
-                throw GScriptEvaluationError("Expression has mismatched delimiters.");
-        }
-    }
-    if (!delimiters.isEmpty() || !expressionQuote.isNull())
-        throw GScriptEvaluationError("Expression has an unclosed delimiter or string.");
-    // Split on the lowest-precedence top-level operator. Choosing the rightmost
-    // operator at each precedence makes subtraction/division left-associative.
-    // Parentheses, function arguments, quoted strings and brackets stay intact.
-    const QList<QStringList> precedence = {
-        {"OR", "||"}, {"XOR", "^^"}, {"AND", "&&"},
-        {"==", "!=", "<=", ">=", "EQ", "NE", "LE", "GE", "LT", "GT", "<", ">"},
-        {"+", "-"}, {"*", "/", "%"}, {"^"}
-    };
-    for (const auto& operators : precedence) {
-        int depth = 0, split = -1;
-        QChar quote;
-        QString operation;
-        for (int at = 0; at < expression.size(); ++at) {
-            const QChar ch = expression.at(at);
-            if (!quote.isNull()) { if (ch == quote) quote = QChar(); continue; }
-            if (ch == '\'' || ch == '"') { quote = ch; continue; }
-            if (ch == '(' || ch == '[') { ++depth; continue; }
-            if (ch == ')' || ch == ']') { --depth; continue; }
-            if (depth != 0) continue;
-            for (const QString& op : operators) {
-                if (expression.mid(at, op.size()).compare(op, Qt::CaseInsensitive) != 0) continue;
-                if (op.at(0).isLetter() &&
-                    (at == 0 || !expression.at(at - 1).isSpace() ||
-                     at + op.size() == expression.size() || !expression.at(at + op.size()).isSpace())) continue;
-                if ((op == "<" || op == ">") && expression.mid(at + 1, 1) == "=") continue;
-                const QString left = expression.left(at).trimmed();
-                if (left.isEmpty()) continue;
-                if ((op == "-" || op == "+") &&
-                    (QString("+-*/%^<>=,").contains(left.back()) ||
-                     ((left.back() == 'e' || left.back() == 'E') && left.size() > 1 && left.at(left.size() - 2).isDigit()))) continue;
-                split = at;
-                operation = op;
-                at += op.size() - 1;
-                break;
-            }
-            if (operation == "^") break; // Exponentiation is right-associative.
-        }
-        if (split < 0) continue;
-        QString left = calculateExpressions(expression.left(split));
-        // Boolean guards do not evaluate an unreachable right-hand expression.
-        if ((operation == "OR" || operation == "||") && finiteNumber(left, "OR") != 0)
-            return QStringLiteral("1");
-        if ((operation == "AND" || operation == "&&") && finiteNumber(left, "AND") == 0)
-            return QStringLiteral("0");
-        QString right = calculateExpressions(expression.mid(split + operation.size()));
-        bool leftNumeric = false, rightNumeric = false;
-        const double a = left.toDouble(&leftNumeric), b = right.toDouble(&rightNumeric);
-        const bool equality = operation == "==" || operation == "EQ" || operation == "!=" || operation == "NE";
-        if (!equality && (!leftNumeric || !rightNumeric || !std::isfinite(a) || !std::isfinite(b)))
-            throw GScriptEvaluationError(QString("Operator %1 requires finite numeric operands.").arg(operation));
-        const bool equal = leftNumeric && rightNumeric ? a == b : left == right;
-        double result = 0;
-        if (operation == "OR" || operation == "||") result = a != 0 || b != 0;
-        else if (operation == "XOR" || operation == "^^") result = (a != 0) != (b != 0);
-        else if (operation == "AND" || operation == "&&") result = a != 0 && b != 0;
-        else if (operation == "==" || operation == "EQ") result = equal;
-        else if (operation == "!=" || operation == "NE") result = !equal;
-        else if (operation == "<" || operation == "LT") result = a < b;
-        else if (operation == ">" || operation == "GT") result = a > b;
-        else if (operation == "<=" || operation == "LE") result = a <= b;
-        else if (operation == ">=" || operation == "GE") result = a >= b;
-        else if (operation == "+") result = a + b;
-        else if (operation == "-") result = a - b;
-        else if (operation == "*") result = a * b;
-        else if (operation == "/" || operation == "%") {
-            if (b == 0)
-                throw GScriptEvaluationError("Division or modulo by zero.");
-            result = operation == "/" ? a / b : std::fmod(a, b);
-        }
-        else if (operation == "^") result = std::pow(a, b);
-        if (!std::isfinite(result))
-            throw GScriptEvaluationError("Expression produced a non-finite result.");
-        return QString::number(result, 'g', 12);
-    }
-    // Atoms and fully enclosed groups are evaluated after binary operators.
-    if (expression.size() >= 2 &&
-        ((expression.front() == '"' && expression.back() == '"') ||
-         (expression.front() == '\'' && expression.back() == '\'')))
-    {
-        if (expression.indexOf(expression.front(), 1) != expression.size() - 1)
-            throw GScriptEvaluationError("Unexpected text after a string literal.");
-        return expression.mid(1, expression.size() - 2);
-    }
-    if (expression.size() >= 2 &&
-        ((expression.front() == '[' && expression.back() == ']') ||
-         (expression.front() == '(' && expression.back() == ')')))
-        return calculateExpressions(expression.mid(1, expression.size() - 2));
-    if (expression.startsWith('-') || expression.startsWith('+')) {
-        bool numeric = false;
-        expression.toDouble(&numeric);
-        if (!numeric) {
-            const double value = finiteNumber(calculateExpressions(expression.mid(1)), "Unary operator");
-            return QString::number(expression.startsWith('-') ? -value : value, 'g', 12);
-        }
-    }
-    bool numeric = false;
-    const double literal = expression.toDouble(&numeric);
-    if (numeric) {
-        if (!std::isfinite(literal))
-            throw GScriptEvaluationError("Numeric literal is not finite.");
-        return expression;
-    }
-    static const QRegularExpression atom("^(?:#[A-Za-z0-9_][A-Za-z0-9_.]*|[A-Za-z_][A-Za-z0-9_.]*)$");
-    static const QRegularExpression function("^#?[A-Za-z_][A-Za-z0-9_]*\\s*\\(.*\\)$");
-    if (!atom.match(expression).hasMatch() && !function.match(expression).hasMatch())
-        throw GScriptEvaluationError(QString("Malformed expression '%1'.").arg(expression));
-    const QString value = getValueAsString(expression);
-    bool valueNumeric = false;
-    const double resolved = value.toDouble(&valueNumeric);
-    if (valueNumeric && !std::isfinite(resolved))
-        throw GScriptEvaluationError("Variable or function resolved to a non-finite value.");
-    return value;
+    return GScriptExpression::evaluate(expression,
+                                       [this](const QString& value) { return getValueAsString(value); });
 }
 
 // Performance optimization: Build cache of line numbers for O(1) GOTO lookups
@@ -3766,101 +3164,12 @@ bool GcodeScript::handleGOTO_Optimized(int goID)
     
     auto it = lineNumberCache.find(goID);
     if (it != lineNumberCache.end()) {
+        if (it.value() <= gcodeOrder && forLoopStack.isEmpty() && whileLoopStack.isEmpty())
+            latchLiveSpeeds(it.value(), gcodeOrder);
         gcodeOrder = it.value();
         return false;
     }
     return false;  // Line not found
-}
-
-QString GcodeScript::getLeftWord(QString s, int pos)
-{
-    if (pos < 0)
-        return "0";
-
-    if (pos > s.length() - 1)
-        return "0";
-
-    QString word;
-
-    while (1)
-    {
-        if (s[pos] != ' ')
-        {
-            pos--;
-            if (pos < 0)
-            {
-                return "0";
-            }
-        }
-        else
-        {
-            break;
-        }
-    }
-
-    for (int index = pos; index >= 0; index--)
-    {
-        if (s[index] != ' ')
-        {
-            word.insert(0, s[index]);
-        }
-        else if (word.length() > 0)
-        {
-            break;
-        }
-    }
-
-    return word;
-}
-
-QString GcodeScript::getRightWord(QString s, int pos)
-{
-    if (pos < 0)
-        return "0";
-
-    if (pos > s.length() - 1)
-        return "0";
-
-    QString word;
-
-    while (1)
-    {
-        if (s[pos] != ' ')
-        {
-            pos++;
-            if (pos == s.length())
-            {
-                return "0";
-            }
-        }
-        else
-        {
-            break;
-        }
-    }
-
-    for (int index = pos + 1; index < s.length(); index++)
-    {
-        if (s[index] != ' ')
-        {
-            word += s[index];
-        }
-        else if (word.length() > 0)
-        {
-            break;
-        }
-    }
-
-    return word;
-}
-
-QString GcodeScript::deleteSpaces(QString s)
-{
-    while (s.indexOf(' ') > -1)
-    {
-        s.replace(" ", "");
-    }
-    return s;
 }
 
 QString GcodeScript::formatSpaces(QString s)
@@ -3887,25 +3196,17 @@ bool GcodeScript::handleJUMP(QList<QString> valuePairs, int i)
         preprocessGcodeScript();
     }
 
-    if (labelDefinitions.contains(label))
-    {
-        // Jump to the line after the label marker
-        gcodeOrder = labelDefinitions.value(label) + 1;
-        return false;
-    }
-    else
-    {
-        // Try rescanning once more in case script changed
+    if (!labelDefinitions.contains(label))
         preprocessGcodeScript();
-        if (labelDefinitions.contains(label))
-        {
-            gcodeOrder = labelDefinitions.value(label) + 1;
-            return false;
-        }
-        // Label not found: skip line
+    const int destination = labelDefinitions.value(label, -2) + 1;
+    if (destination < 0) {
         gcodeOrder++;
         return false;
     }
+    if (destination <= gcodeOrder && forLoopStack.isEmpty() && whileLoopStack.isEmpty())
+        latchLiveSpeeds(destination, gcodeOrder);
+    gcodeOrder = destination;
+    return false;
 }
 
 // Split a comma-separated argument list while respecting (), [], quotes
@@ -4015,7 +3316,7 @@ bool GcodeScript::variantToVector3D(const QVariant& value, QVector3D& outVec) co
         return parseVectorString(value.toString(), outVec);
     }
 
-    if (value.type() == QVariant::List) {
+    if (value.typeId() == QMetaType::QVariantList) {
         QVariantList list = value.toList();
         if (list.size() >= 3) {
             bool okX = false, okY = false, okZ = false;
@@ -4056,119 +3357,12 @@ bool GcodeScript::parseVectorString(const QString& text, QVector3D& outVec) cons
     return false;
 }
 
-// Advanced whitespace normalization for better performance and cleaner parsing
-QString GcodeScript::normalizeWhitespace(const QString& line)
-{
-    // Temporarily disabled - using simple processing instead
-    return line;
-}
-
 // Preprocess entire gcode script: collect all FUNCTION definitions for later lookup
 void GcodeScript::preprocessGcodeScript()
 {
-    functionDefinitions.clear();
-    labelDefinitions.clear();
-
-    for (int order = 0; order < gcodeList.size(); order++)
-    {
-        QString line = gcodeList[order].trimmed();
-        if (line.isEmpty() || line.startsWith(';'))
-            continue;
-
-        line = stripInlineComment(line).trimmed();
-
-        QStringList tokens = line.split(' ', Qt::SkipEmptyParts);
-        if (tokens.isEmpty())
-            continue;
-
-        QString firstToken = tokens[0].toUpper();
-        // Skip line numbers like N10
-        if (firstToken.startsWith("N") && firstToken.length() > 1)
-        {
-            if (tokens.size() > 1)
-                firstToken = tokens[1].toUpper();
-            else
-                continue;
-        }
-
-        if (firstToken == "FUNCTION")
-        {
-            // Derive function name and parameters similarly to handleFUNCTION
-            QString functionName;
-            QStringList parameters;
-
-            // Case 1: FUNCTION functionName or FUNCTION functionName(params)
-            if (tokens.size() >= 2)
-            {
-                functionName = tokens[1];
-                // Trim any parameter tail if present in the same token
-                int parIdx = functionName.indexOf('(');
-                if (parIdx != -1)
-                    functionName = functionName.left(parIdx).trimmed();
-            }
-
-            // Case 2: Parameters located elsewhere in the line
-            if (line.contains('('))
-            {
-                int openParen = line.indexOf('(');
-                int closeParen = line.lastIndexOf(')');
-                if (openParen != -1 && closeParen != -1 && closeParen > openParen)
-                {
-                    // If functionName not yet set with parentheses part, extract before '('
-                    if (functionName.isEmpty())
-                    {
-                        // Find token immediately before '('
-                        int nameEnd = openParen;
-                        int nameStart = line.lastIndexOf(' ', nameEnd - 1);
-                        if (nameStart == -1) nameStart = 0; else nameStart += 1;
-                        functionName = line.mid(nameStart, nameEnd - nameStart).trimmed();
-                    }
-
-                    QString paramStr = line.mid(openParen + 1, closeParen - openParen - 1).trimmed();
-                    if (!paramStr.isEmpty())
-                    {
-                        const QStringList paramTokens = splitArgsRespectingParens(paramStr);
-                        for (QString p : paramTokens)
-                        {
-                            p = p.trimmed();
-                            if (p.startsWith('#')) p = p.mid(1);
-                            if (!p.isEmpty()) parameters.append(p);
-                        }
-                    }
-                }
-            }
-
-            if (functionName.startsWith('#')) functionName = functionName.mid(1);
-            functionName = functionName.toUpper();
-
-            if (!functionName.isEmpty())
-            {
-                // find matching ENDFUNCTION line
-                int endLine = -1;
-                for (int i = order + 1; i < gcodeList.size(); ++i) {
-                    QString l = gcodeList[i].trimmed();
-                    if (l.startsWith(';')) continue;
-                    if (GScriptSyntax::command(GScriptSyntax::stripComment(l)) == "ENDFUNCTION") { endLine = i; break; }
-                }
-                SimpleFunctionDef newFunction(functionName, parameters, order, endLine);
-                functionDefinitions[functionName] = newFunction;
-            }
-        }
-        else if (firstToken == "LABEL")
-        {
-            // LABEL name
-            if (tokens.size() >= 2)
-            {
-                QString name = tokens[1].trimmed();
-                if (name.startsWith('#')) name = name.mid(1);
-                name = name.toUpper();
-                if (!name.isEmpty())
-                {
-                    labelDefinitions[name] = order;
-                }
-            }
-        }
-    }
+    auto index = GScriptProgramIndex::scan(gcodeList);
+    functionDefinitions = std::move(index.functions);
+    labelDefinitions = std::move(index.labels);
 }
 
 // Evaluate built-in math functions and supported helpers with full expression args
@@ -4188,38 +3382,16 @@ float GcodeScript::EvaluateFunctionToFloat(QString expression)
     if (!argsStr.trimmed().isEmpty())
         values = splitArgsRespectingParens(argsStr);
     const QString fname = functionName.toLower();
-    static const QHash<QString, QPair<int, int>> arities = {
-        {"sin", {1, 1}}, {"cos", {1, 1}}, {"tan", {1, 1}}, {"atan", {1, 1}},
-        {"atan2", {2, 2}}, {"sqrt", {1, 1}}, {"abs", {1, 1}}, {"round", {1, 1}},
-        {"floor", {1, 1}}, {"ceil", {1, 1}}, {"min", {2, 2}}, {"max", {2, 2}},
-        {"pow", {2, 2}}, {"log", {1, 1}}, {"log10", {1, 1}}, {"exp", {1, 1}},
-        {"cloudpointaddcalibration", {6, 8}}, {"cloudpointtransformx", {3, 4}},
-        {"cloudpointtransformy", {3, 4}}, {"cloudpointtransformz", {3, 4}},
-        {"cloudpointgetconfidence", {3, 4}}, {"cloudpointgeterror", {3, 4}},
-        {"cloudpointgetcount", {0, 0}}, {"cloudpointisvalid", {0, 0}},
-        {"cloudpointclear", {0, 0}}, {"cloudpointbuildgrid", {0, 1}},
-        {"cloudpointvalidate", {0, 1}}, {"cloudpointsave", {0, 1}},
-        {"cloudpointload", {0, 1}}, {"cloudpointexport", {0, 1}},
-        {"cloudpointimport", {0, 1}}, {"cloudpointremove", {1, 1}},
-        {"cloudpointupdate", {7, 8}}, {"cloudpointgetimagex", {1, 1}},
-        {"cloudpointgetimagey", {1, 1}}, {"cloudpointgetimagez", {1, 1}},
-        {"cloudpointgetrealx", {1, 1}}, {"cloudpointgetrealy", {1, 1}},
-        {"cloudpointgetrealz", {1, 1}}, {"cloudpointgetpointconfidence", {1, 1}},
-        {"cloudpointgetpointerror", {1, 1}}
-    };
-    if (!arities.contains(fname))
+    int minimum = 0, maximum = 0;
+    if (!GScriptFunctions::arity(fname, &minimum, &maximum))
         throw GScriptEvaluationError(QString("Unknown expression function '%1'.").arg(functionName));
-    const auto arity = arities.value(fname);
-    if (values.size() < arity.first || values.size() > arity.second)
+    if (values.size() < minimum || values.size() > maximum)
         throw GScriptEvaluationError(QString("Function %1 expects %2 to %3 arguments; received %4.")
-                                         .arg(functionName).arg(arity.first).arg(arity.second).arg(values.size()));
+                                         .arg(functionName).arg(minimum).arg(maximum).arg(values.size()));
     const int suppliedCount = values.size();
     for (int i = 0; i < suppliedCount; ++i) {
         values[i] = calculateExpressions(values.at(i).trimmed());
-        const bool textArgument = fname == "cloudpointsave" || fname == "cloudpointload" ||
-            fname == "cloudpointexport" || fname == "cloudpointimport" ||
-            (fname == "cloudpointaddcalibration" && i == 7);
-        if (!textArgument) {
+        if (!GScriptFunctions::isTextArgument(fname, i)) {
             const double number = finiteNumber(values[i], functionName);
             if (std::abs(number) > std::numeric_limits<float>::max())
                 throw GScriptEvaluationError(QString("Argument exceeds the numeric range of %1.").arg(functionName));
@@ -4228,65 +3400,10 @@ float GcodeScript::EvaluateFunctionToFloat(QString expression)
     values.append("0");
     values.append("0");
 
-    if (fname == "sin") return sin((values[0].toFloat()/180) * M_PI);
-    if (fname == "cos") return cos((values[0].toFloat()/180) * M_PI);
-    if (fname == "tan") return tan((values[0].toFloat()/180) * M_PI);
-    if (fname == "atan") return atan(values[0].toFloat()) * 180 / M_PI;
-    if (fname == "atan2") return atan2(values[0].toFloat(), values.at(1).toFloat()) * 180 / M_PI;
-    if (fname == "sqrt") return sqrt(values[0].toFloat());
-    if (fname == "abs") return fabs(values[0].toFloat());
-    if (fname == "round") return round(values[0].toFloat());
-    if (fname == "floor") return floor(values[0].toFloat());
-    if (fname == "ceil") return ceil(values[0].toFloat());
-    if (fname == "min") return qMin(values[0].toFloat(), values[1].toFloat());
-    if (fname == "max") return qMax(values[0].toFloat(), values[1].toFloat());
-    if (fname == "pow") return pow(values[0].toFloat(), values[1].toFloat());
-    if (fname == "log") return log(values[0].toFloat());
-    if (fname == "log10") return log10(values[0].toFloat());
-    if (fname == "exp") return exp(values[0].toFloat());
-
-    // Cloud mapping helpers: mirror existing GetResultOfMathFunction support
-    if (fname == "cloudpointaddcalibration")
-        return cloudPointAddCalibration(values[0].toFloat(), values[1].toFloat(), values[2].toFloat(), values[3].toFloat(), values[4].toFloat(), values[5].toFloat(), suppliedCount>6?values[6].toFloat():1.0f, suppliedCount>7?values[7]:"");
-    if (fname == "cloudpointtransformx")
-        return cloudPointTransformX(values[0].toFloat(), values[1].toFloat(), values[2].toFloat(), suppliedCount>3?values[3].toInt():1);
-    if (fname == "cloudpointtransformy")
-        return cloudPointTransformY(values[0].toFloat(), values[1].toFloat(), values[2].toFloat(), suppliedCount>3?values[3].toInt():1);
-    if (fname == "cloudpointtransformz")
-        return cloudPointTransformZ(values[0].toFloat(), values[1].toFloat(), values[2].toFloat(), suppliedCount>3?values[3].toInt():1);
-    if (fname == "cloudpointgetconfidence")
-        return cloudPointGetConfidence(values[0].toFloat(), values[1].toFloat(), values[2].toFloat(), suppliedCount>3?values[3].toInt():1);
-    if (fname == "cloudpointgeterror")
-        return cloudPointGetError(values[0].toFloat(), values[1].toFloat(), values[2].toFloat(), suppliedCount>3?values[3].toInt():1);
-    if (fname == "cloudpointgetcount") return cloudPointGetCount();
-    if (fname == "cloudpointisvalid") return cloudPointIsValid();
-    if (fname == "cloudpointclear") return cloudPointClear();
-    if (fname == "cloudpointbuildgrid") return cloudPointBuildGrid(suppliedCount>0?values[0].toFloat():10.0f);
-    if (fname == "cloudpointvalidate") return cloudPointValidate(suppliedCount>0?values[0].toFloat():0.2f);
-    if (fname == "cloudpointsave") return cloudPointSave(suppliedCount>0?values[0]:"");
-    if (fname == "cloudpointload") return cloudPointLoad(suppliedCount>0?values[0]:"");
-    if (fname == "cloudpointexport") return cloudPointExport(suppliedCount>0?values[0]:"CloudMapping");
-    if (fname == "cloudpointimport") return cloudPointImport(suppliedCount>0?values[0]:"CloudMapping");
-    if (fname == "cloudpointremove") return cloudPointRemove(values[0].toInt());
-    if (fname == "cloudpointupdate") return cloudPointUpdate(values[0].toInt(), values[1].toFloat(), values[2].toFloat(), values[3].toFloat(), values[4].toFloat(), values[5].toFloat(), values[6].toFloat(), suppliedCount>7?values[7].toFloat():1.0f);
-    if (fname == "cloudpointgetimagex") return cloudPointGetImageX(values[0].toInt());
-    if (fname == "cloudpointgetimagey") return cloudPointGetImageY(values[0].toInt());
-    if (fname == "cloudpointgetimagez") return cloudPointGetImageZ(values[0].toInt());
-    if (fname == "cloudpointgetrealx") return cloudPointGetRealX(values[0].toInt());
-    if (fname == "cloudpointgetrealy") return cloudPointGetRealY(values[0].toInt());
-    if (fname == "cloudpointgetrealz") return cloudPointGetRealZ(values[0].toInt());
-    if (fname == "cloudpointgetpointconfidence") return cloudPointGetPointConfidence(values[0].toInt());
-    if (fname == "cloudpointgetpointerror") return cloudPointGetPointError(values[0].toInt());
-
-    return NULL_NUMBER;
-}
-
-bool GcodeScript::isNotNegative(QString s)
-{
-    bool isNumeric = false;
-    s.toDouble(&isNumeric);
-
-    return !isNumeric;
+    float result = 0.0f;
+    if (GScriptFunctions::evaluateMath(fname, values, &result))
+        return result;
+    return m_cloudPoint->evaluate(ProjectName, fname, values, suppliedCount);
 }
 
 QString GcodeScript::getValueAsString(QString name)
@@ -4394,7 +3511,6 @@ QVariant GcodeScript::getValueAsQVariant(QString key)
         }
     }
     key = key.replace("#", "");
-//    name = name.replace("_", ".");
 
     QString fullName = key;
 
@@ -4403,27 +3519,8 @@ QVariant GcodeScript::getValueAsQVariant(QString key)
     return VariableManager::instance().getVarScoped(ProjectName, fullName);
 }
 
-void GcodeScript::updateVariables(QString str)
-{
-    QStringList pairs = str.split(';');
-
-    foreach(QString pair, pairs)
-    {
-        QStringList map = pair.split("=");
-
-        if (map.count() != 2)
-        {
-            continue;
-        }
-
-        saveVariable(map[0], map[1]);
-
-    }
-}
-
 void GcodeScript::saveVariable(QString name, QString value)
 {
-//    name = name.replace("_", ".");
 
     name = cleanedVarName(name);
     if (!name.contains('.') && !callStack.isEmpty() && callStack.top().locals.contains(name)) {
@@ -4535,7 +3632,7 @@ bool GcodeScript::handleELIF(QList<QString> valuePairs, int i)
         conditionStr = currentLine.mid(elifPos + 4).trimmed();
     else
         conditionStr = valuePairs.size() > i + 1 ? valuePairs[i + 1] : "";
-    bool conditionResult = finiteNumber(calculateExpressions(conditionStr), "ELIF condition") != 0;
+    bool conditionResult = finiteNumber(conditionNumber(calculateExpressions(conditionStr)), "ELIF condition") != 0;
     
     // Single-line THEN statement extraction
     QString statement;
@@ -4641,34 +3738,13 @@ bool GcodeScript::handleENDIF(QList<QString> valuePairs, int i)
 void GcodeScript::skipToNextConditional()
 {
     int nestedLevel = 1;
-    int originalOrder = gcodeOrder;
     
     for (int i = gcodeOrder + 1; i < gcodeList.size(); i++)
     {
-        QString line = gcodeList[i].trimmed();
-        if (line.isEmpty() || line.startsWith(";"))
-            continue;
-            
-        QStringList tokens = line.split(' ', Qt::SkipEmptyParts);
-        if (tokens.isEmpty())
-            continue;
-            
-        QString firstToken = tokens[0].toUpper();
-        
-        // Skip line numbers (N10, N20, etc.)
-        if (firstToken.startsWith("N") && firstToken.length() > 1)
-        {
-            if (tokens.size() > 1)
-            {
-                firstToken = tokens[1].toUpper();
-            }
-            else
-            {
-                continue;
-            }
-        }
-        
-        if (firstToken == "IF")
+        const QString line = GScriptSyntax::withoutLineNumber(
+            GScriptSyntax::stripComment(gcodeList.at(i)));
+        const QString firstToken = GScriptSyntax::command(line);
+        if (firstToken == "IF" && GScriptSyntax::inlineStatement(line).isEmpty())
         {
             nestedLevel++;
         }
@@ -4792,6 +3868,8 @@ bool GcodeScript::handleFOR(QList<QString> valuePairs, int i)
             if (shouldRun)
             {
                 // Set initial counter value and start first iteration
+                if (forLoopStack.size() == 1 && whileLoopStack.isEmpty())
+                    latchLiveSpeeds(gcodeOrder, endForLine);
                 saveVariable(counterVar, QString::number(startValue));
 
                 gcodeOrder++;
@@ -4844,6 +3922,8 @@ bool GcodeScript::handleENDFOR(QList<QString> valuePairs, int i)
         if (continueLoop)
         {
             // Continue loop - update counter variable and jump back to start
+            if (forLoopStack.size() == 1 && whileLoopStack.isEmpty())
+                latchLiveSpeeds(currentLoop.startLine, currentLoop.endForLine);
             saveVariable(currentLoop.counterVar, QString::number(currentLoop.currentValue));
             forLoopStack.top() = currentLoop; // Update the stack
 
@@ -4897,6 +3977,8 @@ bool GcodeScript::executeForLoopIteration()
     if (currentLoop.type == FOREACH_FOR)
     {
         // Set loop variable to current object index
+        if (forLoopStack.size() == 1 && whileLoopStack.isEmpty())
+            latchLiveSpeeds(currentLoop.startLine, currentLoop.endForLine);
         saveVariable(currentLoop.counterVar, QString::number(currentLoop.currentIndex));
         
         // Set convenience variables for current object
@@ -4965,19 +4047,6 @@ int GcodeScript::findEndForLine(int startLine)
     return -1; // ENDFOR not found
 }
 
-void GcodeScript::skipToEndFor()
-{
-    int endForLine = findEndForLine(gcodeOrder);
-    if (endForLine != -1)
-    {
-        gcodeOrder = endForLine;
-    }
-    else
-    {
-        gcodeOrder = gcodeList.size();
-    }
-}
-
 bool GcodeScript::handleWHILE(QList<QString> valuePairs, int i)
 {
     Q_UNUSED(valuePairs)
@@ -4996,7 +4065,7 @@ bool GcodeScript::handleWHILE(QList<QString> valuePairs, int i)
     }
 
     const QString condition = match.captured(1).trimmed();
-    const bool conditionResult = finiteNumber(calculateExpressions(condition), "WHILE condition") != 0.0;
+    const bool conditionResult = finiteNumber(conditionNumber(calculateExpressions(condition)), "WHILE condition") != 0;
     const bool sameLoop = !whileLoopStack.isEmpty() &&
                           whileLoopStack.top().startLine == gcodeOrder;
     if (!conditionResult) {
@@ -5017,6 +4086,8 @@ bool GcodeScript::handleWHILE(QList<QString> valuePairs, int i)
         whileLoopStack.top().condition = condition;
         whileLoopStack.top().endWhileLine = endLine;
     }
+    if (whileLoopStack.size() == 1 && forLoopStack.isEmpty())
+        latchLiveSpeeds(gcodeOrder, endLine);
     gcodeOrder++;
     return false;
 }
@@ -5625,58 +4696,4 @@ QString GcodeScript::parseFunctionCall(QString line, QStringList& arguments)
 
     // Not a function call
     return "";
-}
-
-// Missing function implementations
-
-// ======== OBJECT MANAGEMENT FUNCTIONS IMPLEMENTATION ========
-
-float GcodeScript::setObjectPickedByIndex(QString resultListName, int resultIndex)
-{
-    if (resultListName.isEmpty() || resultIndex < 0) {
-        return 0.0f;
-    }
-    
-    // Validate result list
-    QVariant countVar = getValueAsQVariant(resultListName + ".Count");
-    int count = countVar.toInt();
-    if (resultIndex >= count) {
-        return 0.0f;
-    }
-    
-    // Get UID from result list (GetObjectsInArea result)
-    QString uidVarName = resultListName + "." + QString::number(resultIndex) + ".UID";
-    QVariant uidVar = getValueAsQVariant(uidVarName);
-    int uid = uidVar.toInt();
-    
-    if (uid <= 0) {
-        return 0.0f; // Invalid UID
-    }
-    
-    // Send UID-based command for accurate tracking
-    QString cmd = QString("SetObjectPickedByUID=Objects,%1").arg(uid);
-    emit ChangeExternalVariable(cmd);
-    
-    return 1.0f; // Success
-}
-
-float GcodeScript::getObjectIndex(QString listName, int uid)
-{
-    if (listName.isEmpty() || uid < 0) {
-        return -1.0f; // Invalid parameters
-    }
-    
-    QVariant countVar = getValueAsQVariant(listName + ".Count");
-    int count = countVar.toInt();
-    
-    for (int i = 0; i < count; i++) {
-        QString uidVarName = listName + "." + QString::number(i) + ".UID";
-        QVariant objUidVar = getValueAsQVariant(uidVarName);
-        
-        if (objUidVar.toInt() == uid) {
-            return static_cast<float>(i); // Return index
-        }
-    }
-    
-    return -1.0f; // Object not found
 }

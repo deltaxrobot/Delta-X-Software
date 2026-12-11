@@ -1,8 +1,17 @@
 #include "xcammanager.h"
+#include <QDebug>
+#ifdef DELTA_X_ARAVIS
+#include "xcamaravis.h"
+#else
+#include "xcambasler.h"
+#include "xcamhik.h"
+using namespace Pylon;
+#endif
 
 XCamManager::XCamManager(QObject* parent)
     : QObject(parent)
 {
+#ifndef DELTA_X_ARAVIS
     pylonRuntimeAvailable = loadRuntimeLibraries(
         { QStringLiteral("GCBase_MD_VC141_v3_1_Basler_pylon"),
           QStringLiteral("PylonBase_v9"),
@@ -27,6 +36,7 @@ XCamManager::XCamManager(QObject* parent)
         { QStringLiteral("MvCameraControl") },
         hikRuntimeLibraries, hikRuntimeError);
 
+#endif
     qInfo() << RuntimeStatus();
 }
 
@@ -39,6 +49,7 @@ XCamManager::~XCamManager()
     }
     CameraList.clear();
     CurrentCamera = nullptr;
+#ifndef DELTA_X_ARAVIS
     if (pylonInitialized) {
         try {
             PylonTerminate();
@@ -48,6 +59,7 @@ XCamManager::~XCamManager()
     }
     unloadRuntimeLibraries(hikRuntimeLibraries);
     unloadRuntimeLibraries(pylonRuntimeLibraries);
+#endif
 }
 
 QStringList XCamManager::FindCameraList()
@@ -57,6 +69,9 @@ QStringList XCamManager::FindCameraList()
     qDeleteAll(CameraList);
     CameraList.clear();
     CurrentCamera = nullptr;
+#ifdef DELTA_X_ARAVIS
+    return discoverGigECameras(CameraList);
+#else
     QStringList cameraList;
 
     if (pylonRuntimeAvailable && pylonInitialized)
@@ -65,8 +80,10 @@ QStringList XCamManager::FindCameraList()
         cameraList += FindHIKCameraList();
 
     return cameraList;
+#endif
 }
 
+#ifndef DELTA_X_ARAVIS
 QStringList XCamManager::FindBaslerCameraList()
 {
     QStringList baslerDeviceQStringList;
@@ -177,6 +194,8 @@ QStringList XCamManager::FindHIKCameraList()
     return HIKCameraDeviceQStringList;
 }
 
+#endif
+
 int XCamManager::Height()
 {
     return CurrentCamera ? CurrentCamera->height : 0;
@@ -268,7 +287,11 @@ QString XCamManager::getStringFromUnsignedChar(unsigned char *str)
 
 bool XCamManager::HasAnyBackend() const
 {
+#ifdef DELTA_X_ARAVIS
+    return true; // The plugin loader resolved the Aravis shared library.
+#else
     return IsBaslerBackendAvailable() || IsHikBackendAvailable();
+#endif
 }
 
 bool XCamManager::IsBaslerBackendAvailable() const
@@ -283,6 +306,9 @@ bool XCamManager::IsHikBackendAvailable() const
 
 QString XCamManager::RuntimeStatus() const
 {
+#ifdef DELTA_X_ARAVIS
+    return QStringLiteral("GigE Vision: ready (Aravis)");
+#else
     const QString basler = IsBaslerBackendAvailable()
         ? QStringLiteral("Basler GigE/USB3: ready")
         : QStringLiteral("Basler GigE/USB3: unavailable (%1)")
@@ -296,6 +322,7 @@ QString XCamManager::RuntimeStatus() const
                        ? QStringLiteral("MVS runtime is not installed")
                        : hikRuntimeError);
     return basler + QStringLiteral("\n") + hik;
+#endif
 }
 
 bool XCamManager::loadRuntimeLibraries(const QStringList& libraryNames,

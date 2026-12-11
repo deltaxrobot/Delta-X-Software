@@ -26,6 +26,7 @@ struct PluginManager::Entry
 {
     PluginDescriptor descriptor;
     std::unique_ptr<QPluginLoader> loader;
+    std::unique_ptr<QObject> projectInstance;
     QObject* root = nullptr;
     DeltaXPlugin* legacy = nullptr;
     DeltaXPluginV2* modern = nullptr;
@@ -217,6 +218,19 @@ void PluginManager::loadFromDirectories(const QStringList& directories)
         }
 
         QObject* root = loader->instance();
+        // Qt shares the loader root for all open projects. Stateful providers
+        // can opt into an independent panel, worker and signal source per project.
+        std::unique_ptr<QObject> projectInstance;
+        if (DeltaXPluginContract::pluginMetadata(loaderMetadata)
+                .value(QStringLiteral("instanceScope")).toString() == QStringLiteral("project")) {
+            projectInstance.reset(root ? root->metaObject()->newInstance() : nullptr);
+            if (!projectInstance) {
+                loader->unload();
+                reject(descriptor, QStringLiteral("Project-scoped plugin needs an invokable default constructor"));
+                continue;
+            }
+            root = projectInstance.get();
+        }
         DeltaXPlugin* legacy = qobject_cast<DeltaXPlugin*>(root);
         DeltaXPluginV2* modern = qobject_cast<DeltaXPluginV2*>(root);
         DeltaXPluginV3* v3 = qobject_cast<DeltaXPluginV3*>(root);
@@ -224,6 +238,7 @@ void PluginManager::loadFromDirectories(const QStringList& directories)
             !legacy) {
             const QString error = QStringLiteral(
                 "plugin does not implement the DeltaXPlugin v1 interface");
+            projectInstance.reset();
             loader->unload();
             reject(descriptor, error);
             continue;
@@ -232,6 +247,7 @@ void PluginManager::loadFromDirectories(const QStringList& directories)
             !modern) {
             const QString error = QStringLiteral(
                 "plugin does not implement the DeltaXPluginV2 interface");
+            projectInstance.reset();
             loader->unload();
             reject(descriptor, error);
             continue;
@@ -240,6 +256,7 @@ void PluginManager::loadFromDirectories(const QStringList& directories)
             !v3) {
             const QString error = QStringLiteral(
                 "plugin does not implement the DeltaXPluginV3 interface");
+            projectInstance.reset();
             loader->unload();
             reject(descriptor, error);
             continue;
@@ -347,6 +364,7 @@ void PluginManager::loadFromDirectories(const QStringList& directories)
                 "plugin contract method raised an unknown exception");
         }
         if (!runtimeError.isEmpty()) {
+            projectInstance.reset();
             loader->unload();
             reject(descriptor, runtimeError);
             continue;
@@ -357,6 +375,7 @@ void PluginManager::loadFromDirectories(const QStringList& directories)
         auto entry = std::make_unique<Entry>();
         entry->descriptor = descriptor;
         entry->loader = std::move(loader);
+        entry->projectInstance = std::move(projectInstance);
         entry->root = root;
         entry->legacy = legacy;
         entry->modern = modern;
@@ -407,6 +426,7 @@ bool PluginManager::shutdown()
         entry->devices = nullptr;
         entry->services = nullptr;
         entry->context.reset();
+        entry->projectInstance.reset();
 
         const bool unloaded = !entry->loader->isLoaded() || entry->loader->unload();
         for (PluginDescriptor& descriptor : m_descriptors) {

@@ -60,3 +60,12 @@ token.txt
 
 # Separate auxiliary repository; keep local changes out of this project index.
 script-example/calib/smartphone/
+
+# Runtime and build logs, session output and local tool state.
+logs/
+*.log
+mylog*.txt
+output/
+.claude/
+.hallmark/
+.playwright-cli/

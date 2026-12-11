@@ -1,4 +1,5 @@
 #include "DeviceSimulatorWindow.h"
+#include "ConveyorProtocol.h"
 
 #include <ScurveInterpolator.h>
 
@@ -26,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace {
 QDoubleSpinBox *createAxisSpinBox(double minValue, double maxValue, double value, int decimals = 2)
@@ -514,6 +516,19 @@ QGroupBox *DeviceSimulatorWindow::createMotionStateGroup()
     m_conveyorPositionSpin = createAxisSpinBox(-1000000.0, 1000000.0, m_conveyorState.position, 3);
     m_conveyorSpeedSpin = createAxisSpinBox(-50000.0, 50000.0, m_conveyorState.speed, 3);
     m_conveyorRunningCheck = new QCheckBox("Conveyor running");
+    m_conveyorProfile = new QComboBox();
+    m_conveyorProfile->addItem("X Conveyor", ConveyorProtocol::XConveyor);
+    m_conveyorProfile->addItem("Desktop Conveyor", ConveyorProtocol::Desktop);
+    m_conveyorProfile->addItem("Conveyor Hub X", ConveyorProtocol::Hub);
+    m_conveyorMode = 3;
+    connect(m_conveyorProfile, &QComboBox::currentIndexChanged, this, [this] {
+        m_conveyorMode = m_conveyorProfile->currentData().toInt() == ConveyorProtocol::XConveyor ? 3 : 0;
+        m_conveyorMoveReply = {};
+        m_conveyorPositionInterrupted = false;
+        m_conveyorReportTimer.stop();
+        m_conveyorRunningCheck->setChecked(false);
+        m_conveyorPositionSpin->setValue(0.0);
+    });
 
     m_encoderPositionSpin = createAxisSpinBox(-1000000.0, 1000000.0, m_encoderState.position, 3);
     m_encoderSpeedSpin = createAxisSpinBox(-50000.0, 50000.0, m_encoderState.speed, 3);
@@ -525,6 +540,7 @@ QGroupBox *DeviceSimulatorWindow::createMotionStateGroup()
     m_sliderSpeedSpin = createAxisSpinBox(-50000.0, 50000.0, m_sliderState.speed, 3);
     m_sliderRunningCheck = new QCheckBox("Slider running");
 
+    layout->addRow("Conveyor type", m_conveyorProfile);
     layout->addRow("Conveyor position", m_conveyorPositionSpin);
     layout->addRow("Conveyor speed", m_conveyorSpeedSpin);
     layout->addRow(m_conveyorRunningCheck);
@@ -538,6 +554,10 @@ QGroupBox *DeviceSimulatorWindow::createMotionStateGroup()
 
     auto *resetMotionButton = new QPushButton("Reset Linear State");
     connect(resetMotionButton, &QPushButton::clicked, this, [this]() {
+        m_conveyorMoveReply = {};
+        m_conveyorPositionInterrupted = false;
+        m_conveyorEncoderOrigin = 0.0;
+        m_conveyorLastReportPosition = 0.0;
         m_conveyorPositionSpin->setValue(0.0);
         m_encoderPositionSpin->setValue(0.0);
         m_sliderPositionSpin->setValue(0.0);
@@ -740,7 +760,9 @@ void DeviceSimulatorWindow::scheduleRobotCompletion(const RobotSimState &targetS
     }
 
     appendLog(QString("[robot] executing \"%1\" for %2 ms before Ok").arg(command).arg(delayMs));
+    ++m_robotMovesInProgress;
     QTimer::singleShot(delayMs, this, [this, targetState, respond, command]() {
+        --m_robotMovesInProgress;
         applyRobotState(targetState);
         appendLog(QString("[robot] completed \"%1\"").arg(command));
         respond(QStringLiteral("Ok"));
@@ -823,13 +845,24 @@ void DeviceSimulatorWindow::updateSimulation()
     const double stepSeconds = 0.1;
 
     if (m_conveyorRunningCheck->isChecked()) {
-        m_conveyorPositionSpin->setValue(m_conveyorPositionSpin->value() + (m_conveyorSpeedSpin->value() * stepSeconds));
+        const double start = m_conveyorPositionSpin->value();
+        if (m_conveyorMoveReply) {
+            const double remaining = m_conveyorTarget - start;
+            const double step = m_conveyorActiveMoveSpeed * stepSeconds;
+            m_conveyorPositionSpin->setValue(start + qBound(-step, remaining, step));
+        } else {
+            m_conveyorPositionSpin->setValue(start + m_conveyorSpeedSpin->value() * stepSeconds);
+        }
+        if (m_encoderFollowConveyorCheck->isChecked())
+            m_encoderPositionSpin->setValue(m_encoderPositionSpin->value() + m_conveyorPositionSpin->value() - start);
+        if (m_conveyorMoveReply && qAbs(m_conveyorPositionSpin->value() - m_conveyorTarget) < 0.0005) {
+            auto reply = std::exchange(m_conveyorMoveReply, {});
+            m_conveyorRunningCheck->setChecked(false);
+            reply(QStringLiteral("Ok"));
+        }
     }
 
-    if (m_encoderFollowConveyorCheck->isChecked()) {
-        if (m_encoderPositionSpin->value() != m_conveyorPositionSpin->value())
-            m_encoderPositionSpin->setValue(m_conveyorPositionSpin->value());
-    } else if (m_encoderRunningCheck->isChecked()) {
+    if (!m_encoderFollowConveyorCheck->isChecked() && m_encoderRunningCheck->isChecked()) {
         m_encoderPositionSpin->setValue(m_encoderPositionSpin->value() + (m_encoderSpeedSpin->value() * stepSeconds));
     }
 
@@ -853,6 +886,20 @@ void DeviceSimulatorWindow::handleRobotCommand(const QString &command, ResponseS
     }
     if (upper == "POSITION" || upper == "M114") {
         respond(formatRobotPosition());
+        return;
+    }
+    if (upper == "DELTASTATE") {
+        // Firmware answers at once, even while a move runs.
+        respond(m_robotMovesInProgress > 0 ? QStringLiteral("Running") : QStringLiteral("Free"));
+        return;
+    }
+    if (upper == "POSITIONOFFSET") {
+        // Firmware replies X,Y,Z minus the tool offset. The simulator has no
+        // tool offset, so this is the current XYZ in the commanded frame.
+        respond(QString("%1,%2,%3")
+                    .arg(m_robotXSpin->value(), 0, 'f', 3)
+                    .arg(m_robotYSpin->value(), 0, 'f', 3)
+                    .arg(m_robotZSpin->value(), 0, 'f', 3));
         return;
     }
     if (upper == "G28" || upper == "M85") {
@@ -961,63 +1008,109 @@ void DeviceSimulatorWindow::handleRobotCommand(const QString &command, ResponseS
 
 void DeviceSimulatorWindow::handleConveyorCommand(const QString &command, ResponseSender respond)
 {
-    const QString normalized = command.trimmed();
-    const QString upper = normalized.toUpper();
-    const QStringList tokens = normalized.split(' ', Qt::SkipEmptyParts);
+    const auto words = command.simplified().split(' ');
+    const QString code = words.value(0);
+    const QString option = words.value(1);
+    const int profile = m_conveyorProfile->currentData().toInt();
+    const bool xConveyor = profile == ConveyorProtocol::XConveyor;
+    const QString ok = QStringLiteral("Ok");
 
-    if (upper.startsWith("M310")) {
-        if (tokens.size() >= 2) {
-            const int mode = tokens.at(1).toInt();
-            m_conveyorRunningCheck->setChecked(mode != 0);
+    if (xConveyor && code == "IsXConveyor") {
+        respond(QStringLiteral("YesXConveyor"));
+    } else if (xConveyor && code == "FirmwareVersion") {
+        respond(QStringLiteral("FirmwareVersion:1.1.3"));
+    } else if (code == "M310") {
+        bool valid = false;
+        const int mode = option.toInt(&valid);
+        if (!valid || mode < 0 || mode > (xConveyor ? 3 : 1))
+            return;
+        if (m_conveyorMode != mode) {
+            m_conveyorMode = mode;
+            m_conveyorRunningCheck->setChecked(false);
+            m_conveyorMoveReply = {};
+            m_conveyorPositionInterrupted = false;
+            if (xConveyor)
+                m_conveyorPositionSpin->setValue(0.0);
         }
-        respond(QStringLiteral("Ok"));
-        return;
-    }
-
-    if (upper.startsWith("M311")) {
-        if (tokens.size() >= 2)
-            m_conveyorSpeedSpin->setValue(tokens.at(1).toDouble());
-        m_conveyorRunningCheck->setChecked(!qFuzzyIsNull(m_conveyorSpeedSpin->value()));
-        respond(QStringLiteral("Ok"));
-        return;
-    }
-
-    if (upper.startsWith("M312")) {
-        if (tokens.size() >= 2) {
-            const double targetPosition = m_conveyorPositionSpin->value() + tokens.at(1).toDouble();
-            const int delayMs = calculateLinearMoveDurationMs(m_conveyorPositionSpin->value(),
-                                                              targetPosition,
-                                                              m_conveyorSpeedSpin->value());
-            scheduleLinearCompletion(m_conveyorPositionSpin,
-                                     m_conveyorRunningCheck,
-                                     targetPosition,
-                                     delayMs,
-                                     QStringLiteral("conveyor"),
-                                     normalized,
-                                     respond);
+        respond(ok);
+    } else if (code == "M311") {
+        if (!xConveyor || m_conveyorMode == 2) {
+            m_conveyorSpeedSpin->setValue(option.toDouble());
+            m_conveyorRunningCheck->setChecked(!qFuzzyIsNull(m_conveyorSpeedSpin->value()));
+        }
+        respond(ok);
+    } else if (code == "M313") {
+        m_conveyorMoveSpeed = qAbs(option.toDouble());
+        respond(ok);
+    } else if (code == "M312") {
+        if (m_conveyorMoveReply || (xConveyor && (m_conveyorMode != 1 || m_conveyorPositionInterrupted)))
+            return;
+        const double position = m_conveyorPositionSpin->value();
+        const double target = (xConveyor ? 0.0 : position) + option.toDouble();
+        m_conveyorTarget = qBound(m_conveyorPositionSpin->minimum(), std::round(target * 1000.0) / 1000.0,
+                                  m_conveyorPositionSpin->maximum());
+        if (qAbs(position - m_conveyorTarget) < 0.0005) {
+            respond(ok);
+        } else {
+            m_conveyorActiveMoveSpeed = m_conveyorMoveSpeed;
+            m_conveyorMoveReply = std::move(respond);
+            m_conveyorRunningCheck->setChecked(true);
+        }
+    } else if (xConveyor && code == "M315") {
+        if (option.isEmpty()) {
+            respond(QStringLiteral("M:%1 S:%2 R:%3")
+                        .arg(m_conveyorMode).arg(m_conveyorPulsesPerMm).arg(m_conveyorReversed));
             return;
         }
-        respond(QStringLiteral("Ok"));
-        return;
+        if (option == "P" && m_conveyorMoveReply) {
+            m_conveyorMoveReply = {};
+            m_conveyorPositionInterrupted = true;
+            m_conveyorRunningCheck->setChecked(false);
+        } else if (option.startsWith('S') && option.mid(1).toDouble() > 0) {
+            m_conveyorPulsesPerMm = option.mid(1).toDouble();
+        } else if (option == "R0" || option == "R1") {
+            m_conveyorReversed = option == "R1";
+        }
+        respond(ok);
+    } else if (xConveyor && code == "M316") {
+        const int mode = option.toInt();
+        if (mode >= 0 && mode <= 2) {
+            m_conveyorEncoderMode = mode;
+            m_conveyorEncoderOrigin = m_conveyorLastReportPosition =
+                m_encoderPositionSpin->value();
+        }
+        respond(ok);
+    } else if (xConveyor && code == "M317") {
+        const auto report = [this, respond] {
+            const double position = m_encoderPositionSpin->value();
+            const double reference = m_conveyorEncoderMode == 1 ? m_conveyorLastReportPosition
+                                                               : m_conveyorEncoderOrigin;
+            if (m_conveyorEncoderMode < 2)
+                respond(QStringLiteral("P0:%1").arg(position - reference, 0, 'f', 2));
+            m_conveyorLastReportPosition = position;
+        };
+        if (option.isEmpty()) {
+            report();
+        } else if (option == "R") {
+            m_conveyorEncoderOrigin = m_conveyorLastReportPosition = m_encoderPositionSpin->value();
+            respond(ok);
+        } else if (option.startsWith('T')) {
+            m_conveyorReportTimer.stop();
+            m_conveyorReportTimer.disconnect(this);
+            const int interval = option.mid(1).toInt();
+            respond(ok);
+            if (interval >= 50 && interval <= 65535) {
+                connect(&m_conveyorReportTimer, &QTimer::timeout, this, report);
+                m_conveyorReportTimer.start(interval);
+            }
+        }
+    } else if (xConveyor && code == "M314") {
+        respond(ok);
+    } else if (!xConveyor && code == "M422") {
+        respond(formatEncoderResponse(option.mid(1).toInt(), m_conveyorPositionSpin->value()));
+    } else {
+        respond(xConveyor ? QStringLiteral("Unknown:Gcode!") : ok);
     }
-
-    if (upper.startsWith("M313")) {
-        if (tokens.size() >= 2)
-            m_conveyorSpeedSpin->setValue(tokens.at(1).toDouble());
-        m_conveyorRunningCheck->setChecked(false);
-        respond(QStringLiteral("Ok"));
-        return;
-    }
-
-    QRegularExpression regex("^M422\\s+C(\\d+)$", QRegularExpression::CaseInsensitiveOption);
-    const QRegularExpressionMatch match = regex.match(normalized);
-    if (match.hasMatch()) {
-        const int channel = match.captured(1).toInt();
-        respond(formatEncoderResponse(channel, m_conveyorPositionSpin->value()));
-        return;
-    }
-
-    respond(QStringLiteral("Ok"));
 }
 
 void DeviceSimulatorWindow::handleEncoderCommand(const QString &command, ResponseSender respond)

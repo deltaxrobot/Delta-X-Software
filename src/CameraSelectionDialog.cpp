@@ -1,5 +1,6 @@
 #include "CameraSelectionDialog.h"
 #include "UiTheme.h"
+#include "UsbCameraDiscovery.h"
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDebug>
@@ -10,10 +11,6 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <algorithm>
-#ifdef Q_OS_WIN
-#include <windows.h>
-#include <dshow.h>
-#endif
 #if defined(Q_OS_MACOS) && QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
 #include <QPermissions>
 #endif
@@ -25,72 +22,10 @@ enum CameraItemRole {
     CameraIdRole = Qt::UserRole,
     CameraNameRole,
     CameraDetailsRole,
-    CameraDeviceIdRole
+    CameraDeviceIdRole,
+    CameraBackendApiRole
 };
 
-struct NativeCameraInfo {
-    QString name;
-    QString deviceId;
-};
-
-#ifdef Q_OS_WIN
-QList<NativeCameraInfo> directShowVideoInputs()
-{
-    QList<NativeCameraInfo> devices;
-    const HRESULT initializeResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    const bool uninitialize = initializeResult == S_OK || initializeResult == S_FALSE;
-    if (FAILED(initializeResult) && initializeResult != RPC_E_CHANGED_MODE)
-        return devices;
-
-    ICreateDevEnum* deviceEnumerator = nullptr;
-    IEnumMoniker* monikerEnumerator = nullptr;
-    if (SUCCEEDED(CoCreateInstance(CLSID_SystemDeviceEnum, nullptr, CLSCTX_INPROC_SERVER,
-                                   IID_ICreateDevEnum,
-                                   reinterpret_cast<void**>(&deviceEnumerator))) &&
-        deviceEnumerator &&
-        deviceEnumerator->CreateClassEnumerator(CLSID_VideoInputDeviceCategory,
-                                                &monikerEnumerator, 0) == S_OK &&
-        monikerEnumerator) {
-        IMoniker* moniker = nullptr;
-        while (monikerEnumerator->Next(1, &moniker, nullptr) == S_OK) {
-            NativeCameraInfo info;
-            IPropertyBag* properties = nullptr;
-            if (SUCCEEDED(moniker->BindToStorage(nullptr, nullptr, IID_IPropertyBag,
-                                                 reinterpret_cast<void**>(&properties))) &&
-                properties) {
-                auto readString = [properties](const wchar_t* key) {
-                    VARIANT value; VariantInit(&value);
-                    QString result;
-                    if (SUCCEEDED(properties->Read(key, &value, nullptr)) && value.vt == VT_BSTR)
-                        result = QString::fromWCharArray(value.bstrVal).trimmed();
-                    VariantClear(&value);
-                    return result;
-                };
-                info.name = readString(L"FriendlyName");
-                info.deviceId = readString(L"DevicePath");
-                properties->Release();
-            }
-            if (info.deviceId.isEmpty()) {
-                IBindCtx* context = nullptr;
-                LPOLESTR displayName = nullptr;
-                if (SUCCEEDED(CreateBindCtx(0, &context)) && context) {
-                    if (SUCCEEDED(moniker->GetDisplayName(context, nullptr, &displayName)) && displayName) {
-                        info.deviceId = QString::fromWCharArray(displayName);
-                        CoTaskMemFree(displayName);
-                    }
-                    context->Release();
-                }
-            }
-            if (!info.name.isEmpty()) devices.append(info);
-            moniker->Release();
-        }
-    }
-    if (monikerEnumerator) monikerEnumerator->Release();
-    if (deviceEnumerator) deviceEnumerator->Release();
-    if (uninitialize) CoUninitialize();
-    return devices;
-}
-#endif
 
 QString compactDeviceIdentity(const QString& deviceId)
 {
@@ -107,7 +42,8 @@ QString compactDeviceIdentity(const QString& deviceId)
             deviceId.toUtf8(), QCryptographicHash::Sha256).toHex().left(8)).toUpper());
 }
 
-QString cameraTransport(const QString& name, const QString& deviceId)
+// Only the OpenCV listing uses it; macOS lists cameras through Qt Multimedia.
+[[maybe_unused]] QString cameraTransport(const QString& name, const QString& deviceId)
 {
     const QString identity = (name + QLatin1Char(' ') + deviceId).toLower();
     if (identity.contains(QStringLiteral("virtual")) ||
@@ -171,7 +107,9 @@ CameraSelectionDialog::~CameraSelectionDialog()
 {
 }
 
-int CameraSelectionDialog::getCameraID(QWidget* parent, bool* ok)
+int CameraSelectionDialog::getCameraID(QWidget* parent, bool* ok, QString* deviceIdentity,
+                                       QString* name,int* backend,const QString& savedIdentity,
+                                       bool registering)
 {
 #if defined(Q_OS_MACOS) && QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
     const Qt::PermissionStatus permissionStatus = ensureCameraPermission(parent);
@@ -196,10 +134,25 @@ int CameraSelectionDialog::getCameraID(QWidget* parent, bool* ok)
     }
 #endif
 
-    CameraSelectionDialog dialog(parent);
+    CameraSelectionDialog dialog(parent, savedIdentity.isEmpty());
+    dialog.m_savedIdentity = savedIdentity;
+    dialog.m_registering = registering;
+    if (registering)
+        dialog.m_okButton->setText(tr("Add"));
     
-    int result = dialog.exec();
+    // Older slots and backends without direct identity-based opening still
+    // need a scan. The filtered result already represents the chosen camera.
+    if (!savedIdentity.isEmpty())
+        dialog.loadAvailableCameras();
+    const int result = savedIdentity.startsWith(QStringLiteral("webcam:")) && dialog.getSelectedCameraID() >= 0
+        ? QDialog::Accepted : dialog.exec();
     if (ok) *ok = (result == QDialog::Accepted);
+    if (result == QDialog::Accepted && dialog.m_cameraList->currentItem()) {
+        const auto* item = dialog.m_cameraList->currentItem();
+        if (deviceIdentity) *deviceIdentity = item->data(CameraDeviceIdRole).toString();
+        if (name) *name = item->data(CameraNameRole).toString();
+        if (backend) *backend = item->data(CameraBackendApiRole).toInt();
+    }
     
     return (result == QDialog::Accepted) ? dialog.getSelectedCameraID() : -1;
 }
@@ -207,7 +160,6 @@ int CameraSelectionDialog::getCameraID(QWidget* parent, bool* ok)
 void CameraSelectionDialog::loadAvailableCameras()
 {
     m_cameraList->clear();
-    m_availableCameras.clear();
     m_selectedCameraID = -1;
     m_okButton->setEnabled(false);
     m_refreshButton->setEnabled(false);
@@ -220,173 +172,113 @@ void CameraSelectionDialog::loadAvailableCameras()
 #else
     m_availableCameras = QCameraInfo::availableCameras();
 #endif
-    qDebug() << "Qt camera enumeration found" << m_availableCameras.size() << "camera(s)";
-#ifdef Q_OS_WIN
-    const QList<NativeCameraInfo> nativeCameras = directShowVideoInputs();
-    QSet<int> matchedNativeCameras;
-    qDebug() << "DirectShow enumeration found" << nativeCameras.size() << "camera source(s)";
-#endif
-    
-    // The selected ID is consumed by OpenCV, so enumerate verified OpenCV
-    // indices. Qt Multimedia device ordering is not guaranteed to match it.
-    constexpr int maxProbeIndices = 10;
-    int verifiedOrdinal = 0;
-    for (int i = 0; i < maxProbeIndices; ++i) {
-        cv::VideoCapture probe;
-        bool opened = false;
-        QString backendName;
-        try {
-#ifdef Q_OS_WIN
-            opened = probe.open(i, cv::CAP_MSMF);
-            backendName = opened ? QStringLiteral("Media Foundation") : QString();
-            if (!opened) {
-                probe.release();
-                opened = probe.open(i, cv::CAP_DSHOW);
-                if (opened)
-                    backendName = QStringLiteral("DirectShow");
-            }
-#else
-            opened = probe.open(i);
-            if (opened)
-                backendName = QStringLiteral("OpenCV");
-#endif
-        } catch (const cv::Exception& error) {
-            qWarning() << "USB/UVC camera probe failed for index" << i
-                       << ":" << error.what();
-            opened = false;
-        }
-        if (!opened)
+    int found = 0;
+    QString emptyStatus;
+#if defined(Q_OS_MACOS) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+    for (int i = 0; i < m_availableCameras.size(); ++i) {
+        const auto& device = m_availableCameras.at(i);
+        const auto identity = QString::fromUtf8(device.id());
+        if (identity.isEmpty() || (!m_savedIdentity.isEmpty() &&
+            !UsbCameraDiscovery::matchesSaved(m_savedIdentity, i, identity)))
             continue;
-        probe.set(cv::CAP_PROP_BUFFERSIZE, 1);
-        const int openedWidth = qRound(probe.get(cv::CAP_PROP_FRAME_WIDTH));
-        const int openedHeight = qRound(probe.get(cv::CAP_PROP_FRAME_HEIGHT));
-        const double openedFps = probe.get(cv::CAP_PROP_FPS);
-        probe.release();
-
-        QString description;
-        QString deviceId;
-        QString mode;
-        bool isDefault = false;
-        bool nativeIdentityUsed = false;
+        addCameraItem(i, device.description(), tr("macOS camera"), {}, {}, identity,
+                      device.isDefault());
+        ++found;
+    }
+    if (m_savedIdentity.startsWith(QStringLiteral("webcam-index:")))
+        emptyStatus = tr("This camera was saved by number. Add it again by name in Devices.");
+    else if (m_savedIdentity.isEmpty())
+        emptyStatus = tr("No cameras detected");
+    else
+        emptyStatus = tr("Saved camera not found. Reconnect it and refresh.");
+    const auto availableStatus = tr("%n camera(s) found", nullptr, found);
+#else
+    using UsbCameraDiscovery::Endpoint;
+    struct Candidate { Endpoint device; int api; };
+    QList<Candidate> candidates;
 #ifdef Q_OS_WIN
-        if (backendName == QStringLiteral("DirectShow") && i < nativeCameras.size()) {
-            description = nativeCameras.at(i).name;
-            deviceId = nativeCameras.at(i).deviceId;
-            matchedNativeCameras.insert(i);
-            nativeIdentityUsed = true;
-        }
-#endif
-        if (!nativeIdentityUsed && verifiedOrdinal < m_availableCameras.size()) {
-            const auto& camera = m_availableCameras.at(verifiedOrdinal);
-            description = camera.description();
+    for (const auto api : {cv::CAP_MSMF, cv::CAP_DSHOW})
+        for (const auto& device : UsbCameraDiscovery::enumerate(api))
+            candidates.append({device,api});
+#else
+    for (int i=0;i<10;++i) {
+        const auto media=m_availableCameras.value(i);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-            deviceId = QString::fromUtf8(camera.id());
-            isDefault = camera.isDefault();
-            QSize bestResolution;
-            qreal bestFps = 0;
-            for (const auto& format : camera.videoFormats()) {
-                const QSize resolution = format.resolution();
-                if (qint64(resolution.width()) * resolution.height() >
-                        qint64(bestResolution.width()) * bestResolution.height() ||
-                    (resolution == bestResolution && format.maxFrameRate() > bestFps)) {
-                    bestResolution = resolution;
-                    bestFps = format.maxFrameRate();
-                }
+        candidates.append({{i,media.description(),QString::fromUtf8(media.id())},cv::CAP_ANY});
+#else
+        candidates.append({{i,media.description(),media.deviceName()},cv::CAP_ANY});
+#endif
+    }
+#endif
+    QSet<QString> opened;
+    QList<Endpoint> unavailable;
+    for (const auto& candidate : candidates) {
+        const auto& device=candidate.device;
+        const auto key=UsbCameraDiscovery::identityKey(device.nativeId);
+        if (!m_savedIdentity.isEmpty() &&
+            !UsbCameraDiscovery::matchesSaved(m_savedIdentity,device.index,device.nativeId))
+            continue;
+        if (!key.isEmpty() && opened.contains(key))
+            continue;
+        const QString name=device.name.isEmpty() ? tr("USB Camera %1").arg(device.index) : device.name;
+        cv::VideoCapture probe;
+        QSize mode;
+        double fps=0;
+        bool ok=false;
+        try {
+            ok=probe.open(device.index,candidate.api);
+            if (ok) {
+                mode=QSize(qRound(probe.get(cv::CAP_PROP_FRAME_WIDTH)),
+                           qRound(probe.get(cv::CAP_PROP_FRAME_HEIGHT)));
+                fps=probe.get(cv::CAP_PROP_FPS);
             }
-            if (bestResolution.isValid())
-                mode = bestFps > 0
-                    ? QStringLiteral("up to %1 × %2 @ %3 fps")
-                          .arg(bestResolution.width()).arg(bestResolution.height())
-                          .arg(bestFps, 0, 'f', bestFps < 10 ? 1 : 0)
-                    : QStringLiteral("up to %1 × %2")
-                          .arg(bestResolution.width()).arg(bestResolution.height());
-#else
-            deviceId = camera.deviceName();
-            isDefault = camera == QCameraInfo::defaultCamera();
-#endif
+        } catch (const cv::Exception& error) {
+            qWarning() << "USB camera probe failed:" << name << candidate.api << error.what();
         }
-#ifdef Q_OS_WIN
-        if (description.isEmpty() && i < nativeCameras.size()) {
-            description = nativeCameras.at(i).name;
-            deviceId = nativeCameras.at(i).deviceId;
-            matchedNativeCameras.insert(i);
+        probe.release();
+        if (!ok) {
+            if (!key.isEmpty()) unavailable.append({device.index,name,device.nativeId});
+            continue;
         }
-#endif
-        ++verifiedOrdinal;
-        if (mode.isEmpty() && openedWidth > 0 && openedHeight > 0) {
-            mode = openedFps > 0
-                ? QStringLiteral("opens at %1 × %2 @ %3 fps")
-                      .arg(openedWidth).arg(openedHeight).arg(openedFps, 0, 'f', openedFps < 10 ? 1 : 0)
-                : QStringLiteral("opens at %1 × %2").arg(openedWidth).arg(openedHeight);
+        if (!key.isEmpty()) opened.insert(key);
+        QString backend;
+        if (candidate.api==cv::CAP_MSMF) backend=QStringLiteral("Media Foundation");
+        else if (candidate.api==cv::CAP_DSHOW) backend=QStringLiteral("DirectShow");
+        else backend=QStringLiteral("OpenCV");
+        QString sizeText;
+        if (mode.width()>0 && mode.height()>0) {
+            sizeText=tr("opens at %1 × %2").arg(mode.width()).arg(mode.height());
+            if (fps>0) sizeText+=tr(" @ %1 fps").arg(fps,0,'f',1);
         }
-        qDebug() << "Verified OpenCV camera option" << i << ":" << description
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-                 << deviceId;
-#else
-                 << deviceId;
-#endif
-        
-        if (description.trimmed().isEmpty())
-            description = tr("USB Camera %1").arg(i);
-        addCameraItem(i, description, cameraTransport(description, deviceId),
-                      backendName, mode, deviceId, isDefault);
+        addCameraItem(device.index,name,cameraTransport(name,device.nativeId),backend,sizeText,
+                      device.nativeId,false,true,candidate.api);
+        ++found;
         QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
-#ifndef Q_OS_WIN
-        if (!m_availableCameras.isEmpty() && verifiedOrdinal >= m_availableCameras.size())
-            break;
-#else
-        if (!nativeCameras.isEmpty() && i + 1 >= nativeCameras.size() &&
-            verifiedOrdinal >= m_availableCameras.size())
-            break;
-#endif
+    }
+    for (const auto& device : unavailable) {
+        const auto key=UsbCameraDiscovery::identityKey(device.nativeId);
+        if (opened.contains(key)) continue;
+        opened.insert(key);
+        addCameraItem(-1,device.name,cameraTransport(device.name,device.nativeId),
+                      {},{},device.nativeId,false,false);
     }
 
-    const int verifiedCount = verifiedOrdinal;
-#ifdef Q_OS_WIN
-    for (int i = 0; i < nativeCameras.size(); ++i) {
-        if (matchedNativeCameras.contains(i)) continue;
-        const auto& camera = nativeCameras.at(i);
-        addCameraItem(i, camera.name, cameraTransport(camera.name, camera.deviceId),
-                      tr("Unavailable to OpenCV"), {}, camera.deviceId, false, false, i);
-    }
-    const int detectedCount = nativeCameras.size();
-#else
-    for (int i = verifiedOrdinal; i < m_availableCameras.size(); ++i) {
-        const auto& camera = m_availableCameras.at(i);
-#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
-        const QString deviceId = QString::fromUtf8(camera.id());
-        const bool isDefault = camera.isDefault();
-#else
-        const QString deviceId = camera.deviceName();
-        const bool isDefault = camera == QCameraInfo::defaultCamera();
-#endif
-        const QString name = camera.description().trimmed().isEmpty()
-            ? tr("Camera device %1").arg(i + 1) : camera.description();
-        addCameraItem(-1, name, cameraTransport(name, deviceId),
-                      tr("Unavailable to OpenCV"), {}, deviceId, isDefault, false);
-    }
-    const int detectedCount = m_availableCameras.size();
+    emptyStatus = m_savedIdentity.isEmpty()
+        ? (unavailable.isEmpty() ? tr("No compatible USB/UVC camera was found")
+                                 : tr("No camera could be opened. Close other apps using the camera and refresh."))
+        : (unavailable.isEmpty() ? tr("This saved camera was not found. Check the USB port and refresh.")
+                                 : tr("The saved camera is present but could not be opened. Close other apps using it and refresh."));
+    const auto availableStatus = tr("%1 verified camera(s) available").arg(found);
 #endif
 
-    if (verifiedCount == 0) {
-        m_statusLabel->setText(detectedCount == 0
-            ? tr("No compatible USB/UVC camera was found")
-            : tr("%1 camera(s) detected by the operating system, but none can be opened")
-                  .arg(detectedCount));
-        UiTheme::setStatusRole(m_statusLabel, QStringLiteral("error"));
-        m_okButton->setEnabled(false);
-        m_refreshButton->setEnabled(true);
-        return;
-    }
-    
-    // Select first camera by default
-    if (m_cameraList->count() > 0) {
+    if (!found) {
+        m_statusLabel->setText(emptyStatus);
+        UiTheme::setStatusRole(m_statusLabel,QStringLiteral("error"));
+    } else {
         m_cameraList->setCurrentRow(0);
-        m_selectedCameraID = m_cameraList->item(0)->data(CameraIdRole).toInt();
-        m_statusLabel->setText(
-            tr("%1 verified camera(s) available")
-                .arg(verifiedCount));
-        UiTheme::setStatusRole(m_statusLabel, QStringLiteral("success"));
+        m_selectedCameraID=m_cameraList->item(0)->data(CameraIdRole).toInt();
+        m_statusLabel->setText(availableStatus);
+        UiTheme::setStatusRole(m_statusLabel,QStringLiteral("success"));
         m_okButton->setEnabled(true);
     }
     m_refreshButton->setEnabled(true);
@@ -394,11 +286,10 @@ void CameraSelectionDialog::loadAvailableCameras()
 
 void CameraSelectionDialog::addCameraItem(int cameraId, const QString& name,
     const QString& transport, const QString& backend, const QString& mode,
-    const QString& deviceId, bool isDefault, bool available, int insertAt)
+    const QString& deviceId, bool isDefault, bool available, int backendApi)
 {
     QStringList details{transport};
-    if (cameraId >= 0) details << tr("Camera %1").arg(cameraId);
-    else details << tr("Not available to the capture backend");
+    if (!available) details << tr("Not available to the capture backend");
     if (!mode.isEmpty()) details << mode;
     if (!backend.isEmpty()) details << backend;
     const QString identity = compactDeviceIdentity(deviceId);
@@ -414,18 +305,16 @@ void CameraSelectionDialog::addCameraItem(int cameraId, const QString& name,
     item->setData(CameraNameRole, name);
     item->setData(CameraDetailsRole, detailText);
     item->setData(CameraDeviceIdRole, deviceId);
+    item->setData(CameraBackendApiRole,backendApi);
     item->setSizeHint(QSize(0, 62));
-    item->setToolTip(tr("%1\nType: %2\nOpenCV camera ID: %3\nBackend: %4\nMode: %5\nDevice ID: %6")
+    item->setToolTip(tr("%1\nType: %2\nList index: %3\nBackend: %4\nMode: %5\nDevice ID: %6")
         .arg(name).arg(transport).arg(cameraIdText)
         .arg(backend.isEmpty() ? tr("Not reported") : backend)
         .arg(mode.isEmpty() ? tr("Not reported") : mode)
         .arg(deviceId.isEmpty() ? tr("Not reported") : deviceId));
     if (!available)
         item->setFlags(item->flags() & ~Qt::ItemIsEnabled & ~Qt::ItemIsSelectable);
-    if (insertAt >= 0 && insertAt <= m_cameraList->count())
-        m_cameraList->insertItem(insertAt, item);
-    else
-        m_cameraList->addItem(item);
+    m_cameraList->addItem(item);
 
     auto* row = new QWidget(m_cameraList);
     row->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -461,7 +350,7 @@ int CameraSelectionDialog::getSelectedCameraID() const
 
 void CameraSelectionDialog::onOkClicked()
 {
-    if (m_cameraList->currentItem()) {
+    if (m_cameraList->currentItem() && m_cameraList->currentItem()->flags().testFlag(Qt::ItemIsEnabled)) {
         m_selectedCameraID = m_cameraList->currentItem()->data(CameraIdRole).toInt();
         accept();
     }
@@ -475,12 +364,13 @@ void CameraSelectionDialog::onCancelClicked()
 
 void CameraSelectionDialog::onCameraItemClicked(QListWidgetItem* item)
 {
-    if (item) {
+    if (item && item->flags().testFlag(Qt::ItemIsEnabled)) {
         m_selectedCameraID = item->data(CameraIdRole).toInt();
         m_okButton->setEnabled(true);
         
         // Update status
-        m_statusLabel->setText(tr("Ready to connect: %1").arg(item->data(CameraNameRole).toString()));
+        m_statusLabel->setText((m_registering?tr("Ready to add: %1"):tr("Ready to connect: %1"))
+            .arg(item->data(CameraNameRole).toString()));
         UiTheme::setStatusRole(m_statusLabel, QStringLiteral("success"));
     }
 }

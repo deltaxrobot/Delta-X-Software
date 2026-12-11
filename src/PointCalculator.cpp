@@ -1,4 +1,5 @@
 #include "PointCalculator.h"
+#include "PlanarPointMap.h"
 #include "CalibrationMath.h"
 #include <QtMath>
 #include <cmath>
@@ -132,14 +133,10 @@ PointCalculator::PointTransformResult PointCalculator::transformPoint(const QPoi
 {
     PointTransformResult result;
     
-    try {
-        result.transformedPoint = transform.map(point);
-        result.isValid = true;
-    }
-    catch (const std::exception& e) {
-        result.errorMessage = QString("Point transformation failed: %1").arg(e.what());
-        result.isValid = false;
-    }
+    const auto mapped = PlanarPointMap::map(transform, point);
+    result.isValid = mapped.has_value();
+    if (mapped) result.transformedPoint = *mapped;
+    else result.errorMessage = QStringLiteral("Transform has no finite result at this point.");
     
     return result;
 }

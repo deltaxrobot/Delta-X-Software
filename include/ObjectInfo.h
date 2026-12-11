@@ -2,6 +2,8 @@
 #define OBJECTINFO_H
 
 #include <QVector3D>
+#include <QLineF>
+#include <QPolygonF>
 #include <QMetaType>
 #include <QString>
 #include <QtGlobal>
@@ -14,11 +16,19 @@ public:
     double width;
     double height;
     double angle;
+    bool angleKnown = true;   // Circles and near-square blobs have no reliable long axis.
+    bool angleDirected = false;  // Head/tail model. Check angleKnown before using A.
+    QLineF imageHeading;         // Tail to head, in processed pixels until XY mapping.
+    QString rejectionReason;     // Display-only diagnostic for an excluded observation.
+    QPolygonF imageCorners;       // Measured outline in processed image pixels, in perimeter order.
     double confidence;       // Detector confidence in [0, 1]
     QString label;           // Optional human-readable class name
     QString externalId;      // Optional detector-side identifier for diagnostics
     bool isPicked;  // Indicates if the object has been picked
     QVector3D offset;
+    QVector3D pickOffset;    // Script correction, separate from the observed pose
+    double pickAngleOffset = 0.0;
+    bool hidden = false;
     QString claimOwner;      // Worker/robot that currently owns this object
     qint64 claimExpiresAtMs; // UTC epoch milliseconds; 0 means not claimed
     qint64 claimExpiresAtMonotonicMs; // Internal monotonic deadline

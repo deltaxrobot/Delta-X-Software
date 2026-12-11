@@ -1,110 +1,68 @@
-#ifndef FORM_H
-#define FORM_H
+#pragma once
 
-#include <QWidget>
-#include <opencv2/core/core.hpp>
-#include <opencv2/imgproc/imgproc.hpp>
-#include <opencv2/highgui/highgui.hpp>
-#include <opencv2/video/video.hpp>
-#include <opencv2/calib3d/calib3d.hpp>
-
-#include <pylon/PylonIncludes.h>
-#include <pylon/gige/BaslerGigECamera.h>
-
-#ifdef PYLON_WIN_BUILD
-#include <pylon/PylonGUI.h>
-#endif
-
-#include <MvCameraControl.h>
-
-#include "xcammanager.h"
-#include <QLabel>
-#include "ImageUnity.h"
-#include <qtimer.h>
-
-#include <QThread>
-#include <QSettings>
-
-#include <QMessageBox>
-#include <QThreadPool>
-#include <QElapsedTimer>
 #include "CameraReader.h"
+#include <QElapsedTimer>
+#include <QImage>
+#include <QPointer>
+#include <QSettings>
+#include <QWidget>
 
-namespace Ui {
-class Form;
-}
+class QDialog;
+class QLabel;
+class QTimer;
+namespace Ui { class Form; }
 
 class Form : public QWidget
 {
     Q_OBJECT
-
 public:
-    explicit Form(QWidget *parent = nullptr);
-    ~Form();
-
-    void LoadSettings(QSettings* setting);
-    void SaveSettings(QSettings* setting);
-    void GetMessageFromOtherModule(QString cmd);
+    explicit Form(QWidget* parent = nullptr);
+    ~Form() override;
+    void LoadSettings(QSettings* settings);
+    void SaveSettings(QSettings* settings);
+    void GetMessageFromOtherModule(QString) {}
     bool HasAvailableBackend() const;
     QString BackendStatus() const;
-
-    // ---- Camera variables -----
-
+    bool SelectCameraByName(const QString& name);
     CameraReader* CameraReaderWork;
 
-    QTimer* CameraDisplayUpdatingTimer;
-    QElapsedTimer ElapseTimer;
-
-    bool IsLastJobDone = true;
-    bool cameraConnected = false;
-
 public slots:
-    void GetEventFromUI();
-    void GetStateLastJob(bool state);
-    void TryToConnectCamera();
     void StopCapture();
-    void GetResultOfCameraConnecting(bool);
-    void GetImageToDisplay(QPixmap pixmap);
-    void GetCameraList(QStringList list);
+
 signals:
-    void EmitEventFromUI(QString cmd);
-    void CapturedImage(cv::Mat mat);
-    void RequestConnectCamera(int id);
+    void cameraConnectionChanged(bool connected, QString name);
+    void cameraListChanged(QStringList names);
+    void RequestConnectCamera(int index);
     void RequestDisconnectCamera();
-    void StartedCapture();
-    void RequestImage();
-    void UpdateResizeWidth(int newWidth);
-    void RequestExposureTime(int exposureUs);
     void RequestCameraList();
+    void RequestPreview();
+    void changeFeature(QString name, QVariant value);
 
-private slots:
-    void on_pbRefresh_clicked();
-
-    void on_pbConnectCamera_clicked();
-
-    void on_cbStream_toggled(bool checked);
-
-
-
-    void on_pbShotImage_clicked();
-
-    void on_pbShotVideo_clicked();
-    void intervalFunction();
-
-    void on_leExposureTime_returnPressed();
-
-    void on_leGain_returnPressed();
-
-    void on_leImageWidth_returnPressed();
-
-    void on_cbEnoughResize_toggled(bool checked);
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
 
 private:
-    Ui::Form *ui;
-
-    bool isStream = false;
-    QString cameraName = "None";
-    bool autoPlay = false;
+    void scan();
+    void receiveList(const QStringList& names);
+    void connectSelected();
+    void connectionResult(bool connected);
+    void requestFrame();
+    void receiveFrame(const QImage& frame);
+    void render(QLabel* display);
+    void refresh();
+    void setFeatures(const QVariantMap& features);
+    int targetIndex() const;
+    Ui::Form* ui;
+    QTimer* timer;
+    QElapsedTimer clock;
+    QImage image;
+    QPointer<QDialog> expanded;
+    QPointer<QLabel> largeDisplay;
+    QString target, activeName, restoreName, problem;
+    bool scanning = false, connecting = false, connected = false;
+    bool paused = false, inFlight = false, connectAfterScan = false;
+    int intervals = 0;
+    double measuredRate = 0;
 };
-
-#endif // FORM_H

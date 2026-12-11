@@ -1,5 +1,10 @@
 {
   "schemaVersion": 1,
+  "nsis": {
+    "version": "3.13",
+    "url": "https://downloads.sourceforge.net/project/nsis/NSIS%203/3.13/nsis-3.13.zip",
+    "sha256": "ba63dffc4410ee89193e1cb5a41989991bd77c61068da17e3156d136b7b0b3d8"
+  },
   "opencv": {
     "version": "4.11.0",
     "license": "Apache-2.0",
@@ -7,6 +12,12 @@
       "url": "https://github.com/opencv/opencv/releases/download/4.11.0/opencv-4.11.0-windows.exe",
       "sha256": "7c9d1c0b70db1b1952cc815252fced9a07f51267563cf3eaa1674d734c49b8e4",
       "worldVersion": "4110"
+    },
+    "macos": {
+      "url": "https://github.com/opencv/opencv/archive/refs/tags/4.11.0.tar.gz",
+      "sha256": "9a7c11f924eff5f8d8070e297b322ee68b9227e003fd600d4b8122198091665f",
+      "deploymentTarget": "13.0",
+      "architecture": "arm64"
     }
   },
   "qt": {

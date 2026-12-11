@@ -3,6 +3,8 @@
 #include "RobotWindow.h"
 #include "UiTheme.h"
 #include "ui_RobotWindow.h"
+#include "VisionPage.h"
+#include "ui_VisionPage.h"
 #include <QSplitter>
 #include <QScrollArea>
 #include <QStyleOption>
@@ -155,13 +157,13 @@ CloudPointToolController::CloudPointToolController(RobotWindow* parent)
     , m_loadButton(nullptr)
     , m_exportButton(nullptr)
     , m_importButton(nullptr)
+    , m_autoCollectButton(nullptr)
     , m_visualizeButton(nullptr)
     , m_statsButton(nullptr)
     , m_variableNameEdit(nullptr)
     , m_autoCollectCountSpinBox(nullptr)
     , m_autoCollectIntervalSpinBox(nullptr)
     , m_autoCollectRandomCheckBox(nullptr)
-    , m_autoCollectButton(nullptr)
 {
     // Connect mapper signals
     connect(m_mapper, &CloudPointMapper::mappingUpdated, this, &CloudPointToolController::onMappingUpdated);
@@ -502,12 +504,12 @@ QGroupBox* CloudPointToolController::createTestPointGroup()
     // Confidence and error display
     layout->addWidget(new QLabel("Confidence:"), 2, 0);
     m_testConfidenceLabel = new QLabel("---");
-    m_testConfidenceLabel->setStyleSheet("font-weight: bold;");
+    m_testConfidenceLabel->setProperty("textRole", "section");
     layout->addWidget(m_testConfidenceLabel, 2, 1);
     
     layout->addWidget(new QLabel("Error:"), 2, 2);
     m_testErrorLabel = new QLabel("---");
-    m_testErrorLabel->setStyleSheet("font-weight: bold;");
+    m_testErrorLabel->setProperty("textRole", "section");
     layout->addWidget(m_testErrorLabel, 2, 3);
     
     return group;
@@ -1130,13 +1132,6 @@ void CloudPointToolController::updateButtonStates()
 void CloudPointToolController::clearInputs()
 {
     // m_imageXEdit->clear(); // These are now input dialogs
-    // m_imageYEdit->clear();
-    // m_imageZEdit->clear();
-    // m_realXEdit->clear();
-    // m_realYEdit->clear();
-    // m_realZEdit->clear();
-    // m_confidenceSpinBox->setValue(1.0);
-    // m_labelEdit->clear();
 }
 
 bool CloudPointToolController::validateAllInputs()
@@ -1155,8 +1150,8 @@ bool CloudPointToolController::validateCoordinateInput(QLineEdit* edit, const QS
         return false;
     }
     
-    bool ok;
-    float value = text.toFloat(&ok);
+    bool ok = false;
+    text.toFloat(&ok);
     if (!ok) {
         showError(QString("%1 must be a valid number").arg(fieldName));
         return false;
@@ -1270,16 +1265,7 @@ void CloudPointToolController::loadInputsFromTableSelection()
 {
     int currentRow = m_calibrationTable->currentRow();
     if (currentRow >= 0 && currentRow < m_mapper->getPointCount()) {
-        const CloudPointMapper::CalibrationPoint& point = m_mapper->getCalibrationPoint(currentRow);
-        
-        // setFormattedValue(m_imageXEdit, point.imageCoord.x()); // These are now input dialogs
-        // setFormattedValue(m_imageYEdit, point.imageCoord.y());
-        // setFormattedValue(m_imageZEdit, point.imageCoord.z());
-        // setFormattedValue(m_realXEdit, point.realCoord.x());
-        // setFormattedValue(m_realYEdit, point.realCoord.y());
-        // setFormattedValue(m_realZEdit, point.realCoord.z());
-        // m_confidenceSpinBox->setValue(point.confidence);
-        // m_labelEdit->setText(point.label);
+        // The point values are edited in input dialogs, not in fields here.
     }
 }
 
@@ -1330,7 +1316,6 @@ void CloudPointToolController::onTestInputChanged()
     if (okX && okY && !xText.isEmpty() && !yText.isEmpty() && m_mapper->getPointCount() >= 3) {
         // Optional: Auto-transform on input change
         // Uncomment the next line if you want this behavior
-        // transformTestPoint();
     }
 }
 
@@ -1347,11 +1332,6 @@ void CloudPointToolController::pasteCoordinates()
     if (parts.size() >= 6) {
         // Assume format: imageX, imageY, imageZ, realX, realY, realZ
         // m_imageXEdit->setText(parts[0]); // These are now input dialogs
-        // m_imageYEdit->setText(parts[1]);
-        // m_imageZEdit->setText(parts[2]);
-        // m_realXEdit->setText(parts[3]);
-        // m_realYEdit->setText(parts[4]);
-        // m_realZEdit->setText(parts[5]);
         showSuccess("Coordinates pasted successfully");
     } else {
         showError("Invalid clipboard format. Expected: imageX, imageY, imageZ, realX, realY, realZ");
@@ -1384,7 +1364,7 @@ void CloudPointToolController::getCurrentImagePosition()
     if (!m_parent) return;
     
     // Get current image position from ImageViewer
-    QPointF imagePos = m_parent->ui->gvImageViewer->GetPoint1();
+    QPointF imagePos = m_parent->m_visionPage->ui->gvImageViewer->GetPoint1();
     
     // Show image position in message box since we don't have input fields
     QString message = QString("Current Image Position:\nX: %1\nY: %2\nZ: 0.0")
@@ -1396,13 +1376,11 @@ void CloudPointToolController::getCurrentImagePosition()
 
 void CloudPointToolController::autoCollectPoints()
 {
-    // showInfo("Auto-collect functionality not yet implemented");
     qDebug() << "Auto-collect functionality not yet implemented";
 }
 
 void CloudPointToolController::generateGridVisualization()
 {
-    // showInfo("Grid visualization functionality not yet implemented");
     qDebug() << "Grid visualization functionality not yet implemented";
 }
 

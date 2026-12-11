@@ -1,98 +1,68 @@
-# Mouse robot control
+# Mouse control
 
-Connect and establish the position of the selected robot, then choose **Mouse
-control** in the Robot tab. The cell must be Ready with no pending commands.
-The selected robot remains exclusively reserved until the dialog closes and
-its committed motion, braking tail and profile reset have completed.
+1. Select the connected robot, then open **Manual control → Mouse**.
+2. The map shows the robot's reach seen from above: +X to the right, +Y up. The dot is the tool. The bar on the right shows Z, with the Z floor in red. The position above the map is in G-code coordinates. Points taught under **Geometry → Points** appear on the map with their names.
+3. Choose a mode above the map:
+   - **Follow**: the robot follows the pointer while you hold the button.
+   - **Place**: you set a target first, and the robot moves only when you press **Go**.
 
-- Hold the left button inside the pad and drag: right is +X, up is +Y.
-- While holding, wheel up/down changes Z by the configured step.
-- Release, lose window focus or press Esc to brake and stop.
-- After stopping, press again to establish a new cursor/robot origin.
+**Esc**, switching tabs or windows, changing robots and losing the connection stop the robot in both modes.
 
-On Windows, **Continuous mouse capture** is enabled by default. While holding,
-the cursor is hidden and raw relative mouse movement continues beyond the pad
-or screen edges. XY sensitivity defaults to 0.15 mm per raw mouse count;
-100 counts requests 15 mm independent of event batching. Physical mouse travel
-depends on the mouse DPI, not Windows pointer acceleration. Start with small
-movements and a low sensitivity when testing a different mouse.
+## Follow
 
-Uncheck continuous capture to use pad mode, also used on other platforms.
-In pad mode, sensitivity is mm per screen pixel and leaving the pad stops motion.
-Release and press again inside the pad to continue moving farther.
+Hold the left mouse button on the map. The tool goes to the point under the pointer and follows it while you hold. Release the button to stop.
 
-Wheel Z defaults to 1 mm per notch in both modes. The
-requested feed limit defaults to 100 mm/s (adjustable 10-150 mm/s). Actual
-speed depends on segment length, acceleration, jerk and communications.
+Hold the Z bar instead to move Z only: the tool keeps its X and Y and goes to the height under the pointer. Release to stop.
 
-## Motion behavior
+**Wheel Z** lets the scroll wheel change Z while you hold the map: up for +Z, down for −Z. It starts unchecked.
 
-The updated dialog identifies itself as **Adaptive follower v2**. It estimates
-mouse velocity, combines feed-forward with position-error catch-up, selects
-time-based segments and sends the next command near the end of the current one.
-It does not raise the existing F/A/J limits or discard accumulated displacement.
-Mapped mouse motion faster than the speed limit still creates lag; no host
-algorithm can remove that limit while preserving displacement.
+## Place
 
-Live prediction can aim up to 3 mm ahead, over at most 80 ms. It expires after
-80 ms without new input, then the robot settles to the accumulated mouse target
-within the firmware's minimum-move resolution. Stopping or reversing may
-temporarily overshoot; 3 mm is not a maximum physical overshoot or stop distance.
-Do not use live mouse prediction for precision dispensing at sharp corners.
+1. Click the map to set the target, shown as a dashed ring. Drag to adjust it. Nothing moves yet.
+   - A click near a taught point takes that point's X, Y and Z. Its name shows next to the target.
+   - Elsewhere, X and Y snap to the **Snap grid**, and Z stays as it was. The first target takes the tool's current Z.
+   - Hold **Alt** while clicking to place the target exactly under the pointer.
+2. Set Z with the scroll wheel over the map (no button needed), or click or drag on the Z bar.
+3. Press **Go** or **Enter**, or double-click the map, to move there. Double-clicking sets the target and moves in one step.
 
-Startup stops the application's legacy jogging loop, selects G90, and reads
-PositionOffset. Missing, malformed and non-finite positions are rejected.
-The controller then uses the shared [G-code motion engine](gcode-motion-engine.md).
-No firmware changes are required.
+While the robot moves, **Go** becomes **Stop**. Press it or **Esc** to halt the robot. The target stays, so you can press **Go** again.
 
-The mouse target accumulates input without the former 4 mm clamp or 200 ms
-expiry. Small residuals accumulate until the firmware's approximately 0.2 mm
-minimum move is reached. Hold until the remaining-distance display reaches
-the target; releasing cancels the unsent target.
+The target never leaves the reach. If it was set outside the reach or below the Z floor, it is moved to the nearest allowed point and the label says "limited".
 
-The host plans a short moving horizon (20 mm, not a total travel limit), uses forward/backward speed planning
-with A1500 J15000, and matches exit E to the next entry S when possible.
-At most two motion commands are dispatched without completion acknowledgements.
-The host aims to keep estimated committed time plus braking within 250 ms,
-reducing segment size at low speed. This is a scheduling estimate, not a
-measured or guaranteed stop time. One indivisible profile may exceed it.
-The dialog displays the queue depth and estimated motion/braking duration.
+## Reach and Z floor
 
-On a reversal that cannot preserve the committed velocity, the robot first
-brakes along the previous tangent, then approaches the new target. It can
-therefore briefly move in the old direction. On release or close, the already
-sent moves finish and an additional finite braking segment may be sent. The
-stream remains alive under the broker even after the dialog is destroyed.
-After a normal close, M205 S0 resets both modal edge speeds before unlocking
-the robot. G90 and the last F/A/J remain set; programs should set their profile.
+The robot never leaves its reach: a radius around the robot axis and a Z range. If you point outside the reach, the target stops at its edge and the status says so. The map is drawn in G-code coordinates: if the user origin has been moved, the circle moves with it.
 
-If the physical command queue empties, the next profile starts from zero rather
-than assuming the preceding nonzero velocity survived the gap. Firmware still
-pauses its step timer between commands; software look-ahead and pipelining do
-not establish hard real-time motion or prove physical smoothness.
+Built-in reach:
 
-## Faults and recovery
+| Model | Radius | Z range (robot coordinates) |
+| --- | --- | --- |
+| Delta X 2 | 160 mm | −450 to −235 mm |
+| Delta X 3 | 170 mm | −518 to −300 mm |
 
-Errors, timeouts, disconnects, safety preemption or leaving Ready stop further
-streaming. An uncertain in-flight stream locks that robot in the command broker
-so late Ok messages cannot acknowledge a new session. Stop/reset the controller
-to establish an empty controller queue, then restart the software and establish
-the robot position before resuming. The software does not reset hardware for you.
+Delta X 1 and Delta X S have no built-in reach. Enter **Reach radius**, **Lowest Z** and **Highest Z** under **Settings** before the first use. The robot cannot move with the mouse until a reach is set. These values are kept for each robot and model.
 
-This is not an emergency stop. Controller workspace checks still apply;
-acknowledged coordinates are commanded endpoints, not encoder measurements.
-The supported protocol baseline is [Delta X 3](robot-firmware-delta-x-3.md).
+## Settings
 
-## Verification
+| Setting | What it does |
+| --- | --- |
+| Z floor | Lowest Z for any mouse move, in G-code coordinates. Set it above the table, fixtures and parts. |
+| Wheel step | Z distance per wheel notch, 0.25–2 mm. The wheel stops at the Z floor and at the top of the reach. |
+| Snap grid | Grid for Place targets in X and Y, 0–50 mm. **Off** turns grid snapping off. Taught points still snap. |
+| Map rotation | Turns the map 0°, 90°, 180° or 270° counterclockwise, so it matches where you stand at the robot. The axis labels turn with it. |
 
-Run `python tools/run-tests.py --test mouse_jog --test control_plane`.
-Tests cover look-ahead, corner speeds, braking feasibility, fixed-path vertices,
-mouse displacement, sub-threshold accumulation, FIFO completion, asynchronous
-telemetry, errors/timeouts/disconnects, queue ownership, release/reversal and
-dialog destruction. A timed controller emulator checks streaming behavior,
-including a 120 mm mouse target across multiple planning horizons. An injected
-capture backend checks continuous input, capture failure and focus/Esc cleanup.
-Live-following regressions also cover moving straight/curved targets, velocity
-expiry, same-timestamp batches, final deceleration and stopping without releasing.
-Native Windows capture and cursor restoration still require an interactive test.
-Hardware smoothness, actual queue capacity and stop distance require measurement.
+All settings and the chosen mode are kept for each robot.
+
+**Speed** sets the highest speed of mouse moves (10–150 mm/s). A point far from the tool is reached at that speed.
+
+## Starting and stopping
+
+When the panel opens, it reads the robot's position (`PositionOffset`, then `Position`) to draw the tool. It sends nothing else until you hold the map in Follow mode or press **Go** in Place mode. Setting a target in Place mode sends nothing.
+
+Each move requests exclusive manual control, stops legacy jogging, selects G90 and reads the position again. The cell must be Ready. A missing or invalid position prevents motion.
+
+The [G-code motion engine](gcode-motion-engine.md) plans short moves toward the target. Delta X 2 receives one XYZ move at a time and confirms completion before the next move. Its G01 commands carry only XYZ and feed because the firmware interprets S on G01 as an end-effector command. Delta X 3 and Delta X S support up to two queued moves with explicit start and end speeds.
+
+When you release, press **Stop** or the tool reaches a Place target, the controller discards unsent motion and waits for the last committed move and any braking segment to finish. The panel then reads the stopped position.
+
+If communication fails, read the status under the map and resolve the connection or cell fault before retrying.

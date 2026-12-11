@@ -1,0 +1,2 @@
+// Windows resources for the CMake build. CMake fills in the icon path.
+IDI_ICON1 ICON "@DELTA_X_WINDOWS_ICON@"

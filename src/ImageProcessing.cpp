@@ -124,7 +124,6 @@ void ImageProcessing::GotImage(cv::Mat image)
     }
 
     cv::Mat mat = image.clone();
-//    qDebug() << "Image Thread id: " << QThread::currentThreadId();
 
     qDebug() << "In thread start: " << QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm:ss.zzz");
 

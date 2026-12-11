@@ -5,6 +5,7 @@
 #ifndef GCODE_SCRIPT
 #define GCODE_SCRIPT
 
+#include "GScriptProgramIndex.h"
 #include <QObject>
 #include "UnityTool.h"
 #include <QMap>
@@ -20,11 +21,13 @@
 #include <QVariant>
 #include <QRegularExpression>
 #include <QStack>
+#include <QSet>
 #include <atomic>
+#include <memory>
 #include "GScriptAnalyzer.h"
+#include "GScriptSyntax.h"
 
-// Forward declarations for cloud point mapping
-class CloudPointMapper;
+class GScriptCloudPoint;
 class SoftwareManager;
 
 class GcodeScript : public QObject
@@ -49,7 +52,8 @@ public:
         WaitingForCondition,
         Stopping,
         Completed,
-        Faulted
+        Faulted,
+        Failed
     };
     Q_ENUM(ExecutionState)
 
@@ -71,15 +75,22 @@ public:
     bool IsRunning();
     ExecutionState State() const;
     QList<GScriptDiagnostic> Validate(const QString& source) const;
+    std::optional<GScriptSyntax::LiveSpeed> liveSpeed(int line, const QString& source) const;
+    bool queueLiveSpeed(int line, const QString& source, quint64 run, double speed);
+    // Any operand from GScriptSyntax::liveOperands, addressed by its column.
+    std::optional<GScriptSyntax::LiveSpeed> liveValue(int line, const QString& source, int start) const;
+    bool queueLiveValue(int line, const QString& source, int start, quint64 run, double value);
 
 public slots:
     void ExecuteGcode(QString gcodes, int position);
     void GetResponse(QString deviceId, QString response);
+    void FailDeviceRequest(const QString& device, const QString& command, const QString& reason);
     void GetTrackingResponse(quint64 requestId, QString deviceId, QString response, QVariantMap result);
+    void GetDetectionList(quint64 requestId, quint64 frameId, QVariantMap result);
     void SendMsgToDevice(QString deviceId, QString msg);
     void TransmitNextGcode();
-    void ExecuteFunction(QString functionName, QStringList paras);
     void Stop();
+    void StopAfterCurrentCommand();
     void ReceivedGcode(QString gcode);
 
 signals:
@@ -98,12 +109,16 @@ signals:
     void DiagnosticsReady(QList<GScriptDiagnostic> diagnostics);
     void ExecutionStateChanged(GcodeScript::ExecutionState state, QString message);
     void ExecutionFinished(bool success, QString message);
+    // Literal values retuned during the run, for writing back into the source.
+    // Each entry: line (0-based), start, length, source (line text), text (new value).
+    void LiveValuesKept(QVariantList edits);
 
     void UpdateTrackingRequest(int id);
     void GetObjectsRequest(int trackingID, QString inAreaListName, float min, float max, bool isXDirection);
     void GetObjectsCorrelatedRequest(quint64 requestId, int trackingID, QString inAreaListName,
                                      float min, float max, bool isXDirection);
     void CaptureAndDetectRequest(quint64 requestId, int trackingId);
+    void DetectRequest(quint64 requestId, QString profile, bool allowTestMedia);
     void ClaimObjectRequest(int trackingID, QString resultName, QString owner,
                             float minX, float maxX, float minY, float maxY,
                             int typeFilter, int leaseMs);
@@ -115,6 +130,11 @@ signals:
                                       int typeFilter, int leaseMs);
     void ReleaseObjectCorrelatedRequest(quint64 requestId, int trackingID, int uid, QString owner);
     void CompleteObjectCorrelatedRequest(quint64 requestId, int trackingID, int uid, QString owner);
+    void ObjectsInRectangleRequest(quint64 requestId, int trackingID, double minX,
+                                   double maxX, double minY, double maxY, int typeFilter);
+    void SetObjectOffsetRequest(quint64 requestId, int trackingID, int uid, QString owner,
+                                QVector3D offset, double angle);
+    void RemoveObjectRequest(quint64 requestId, int trackingID, int uid, QString owner);
 
     void SendGcodeToDevice(QString deviceId, QString gcode);
 
@@ -253,6 +273,45 @@ private:
     mutable QReadWriteLock scriptMetadataLock;
     std::atomic_bool isRunning;
     std::atomic<ExecutionState> executionState{ExecutionState::Idle};
+    bool completedDeviceAction = false;
+    // Stop was pressed while a robot command was in flight: end the program
+    // when that command replies, so the robot stops at a known position.
+    bool stopAfterReply = false;
+
+    struct SpeedTarget {
+        QString source;
+        QString key;
+        GScriptSyntax::SpeedOperand operand;
+    };
+    mutable QMutex m_liveSpeedLock;
+    quint64 m_liveSpeedRun = 0;
+    QHash<int, QList<SpeedTarget>> m_speedTargets;
+    QSet<QString> m_positiveSpeeds;
+    QHash<QString, double> m_pendingSpeeds;
+    QHash<QString, double> m_liveSpeeds;
+    QHash<int, QString> m_speedLines;
+    // Jump cycles that cross each other or return to the same label form one
+    // group: one pass runs all of them, and only the back-edges to mainStart
+    // end that pass.
+    struct LiveCycleGroup {
+        int first = 0;
+        int last = 0;
+        int mainStart = -1;  // -1: no back-edge of the group is known to end the pass
+    };
+    struct LiveBody {
+        int first = 0;      // first body line
+        int end = 0;        // ENDFUNCTION / M99 line
+        QList<int> callers; // lines (in any scope) that call this body
+    };
+    QList<LiveBody> m_liveBodies;            // FUNCTION and O-subprogram bodies
+    QHash<int, int> m_lineBody;              // body line -> index in m_liveBodies
+    QHash<QString, QList<int>> m_keyLines;   // live value key -> lines that use it
+    QList<QPair<int, int>> m_backwardCycles;
+    QList<int> m_cycleGroupOf;               // parallel to m_backwardCycles
+    QList<LiveCycleGroup> m_cycleGroups;
+    void prepareLiveSpeeds(const QStringList& lines);
+    void latchLiveSpeeds(int firstLine, int lastLine);
+    const SpeedTarget* liveTarget(int line, const QString& source, int start) const;
 
     //......... Global values
 
@@ -310,8 +369,8 @@ private:
             : type(t), counterVar(var), startValue(start), endValue(end), stepValue(step), 
               currentValue(start), currentIndex(0), startLine(line), endForLine(-1) {}
         ForLoopState(ForLoopType t, QString var, QString list, int line)
-            : type(t), counterVar(var), listName(list), startValue(0), endValue(0), stepValue(1),
-              currentValue(0), currentIndex(0), startLine(line), endForLine(-1) {}
+            : type(t), counterVar(var), startValue(0), endValue(0), stepValue(1), currentValue(0),
+              listName(list), currentIndex(0), startLine(line), endForLine(-1) {}
     };
     
     QStack<ForLoopState> forLoopStack;  // Stack to handle nested FOR loops
@@ -386,6 +445,7 @@ private:
     quint64 pendingResponseToken = 0;   // Invalidate device-response timeouts when state changes
     quint64 executionGeneration = 0;   // Invalidate queued interpreter continuations across runs.
     quint64 expectedVisionRequestId = 0; // Exact camera request accepted by visionN.
+    QString pendingDetectionList;
     quint64 expectedTrackingRequestId = 0;
     QString pendingClaimResult;
     bool requireCorrelatedTrackingResponse = false;
@@ -399,16 +459,7 @@ private:
     QElapsedTimer pendingConditionTimer;
     
     // Simple function definition struct
-    struct SimpleFunctionDef {
-        QString name;
-        QStringList parameters;  // Parameter names (without #)
-        int startLine;
-        int endLine;             // Inclusive ENDFUNCTION line
-        
-        SimpleFunctionDef() : startLine(-1), endLine(-1) {}
-        SimpleFunctionDef(QString n, QStringList params, int line, int end = -1) 
-            : name(n), parameters(params), startLine(line), endLine(end) {}
-    };
+    using SimpleFunctionDef = GScriptFunctionDefinition;
     
     QMap<QString, SimpleFunctionDef> functionDefinitions; // function name -> definition
     QMap<QString, int> labelDefinitions; // LABEL name -> line index (start of label line)
@@ -418,16 +469,12 @@ private:
     void collapseGcodeLine();
     int findClosingBracket(int openIndex);
     void normalizeOperators();
-    void normalizeExpressionOperators(QString& expression);
     
     // Performance optimization methods
     void buildLineNumberCache();
     bool handleGOTO_Optimized(int goID);
-    QString normalizeWhitespace(const QString& line);
     void preprocessGcodeScript();  // Normalize entire script once
 
-    float GetResultOfMathFunction(QString expression);
-    bool isGlobalVariable(QString name);
     bool isConveyorGcode(QString gcode);
     bool isSlidingGcode(QString gcode);
     bool isEncoderGcode(QString gcode);
@@ -437,7 +484,6 @@ private:
     bool executeCurrentStatement();
     bool handleLoopControl(bool isContinue);
 
-    void processVARIABLE();
     QString processFUNCTION(QString funcName, QStringList paras);
     
     // Missing function declarations
@@ -449,7 +495,6 @@ private:
     void skipToNextConditional(); // Skip to next ELIF, ELSE, or ENDIF
     bool handleFOR(QList<QString> valuePairs, int i);
     bool handleENDFOR(QList<QString> valuePairs, int i);
-    void skipToEndFor();
     bool executeForLoopIteration(); // Execute next iteration of FOR loop
     int findEndForLine(int startLine); // Find matching ENDFOR line
     
@@ -484,7 +529,7 @@ private:
     void handleSENT_TO_DEVICE(QList<QString> valuePairs, int i);
     void setExecutionState(ExecutionState state, const QString& message = QString());
     void finishExecution(bool abortActiveMotion, const QString& reason = QString(),
-                         bool faulted = false);
+                         ExecutionState result = ExecutionState::Completed);
     void requestActiveDeviceStop(const QString& deviceId, const QString& msg);
     void startPendingResponseTimeout(const QString& deviceId, const QString& msg, int timeoutMs = 120000);
     bool beginDeviceRequest(const QString& deviceId, const QString& msg,
@@ -496,22 +541,15 @@ private:
     void pollPendingCondition();
 
     QString calculateExpressions(QString expression);
-    QString calculateExpressions2(QString expression);
-    QString getLeftWord(QString s, int pos);
-    QString getRightWord(QString s, int pos);
-    QString deleteSpaces(QString s);
     QString formatSpaces(QString s);
     
     // Helpers for functions/expressions
 
     QStringList splitArgsRespectingParens(const QString& s);
     QString cleanedVarName(const QString& name) const; // remove leading '#', trim
-    bool evaluatePureFunction(const QString& functionName, const QStringList& arguments, QString& outValue);
     float EvaluateFunctionToFloat(QString expression);
-    bool isNotNegative(QString s);
     QString getValueAsString(QString var);
     QVariant getValueAsQVariant(QString key);
-    void updateVariables(QString str);
     void saveVariable(QString name, QString value);
     void saveVariable(QString name, QVariant value);
     void saveRuntimeVariable(const QString& name, const QVariant& value);
@@ -522,236 +560,8 @@ private:
     void processResponse(QString response);
     bool checkExclution(QString response);
 
-    // Cloud Point Mapping Functions
-    /**
-     * @brief Add a calibration point to cloud mapping
-     * @param imageX Image X coordinate
-     * @param imageY Image Y coordinate
-     * @param imageZ Image Z coordinate
-     * @param realX Real X coordinate
-     * @param realY Real Y coordinate
-     * @param realZ Real Z coordinate
-     * @param confidence Confidence level (0.0-1.0)
-     * @param label Optional label
-     * @return Point index or -1 if failed
-     */
-    float cloudPointAddCalibration(float imageX, float imageY, float imageZ, float realX, float realY, float realZ, float confidence = 1.0f, QString label = "");
-
-    /**
-     * @brief Transform image coordinates to real coordinates using cloud mapping
-     * @param imageX Image X coordinate
-     * @param imageY Image Y coordinate
-     * @param imageZ Image Z coordinate
-     * @param method Interpolation method (0=Linear, 1=Bilinear, 2=Cubic, 3=Radial, 4=Kriging)
-     * @return Real X coordinate
-     */
-    float cloudPointTransformX(float imageX, float imageY, float imageZ, int method = 1);
-
-    /**
-     * @brief Transform image coordinates to real coordinates using cloud mapping
-     * @param imageX Image X coordinate
-     * @param imageY Image Y coordinate
-     * @param imageZ Image Z coordinate
-     * @param method Interpolation method (0=Linear, 1=Bilinear, 2=Cubic, 3=Radial, 4=Kriging)
-     * @return Real Y coordinate
-     */
-    float cloudPointTransformY(float imageX, float imageY, float imageZ, int method = 1);
-
-    /**
-     * @brief Transform image coordinates to real coordinates using cloud mapping
-     * @param imageX Image X coordinate
-     * @param imageY Image Y coordinate
-     * @param imageZ Image Z coordinate
-     * @param method Interpolation method (0=Linear, 1=Bilinear, 2=Cubic, 3=Radial, 4=Kriging)
-     * @return Real Z coordinate
-     */
-    float cloudPointTransformZ(float imageX, float imageY, float imageZ, int method = 1);
-
-    /**
-     * @brief Get transformation confidence for given image coordinates
-     * @param imageX Image X coordinate
-     * @param imageY Image Y coordinate
-     * @param imageZ Image Z coordinate
-     * @param method Interpolation method
-     * @return Confidence level (0.0-1.0)
-     */
-    float cloudPointGetConfidence(float imageX, float imageY, float imageZ, int method = 1);
-
-    /**
-     * @brief Get estimated error for given image coordinates
-     * @param imageX Image X coordinate
-     * @param imageY Image Y coordinate
-     * @param imageZ Image Z coordinate
-     * @param method Interpolation method
-     * @return Estimated error in mm
-     */
-    float cloudPointGetError(float imageX, float imageY, float imageZ, int method = 1);
-
-    /**
-     * @brief Get cloud mapping statistics
-     * @return Statistics string
-     */
-    QString cloudPointGetStats();
-
-    /**
-     * @brief Get number of calibration points
-     * @return Point count
-     */
-    float cloudPointGetCount();
-
-    /**
-     * @brief Check if cloud mapping is valid and ready for use
-     * @return 1 if valid, 0 if not valid
-     */
-    float cloudPointIsValid();
-
-    /**
-     * @brief Clear all calibration points
-     * @return 1 if successful, 0 if failed
-     */
-    float cloudPointClear();
-
-    /**
-     * @brief Build mapping grid with specified resolution
-     * @param resolution Grid resolution (cells per unit)
-     * @return 1 if successful, 0 if failed
-     */
-    float cloudPointBuildGrid(float resolution = 10.0f);
-
-    /**
-     * @brief Validate mapping accuracy
-     * @param validationRatio Ratio of points to use for validation (0.0-1.0)
-     * @return Average error in mm
-     */
-    float cloudPointValidate(float validationRatio = 0.2f);
-
-    /**
-     * @brief Save cloud mapping to file
-     * @param filename File path
-     * @return 1 if successful, 0 if failed
-     */
-    float cloudPointSave(QString filename);
-
-    /**
-     * @brief Load cloud mapping from file
-     * @param filename File path
-     * @return 1 if successful, 0 if failed
-     */
-    float cloudPointLoad(QString filename);
-
-    /**
-     * @brief Export cloud mapping to VariableManager
-     * @param variableName Variable name to use
-     * @return 1 if successful, 0 if failed
-     */
-    float cloudPointExport(QString variableName);
-
-    /**
-     * @brief Import cloud mapping from VariableManager
-     * @param variableName Variable name to load from
-     * @return 1 if successful, 0 if failed
-     */
-    float cloudPointImport(QString variableName);
-
-    /**
-     * @brief Remove a calibration point by index
-     * @param index Point index
-     * @return 1 if successful, 0 if failed
-     */
-    float cloudPointRemove(int index);
-
-    /**
-     * @brief Update a calibration point
-     * @param index Point index
-     * @param imageX New image X coordinate
-     * @param imageY New image Y coordinate
-     * @param imageZ New image Z coordinate
-     * @param realX New real X coordinate
-     * @param realY New real Y coordinate
-     * @param realZ New real Z coordinate
-     * @param confidence New confidence level
-     * @return 1 if successful, 0 if failed
-     */
-    float cloudPointUpdate(int index, float imageX, float imageY, float imageZ, float realX, float realY, float realZ, float confidence = 1.0f);
-
-    /**
-     * @brief Get calibration point image X coordinate
-     * @param index Point index
-     * @return Image X coordinate
-     */
-    float cloudPointGetImageX(int index);
-
-    /**
-     * @brief Get calibration point image Y coordinate
-     * @param index Point index
-     * @return Image Y coordinate
-     */
-    float cloudPointGetImageY(int index);
-
-    /**
-     * @brief Get calibration point image Z coordinate
-     * @param index Point index
-     * @return Image Z coordinate
-     */
-    float cloudPointGetImageZ(int index);
-
-    // ========== CLOUD POINT MAPPING FUNCTIONS ==========
-
-    /**
-     * @brief Get calibration point real X coordinate
-     * @param index Point index
-     * @return Real X coordinate
-     */
-    float cloudPointGetRealX(int index);
-
-    /**
-     * @brief Get calibration point real Y coordinate
-     * @param index Point index
-     * @return Real Y coordinate
-     */
-    float cloudPointGetRealY(int index);
-
-    /**
-     * @brief Get calibration point real Z coordinate
-     * @param index Point index
-     * @return Real Z coordinate
-     */
-    float cloudPointGetRealZ(int index);
-
-    /**
-     * @brief Get calibration point confidence
-     * @param index Point index
-     * @return Confidence level (0.0-1.0)
-     */
-    float cloudPointGetPointConfidence(int index);
-
-    /**
-     * @brief Get calibration point error
-     * @param index Point index
-     * @return Error in mm
-     */
-    float cloudPointGetPointError(int index);
-
-    /**
-     * @brief Get calibration point label
-     * @param index Point index
-     * @return Label string
-     */
-    QString cloudPointGetLabel(int index);
-
-    // Object management functions
-    float setObjectPickedByIndex(QString resultListName, int resultIndex);
-    float getObjectIndex(QString listName, int uid);
-
-    // Helper methods for cloud point mapping
-    CloudPointMapper* getCloudPointMapper();
-    void initializeCloudPointMapper();
-    bool isCloudPointMapperAvailable();
-    
-    // Cloud point mapping instance
-    CloudPointMapper* m_cloudPointMapper;
-    bool m_cloudPointMapperInitialized;
-    QString m_cloudPointMapperProject;
+    // The #cloudPoint... expression functions and their mapping.
+    std::unique_ptr<GScriptCloudPoint> m_cloudPoint;
 };
 
 #endif

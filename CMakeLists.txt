@@ -63,6 +63,13 @@ file(GLOB DELTA_X_FORMS CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/ui/*.ui"
 )
 
+option(DELTA_X_CELL_SCENE_SMOKE "Build an isolated Cell 3D integration test entry point" OFF)
+if(DELTA_X_CELL_SCENE_SMOKE)
+    find_package(Qt6 6.2 REQUIRED COMPONENTS Test)
+    list(REMOVE_ITEM DELTA_X_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp")
+    list(APPEND DELTA_X_SOURCES tests/cell_scene/CellSceneSmoke.cpp)
+endif()
+
 qt_add_executable(DeltaRobotSoftware
     WIN32
     MACOSX_BUNDLE
@@ -72,6 +79,34 @@ qt_add_executable(DeltaRobotSoftware
     ${DELTA_X_FORMS}
     resource.qrc
 )
+
+set(DELTA_X_DETECTOR_SCRIPTS
+    script-example/deltax_vision.py
+    script-example/receive_image_json.py
+    script-example/opencv_detect.py
+    script-example/yolov8_detect.py)
+set(DELTA_X_YOLO_RUNTIME
+    script-example/yolo-runtime/pyproject.toml
+    script-example/yolo-runtime/uv.lock
+    script-example/yolo-runtime/UV-LICENSE)
+find_program(DELTA_X_UV_EXECUTABLE NAMES uv HINTS "$ENV{HOME}/.local/bin")
+if(NOT DELTA_X_UV_EXECUTABLE AND APPLE)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(_yolo_tools "${CMAKE_BINARY_DIR}/yolo-tools")
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/stage-yolo-installer.py"
+                    "${_yolo_tools}" COMMAND_ERROR_IS_FATAL ANY)
+    set(DELTA_X_UV_EXECUTABLE "${_yolo_tools}/uv" CACHE FILEPATH "YOLO runtime installer" FORCE)
+endif()
+if(DELTA_X_UV_EXECUTABLE)
+    list(APPEND DELTA_X_YOLO_RUNTIME "${DELTA_X_UV_EXECUTABLE}")
+endif()
+if(APPLE)
+    set_source_files_properties(${DELTA_X_DETECTOR_SCRIPTS} PROPERTIES
+        MACOSX_PACKAGE_LOCATION "Resources/script-example")
+    set_source_files_properties(${DELTA_X_YOLO_RUNTIME} PROPERTIES
+        MACOSX_PACKAGE_LOCATION "Resources/script-example/yolo-runtime")
+    target_sources(DeltaRobotSoftware PRIVATE ${DELTA_X_DETECTOR_SCRIPTS} ${DELTA_X_YOLO_RUNTIME})
+endif()
 
 target_include_directories(DeltaRobotSoftware PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -99,8 +134,27 @@ target_link_libraries(DeltaRobotSoftware PRIVATE
     DeltaX::OpenCV
 )
 
+if(DELTA_X_CELL_SCENE_SMOKE)
+    target_link_libraries(DeltaRobotSoftware PRIVATE Qt6::Test)
+    set_target_properties(DeltaRobotSoftware PROPERTIES
+        OUTPUT_NAME DeltaXCellSceneSmoke
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/diagnostics")
+endif()
+
 if(WIN32)
-    target_link_libraries(DeltaRobotSoftware PRIVATE strmiids ole32 oleaut32 user32)
+    target_link_libraries(DeltaRobotSoftware PRIVATE strmiids mfuuid ole32 oleaut32 user32)
+    # Give the executable its icon in Explorer and the taskbar.
+    set(DELTA_X_WINDOWS_ICON "${CMAKE_CURRENT_SOURCE_DIR}/delta_x_logo_96x96.ico")
+    configure_file(resources/windows/DeltaRobotSoftware.rc.in
+        "${CMAKE_CURRENT_BINARY_DIR}/DeltaRobotSoftware.rc" @ONLY)
+    target_sources(DeltaRobotSoftware PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/DeltaRobotSoftware.rc")
+endif()
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    # Unused parameters are common in Qt slots and plugin interfaces; the rest
+    # of these warnings point at real mistakes, so keep the build free of them.
+    target_compile_options(DeltaRobotSoftware PRIVATE
+        -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
 endif()
 
 if(MSVC)
@@ -121,19 +175,50 @@ set_target_properties(DeltaRobotSoftware PROPERTIES
     MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
 )
 
+# On a new Mac build, prefer the single available development identity. Cache
+# the choice so subsequent builds never switch teams as keychains change.
+if(APPLE AND NOT DEFINED DELTAX_MACOS_CODESIGN_IDENTITY)
+    execute_process(COMMAND /usr/bin/security find-identity -v -p codesigning
+        OUTPUT_VARIABLE _deltax_identities ERROR_QUIET)
+    string(REGEX MATCHALL "[0-9A-Fa-f]+ \"Apple Development: [^\"\n]+\""
+        _deltax_developers "${_deltax_identities}")
+    list(LENGTH _deltax_developers _deltax_developer_count)
+    if(_deltax_developer_count EQUAL 1)
+        string(REGEX MATCH "^[0-9A-Fa-f]+" _deltax_default_identity "${_deltax_developers}")
+    elseif(_deltax_developer_count GREATER 1)
+        message(STATUS "Multiple Apple Development identities; set DELTAX_MACOS_CODESIGN_IDENTITY to select one.")
+    endif()
+endif()
+set(DELTAX_MACOS_CODESIGN_IDENTITY "${_deltax_default_identity}" CACHE STRING
+    "macOS code signing identity for the app bundle (empty: ad-hoc)")
+if(APPLE AND DELTAX_MACOS_CODESIGN_IDENTITY)
+    add_custom_command(TARGET DeltaRobotSoftware POST_BUILD
+        COMMAND codesign --force --sign "${DELTAX_MACOS_CODESIGN_IDENTITY}"
+                --identifier deltaxrobotics.DeltaRobotSoftware --timestamp=none
+                "$<TARGET_BUNDLE_DIR:DeltaRobotSoftware>"
+        COMMAND codesign --verify --strict "$<TARGET_BUNDLE_DIR:DeltaRobotSoftware>"
+        COMMENT "Signing DeltaRobotSoftware.app"
+        VERBATIM)
+endif()
+
 include(GNUInstallDirs)
-add_executable(delta-x-cli cli/main.cpp include/CliProtocol.h)
+add_executable(delta-x-cli cli/main.cpp cli/McpStdio.cpp cli/McpStdio.h include/CliProtocol.h)
+find_package(Threads REQUIRED)
 target_include_directories(delta-x-cli PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(delta-x-cli PRIVATE
     DELTA_X_VERSION_STRING="${PROJECT_VERSION}"
     DELTA_X_SOURCE_REVISION="${DELTA_X_SOURCE_REVISION}")
-target_link_libraries(delta-x-cli PRIVATE Qt6::Core Qt6::Network)
+target_link_libraries(delta-x-cli PRIVATE Qt6::Core Qt6::Network Threads::Threads)
 install(TARGETS delta-x-cli RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 install(TARGETS DeltaRobotSoftware
     BUNDLE DESTINATION .
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
 )
+if(NOT APPLE)
+    install(PROGRAMS ${DELTA_X_YOLO_RUNTIME} DESTINATION "${CMAKE_INSTALL_BINDIR}/script-example/yolo-runtime")
+    install(FILES ${DELTA_X_DETECTOR_SCRIPTS} DESTINATION "${CMAKE_INSTALL_BINDIR}/script-example")
+endif()
 install(FILES version.json DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware")
 install(FILES
     README.md
@@ -151,6 +236,9 @@ install(DIRECTORY docs/
     PATTERN "*.png"
     PATTERN "*.docx"
 )
+install(FILES script-example/yolo-training/README.md script-example/yolo-training/train_pose.py
+    script-example/yolo-training/requirements.txt
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware/script-example/yolo-training")
 install(DIRECTORY script-example/multi-robot-sorting/
     DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware/examples/multi-robot-sorting"
 )
@@ -158,6 +246,9 @@ install(FILES script-example/cli-smoke.gcode
     DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware/examples")
 install(DIRECTORY script-example/gscript-command-tour/
     DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware/examples/gscript-command-tour")
+install(DIRECTORY script-example/robot-workshop/
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware/examples/robot-workshop"
+    FILES_MATCHING PATTERN "*.gcode")
 install(DIRECTORY script-example/drawing/
     DESTINATION "${CMAKE_INSTALL_DATADIR}/DeltaXSoftware/examples/drawing")
 install(DIRECTORY script-example/block-programming/
@@ -182,8 +273,14 @@ if(WIN32 AND OpenCV_LIB_PATH)
     endif()
 endif()
 
+if(APPLE)
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        pkg_check_modules(ARAVIS QUIET IMPORTED_TARGET "aravis-0.8>=0.8.25")
+    endif()
+endif()
 option(DELTA_X_BUILD_INDUSTRIAL_CAMERA_PLUGIN
-    "Build the optional Basler/Hikrobot industrial camera plugin" OFF)
+    "Build the optional Basler/Hikrobot industrial camera plugin" "${ARAVIS_FOUND}")
 option(DELTA_X_ALLOW_LEGACY_VENDOR_SDKS
     "Allow camera plugin builds against quarantined vendored SDK snapshots" OFF)
 option(DELTA_X_BUILD_REFERENCE_PLUGIN
@@ -200,9 +297,8 @@ if(DELTA_X_BUILD_REFERENCE_PLUGIN)
 endif()
 
 if(DELTA_X_BUILD_INDUSTRIAL_CAMERA_PLUGIN)
-    if(NOT WIN32)
-        message(FATAL_ERROR
-            "The industrial camera plugin currently supports Windows SDKs only")
+    if(NOT (WIN32 OR APPLE))
+        message(FATAL_ERROR "The industrial camera plugin supports Windows and macOS")
     endif()
     add_subdirectory(plugin/IndustrialCamera)
 endif()

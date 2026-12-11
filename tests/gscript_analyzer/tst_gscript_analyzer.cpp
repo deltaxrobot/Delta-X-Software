@@ -6,6 +6,7 @@
 
 #include "GScriptAnalyzer.h"
 #include "GScriptEditorSupport.h"
+#include "GScriptCompletionGuides.h"
 #include "GScriptSyntax.h"
 #include "PluginExtensionRegistry.h"
 #include "DeltaXGScriptProvider.h"
@@ -51,6 +52,7 @@ private slots:
     void quotedCommandsAreData();
     void primitiveCatalogDrivesValidationAndEditor();
     void rejectsInlineInvalidCommandsAndFunctionLoopEscape();
+    void validatesDirectCallsAndOffersSignatureHelp();
     void pluginNameStartingWithPIsNormalizedOnce();
     void subprogramBoundaryIgnoresEarlyReturns();
     void earlyReturnDoesNotEndSubprogramJumpScope();
@@ -276,6 +278,13 @@ void GScriptAnalyzerTest::editorSupportProvidesCompletionAndSignatureHelp()
     QVERIFY(help.contains(QStringLiteral("PwaitUntil")));
     QVERIFY(help.contains(QStringLiteral("parameter 3")));
     QVERIFY(GScriptEditorSupport::signatureHelp(line, line.size()).isEmpty());
+    QVERIFY(GScriptEditorSupport::signatureHelp("WHILE ", 6).startsWith("Enter a condition"));
+    QVERIFY(GScriptEditorSupport::signatureHelp("IF ", 3).startsWith("Enter a condition"));
+    QVERIFY(GScriptEditorSupport::signatureHelp("FOR ", 4).startsWith("Enter a range"));
+    for (const auto& guide : GScriptCompletionGuides::guides) {
+        const auto example = GScriptAnalyzer::analyze(guide.example);
+        QVERIFY2(!example.hasErrors(), qPrintable(guide.example));
+    }
 }
 
 void GScriptAnalyzerTest::editorSupportExtractsOnlyCodeVariables()
@@ -443,9 +452,32 @@ void GScriptAnalyzerTest::pluginNameStartingWithPIsNormalizedOnce()
              qPrintable(error));
     const auto cleanup = qScopeGuard([&]() { registry.unregisterPlugin("analyzer-probe"); });
     QVERIFY(!GScriptAnalyzer::analyze("IF 1 THEN M98 Pprobe(1)\n").hasErrors());
+    QVERIFY(!GScriptAnalyzer::analyze("IF 1 THEN probe(1)\n").hasErrors());
     QVERIFY(GScriptAnalyzer::analyze("M98 Pprobe()\n").hasErrors());
     const QString partial = "M98 Pprobe(";
     QVERIFY(GScriptEditorSupport::signatureHelp(partial, partial.size()).startsWith("M98 Pprobe(value)"));
+    const QString direct = "probe(";
+    QVERIFY(GScriptEditorSupport::signatureHelp(direct, direct.size()).startsWith("probe(value)"));
+}
+
+void GScriptAnalyzerTest::validatesDirectCallsAndOffersSignatureHelp()
+{
+    QVERIFY(!GScriptAnalyzer::analyze(
+        "N10 IF [1] THEN logMessage(\"A; B, C) (D\")\n"
+        "N20 CaptureCamera()\nN30 OpenValve(2)\nN40 PickPart()\n"
+        "FUNCTION OpenValve(value)\nRETURN #value\nENDFUNCTION\n"
+        "OPickPart\nM99\n").hasErrors());
+    QVERIFY(GScriptAnalyzer::analyze("IF 1 THEN missingFunction()\n").hasErrors());
+    QVERIFY(GScriptAnalyzer::analyze("delay()\n").hasErrors());
+    QVERIFY(GScriptAnalyzer::analyze("delay(1) \"unexpected\"\n").hasErrors());
+    QVERIFY(GScriptAnalyzer::analyze("delay(1\n").hasErrors());
+    QVERIFY(GScriptAnalyzer::analyze("PickPart(1)\nOPickPart\nM99\n").hasErrors());
+
+    QVERIFY(GScriptEditorSupport::builtInCompletions().contains("logMessage"));
+    const QString partial = "N10 IF [1] THEN waitUntil(#Ready, ";
+    const QString hint = GScriptEditorSupport::signatureHelp(partial, partial.size());
+    QVERIFY(hint.startsWith("waitUntil(condition, timeoutMs"));
+    QVERIFY(hint.endsWith("parameter 2"));
 }
 
 void GScriptAnalyzerTest::subprogramBoundaryIgnoresEarlyReturns()

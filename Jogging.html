@@ -1,969 +1,922 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-    <title>Robot Jogging Control</title>
-    <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-            -webkit-touch-callout: none;
-            -webkit-user-select: none;
-            -khtml-user-select: none;
-            -moz-user-select: none;
-            -ms-user-select: none;
-            user-select: none;
-        }
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Delta X Web Control</title>
+<link rel="stylesheet" href="/web/control-theme.css">
+<style>
+:root{
+    font:16px/1.45 var(--dx-font);
+    --bg:var(--dx-window);--card:var(--dx-surface);--input:var(--dx-surface);--line:var(--dx-border);
+    --fg:var(--dx-text);--muted:var(--dx-muted);--blue:var(--dx-focus);
+    --green:var(--dx-success);--green-bg:var(--dx-success-bg);--warn:var(--dx-warning);--error:var(--dx-danger);
+    background:var(--bg);color:var(--fg);font-variant-numeric:tabular-nums
+}
+*{box-sizing:border-box}
+body{margin:0}
+main{max-width:520px;margin:auto;padding:max(16px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) max(24px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left))}
+header,.status-row,.section-title{display:flex;justify-content:space-between;align-items:center;gap:8px}
+header{margin:4px 0 16px}
+h1{font-size:20px;line-height:1.15;margin:0}
+h2{margin:0;font-size:18px}
+h3{margin:0;font-size:14px}
+p{margin:8px 0 0}
+.card,details{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px;margin:0 0 10px}
+.pair-card{padding:24px;text-align:center}
+.pair-card p{color:var(--muted)}
+label,.label{font-weight:650}
+.pill{display:inline-flex;align-items:center;gap:5px;min-height:25px;padding:3px 8px;border-radius:99px;background:var(--input);color:var(--muted);font-size:12px;font-weight:650;line-height:1.15}
+.pill.good{background:var(--green-bg);color:var(--green)}
+.pill.warn{background:var(--dx-warning-bg);color:var(--warn)}
+input,select,button{font:inherit;color:var(--fg);background:var(--input);border:1px solid var(--line);border-radius:8px;padding:7px 9px;min-height:45px}
+button{cursor:pointer;font-weight:650}
+button:disabled{cursor:default;opacity:.52}
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+form{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}
+input,select{min-width:0;flex:1}
+#robot{display:block;width:100%;margin-top:9px}
+#signout{font-size:13px}
+.feedback{border-left:3px solid var(--line);border-radius:4px;padding:7px 9px;margin:0 0 12px;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.feedback.error{color:var(--error);border-color:var(--error)}
+small{color:var(--muted);font-size:12px}
+summary{padding:4px;cursor:pointer;font-weight:650}
+details:not([open]){padding-block:10px}
+[hidden]{display:none!important}
 
-        body {
-            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-            background: linear-gradient(135deg, #2c3e50, #34495e);
-            color: #ecf0f1;
-            min-height: 100vh;
-            padding: 10px;
-            overflow-x: hidden;
-        }
+main {max-width:96rem;padding:clamp(8px,1.5vw,20px) max(clamp(10px,2vw,28px),env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(clamp(10px,2vw,28px),env(safe-area-inset-left));padding-top:max(8px,env(safe-area-inset-top))}
+.shell-head {margin:0;min-height:48px}
+.shell-head h1 {letter-spacing:-.055em;font-size:1.4rem}
+.shell-head h1 span {border-left:1px solid var(--line);padding-left:.6em;margin-left:.35em;font-size:.75em;font-weight:500;letter-spacing:-.025em}
+.tools {display:flex;gap:4px;margin:0 0 .65rem}
+.tools button {display:flex;align-items:center;justify-content:center;gap:.55rem;background:transparent;color:var(--muted);border:1px solid transparent;min-height:44px}
+.tools button[aria-pressed=true] {color:var(--card);background:var(--fg)}
+.tools svg {width:29px;height:24px;fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round}
+.tools small {display:none}
+[data-view=choose] {max-width:58rem}
+[data-view=choose] .tools {margin:clamp(1.25rem,8vh,5rem) auto;gap:1rem}
+[data-view=choose] .tools button {flex:1;display:grid;justify-content:stretch;text-align:left;align-content:space-between;gap:2rem;background:var(--card);color:var(--fg);border:1px solid var(--line);padding:clamp(1.2rem,3vw,2rem);min-height:11rem;font-size:clamp(1.3rem,3vw,1.8rem);letter-spacing:-.035em}
+[data-view=choose] .tools button:first-child {background:var(--fg);color:var(--card)}
+[data-view=choose] .tools svg {width:66px;height:50px}
+[data-view=choose] .tools small {display:block;margin-top:.2rem;color:inherit;letter-spacing:normal;font-size:.88rem;font-weight:400}
+#robot-workspace {max-width:58rem;margin:auto}
+#feeder-loading {padding:1rem}
+main:not([data-view=robot]) #signout {display:none}
+#signout {font-size:.8rem;background:transparent}
+@media(min-width:680px){
+    main:not([data-view=choose]) {display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;column-gap:1.2rem}
+    main:not([data-view=choose]) .tools {grid-column:2;grid-row:1;justify-content:flex-end;margin:0}
+    main:not([data-view=choose]) #robot-workspace,main:not([data-view=choose]) #feeder-workspace {grid-column:1/-1;width:100%;margin-top:.4rem}
+    .shell-head {gap:1rem}
 
-        .container {
-            max-width: 480px;
-            margin: 0 auto;
-            padding: 0 10px;
-        }
-
-        .header {
-            text-align: center;
-            padding: 15px 0;
-            background: rgba(52, 73, 94, 0.8);
-            border-radius: 15px;
-            margin-bottom: 15px;
-            box-shadow: 0 4px 15px rgba(0, 0, 0, 0.3);
-        }
-
-        .header h1 {
-            font-size: 24px;
-            font-weight: 300;
-            color: #3498db;
-            text-shadow: 0 2px 4px rgba(0, 0, 0, 0.5);
-        }
-
-        .section {
-            background: rgba(44, 62, 80, 0.9);
-            border-radius: 15px;
-            padding: 20px;
-            margin-bottom: 15px;
-            box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
-            border: 1px solid rgba(52, 152, 219, 0.3);
-        }
-
-        .section-title {
-            font-size: 18px;
-            font-weight: 500;
-            color: #3498db;
-            margin-bottom: 15px;
-            text-align: center;
-            text-transform: uppercase;
-            letter-spacing: 1px;
-        }
-
-        /* Jogging Controls */
-        .jogging-grid {
-            display: grid;
-            grid-template-columns: 1fr 1fr 1fr;
-            grid-template-rows: repeat(3, 1fr);
-            gap: 10px;
-            margin-bottom: 20px;
-        }
-
-        .jog-btn {
-            background: linear-gradient(135deg, #3498db, #2980b9);
-            border: none;
-            border-radius: 12px;
-            color: white;
-            font-size: 18px;
-            font-weight: 600;
-            height: 60px;
-            cursor: pointer;
-            transition: all 0.2s ease;
-            box-shadow: 0 4px 12px rgba(52, 152, 219, 0.3);
-            position: relative;
-            overflow: hidden;
-        }
-
-        .jog-btn:active {
-            transform: scale(0.95);
-            box-shadow: 0 2px 8px rgba(52, 152, 219, 0.5);
-        }
-
-        .jog-btn:hover {
-            background: linear-gradient(135deg, #2980b9, #3498db);
-            box-shadow: 0 6px 16px rgba(52, 152, 219, 0.4);
-        }
-
-        .jog-btn::before {
-            content: '';
-            position: absolute;
-            top: 50%;
-            left: 50%;
-            width: 0;
-            height: 0;
-            background: rgba(255, 255, 255, 0.3);
-            border-radius: 50%;
-            transform: translate(-50%, -50%);
-            transition: all 0.3s ease;
-        }
-
-        .jog-btn:active::before {
-            width: 120px;
-            height: 120px;
-        }
-
-        .axis-labels {
-            display: flex;
-            justify-content: space-around;
-            margin-top: 10px;
-            font-size: 14px;
-            color: #bdc3c7;
-        }
-
-        .axis-label {
-            background: rgba(52, 152, 219, 0.2);
-            padding: 5px 12px;
-            border-radius: 20px;
-            font-weight: 500;
-        }
-
-        /* Step Controls */
-        .step-controls {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            margin-bottom: 15px;
-        }
-
-        .step-label {
-            font-weight: 600;
-            color: #3498db;
-            font-size: 16px;
-        }
-
-        .step-buttons {
-            display: flex;
-            gap: 8px;
-            flex-wrap: wrap;
-        }
-
-        .step-btn {
-            background: rgba(52, 152, 219, 0.2);
-            border: 2px solid #3498db;
-            color: #3498db;
-            padding: 8px 16px;
-            border-radius: 25px;
-            font-size: 14px;
-            font-weight: 600;
-            cursor: pointer;
-            transition: all 0.2s ease;
-            min-width: 50px;
-        }
-
-        .step-btn.active {
-            background: #3498db;
-            color: white;
-            box-shadow: 0 4px 12px rgba(52, 152, 219, 0.4);
-        }
-
-        .step-btn:hover {
-            background: rgba(52, 152, 219, 0.3);
-        }
-
-        /* Motion Parameters */
-        .motion-params {
-            display: grid;
-            grid-template-columns: 1fr 1fr;
-            gap: 15px;
-        }
-
-        .param-group {
-            background: rgba(52, 73, 94, 0.6);
-            padding: 15px;
-            border-radius: 10px;
-            border: 1px solid rgba(52, 152, 219, 0.2);
-        }
-
-        .param-label {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            margin-bottom: 8px;
-            font-weight: 600;
-            color: #ecf0f1;
-        }
-
-        .param-unit {
-            font-size: 12px;
-            color: #95a5a6;
-        }
-
-        .param-input {
-            width: 100%;
-            background: rgba(44, 62, 80, 0.8);
-            border: 2px solid rgba(52, 152, 219, 0.3);
-            border-radius: 8px;
-            color: #ecf0f1;
-            padding: 12px;
-            font-size: 16px;
-            font-weight: 600;
-            text-align: center;
-            transition: all 0.2s ease;
-        }
-
-        .param-input:focus {
-            outline: none;
-            border-color: #3498db;
-            box-shadow: 0 0 10px rgba(52, 152, 219, 0.3);
-        }
-
-        /* Output Section */
-        .output-section {
-            margin-top: 10px;
-        }
-
-        .output-group {
-            margin-bottom: 20px;
-        }
-
-        .output-title {
-            font-size: 16px;
-            font-weight: 600;
-            color: #3498db;
-            margin-bottom: 12px;
-            padding-bottom: 5px;
-            border-bottom: 1px solid rgba(52, 152, 219, 0.3);
-        }
-
-        .output-controls {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(80px, 1fr));
-            gap: 10px;
-        }
-
-        .output-item {
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            background: rgba(52, 73, 94, 0.6);
-            padding: 12px;
-            border-radius: 10px;
-            border: 1px solid rgba(52, 152, 219, 0.2);
-        }
-
-        .output-label {
-            font-size: 12px;
-            color: #bdc3c7;
-            margin-bottom: 8px;
-            font-weight: 500;
-        }
-
-        .toggle-switch {
-            position: relative;
-            width: 50px;
-            height: 24px;
-            background: #34495e;
-            border-radius: 15px;
-            cursor: pointer;
-            transition: all 0.3s ease;
-            border: 2px solid rgba(52, 152, 219, 0.3);
-        }
-
-        .toggle-switch.active {
-            background: #3498db;
-            border-color: #3498db;
-        }
-
-        .toggle-switch::before {
-            content: '';
-            position: absolute;
-            top: 2px;
-            left: 2px;
-            width: 16px;
-            height: 16px;
-            background: white;
-            border-radius: 50%;
-            transition: all 0.3s ease;
-            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
-        }
-
-        .toggle-switch.active::before {
-            left: 28px;
-        }
-
-        /* Input Section */
-        .input-section {
-            margin-top: 10px;
-        }
-
-        .input-item {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            background: rgba(52, 73, 94, 0.6);
-            padding: 12px 15px;
-            border-radius: 10px;
-            margin-bottom: 8px;
-            border: 1px solid rgba(52, 152, 219, 0.2);
-        }
-
-        .input-label {
-            font-weight: 600;
-            color: #ecf0f1;
-            min-width: 60px;
-        }
-
-        .input-status {
-            font-size: 14px;
-            color: #95a5a6;
-            margin: 0 15px;
-        }
-
-        .input-value {
-            background: rgba(44, 62, 80, 0.8);
-            border: 1px solid rgba(52, 152, 219, 0.3);
-            border-radius: 6px;
-            color: #ecf0f1;
-            padding: 6px 12px;
-            font-size: 14px;
-            width: 80px;
-            text-align: center;
-        }
-
-
-
-        /* Responsive Design */
-        @media (max-width: 400px) {
-            .container {
-                padding: 0 5px;
-            }
-            
-            .section {
-                padding: 15px;
-                margin-bottom: 10px;
-            }
-            
-            .jog-btn {
-                height: 50px;
-                font-size: 16px;
-            }
-            
-            .motion-params {
-                grid-template-columns: 1fr;
-            }
-        }
-
-        /* Touch feedback */
-        .touch-feedback {
-            position: relative;
-            overflow: hidden;
-        }
-
-        .touch-feedback::after {
-            content: '';
-            position: absolute;
-            top: 50%;
-            left: 50%;
-            width: 0;
-            height: 0;
-            border-radius: 50%;
-            background: rgba(255, 255, 255, 0.4);
-            transform: translate(-50%, -50%);
-            transition: all 0.6s ease;
-        }
-
-        .touch-feedback.touched::after {
-            width: 200px;
-            height: 200px;
-        }
-
-        /* Home Button */
-        .home-btn {
-            background: linear-gradient(135deg, #e67e22, #d35400);
-            border: none;
-            border-radius: 15px;
-            color: white;
-            font-size: 18px;
-            font-weight: 600;
-            height: 60px;
-            width: 100%;
-            cursor: pointer;
-            transition: all 0.2s ease;
-            box-shadow: 0 4px 12px rgba(230, 126, 34, 0.3);
-            position: relative;
-            overflow: hidden;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            gap: 10px;
-        }
-
-        .home-btn:active {
-            transform: scale(0.95);
-            box-shadow: 0 2px 8px rgba(230, 126, 34, 0.5);
-        }
-
-        .home-btn:hover {
-            background: linear-gradient(135deg, #d35400, #e67e22);
-            box-shadow: 0 6px 16px rgba(230, 126, 34, 0.4);
-        }
-
-        .home-icon {
-            font-size: 24px;
-            filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.3));
-        }
-
-        .home-btn::before {
-            content: '';
-            position: absolute;
-            top: 50%;
-            left: 50%;
-            width: 0;
-            height: 0;
-            background: rgba(255, 255, 255, 0.3);
-            border-radius: 50%;
-            transform: translate(-50%, -50%);
-            transition: all 0.3s ease;
-        }
-
-        .home-btn:active::before {
-            width: 120px;
-            height: 120px;
-        }
-    </style>
+}
+@media(max-width:540px){
+    [data-view=choose] .tools {flex-direction:column;margin-top:1rem}
+    [data-view=choose] .tools button {min-height:9rem;gap:1rem}
+    .tools button {flex:1}
+}
+#console[data-view="feeder"]:has(#feeder-host[data-landscape-tray]) {display:block;padding:0}
+#console[data-view="feeder"]:has(#feeder-host[data-landscape-tray]) > :is(.shell-head,.tools) {display:none}
+#console[data-view="feeder"]:has(#feeder-host[data-landscape-tray]) #feeder-workspace {margin:0}
+/* Manual control uses one instrument face in either orientation. */
+#console[data-view="robot"] {
+    display:grid; grid-template-columns:1fr auto; gap:0;
+    max-width:60rem; padding-inline:max(1rem,env(safe-area-inset-left)) max(1rem,env(safe-area-inset-right));
+}
+#console[data-view="robot"] .shell-head {min-height:50px; margin:0}
+#console[data-view="robot"] .tools {grid-area:1/2; margin:0; align-items:center}
+#console[data-view="robot"] #robot-tool {display:none}
+#console[data-view="robot"] #feeder-tool {color:var(--fg); font-weight:500; font-size:.85rem; padding-inline:.5rem 0}
+#console[data-view="robot"] #feeder-tool svg {width:23px}
+#console[data-view="robot"] #robot-workspace {grid-column:1/-1; width:100%; margin:0}
+#robot-workspace {
+    --ink:var(--fg); --rule:var(--dx-rule); --face:var(--card); --accent:var(--dx-action); --pale:var(--dx-raised);
+    --mono:ui-monospace,"SFMono-Regular",Consolas,monospace;
+}
+#panel {display:grid; align-items:start}
+.device-strip {
+    display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
+    padding:.85rem 0 1rem; gap:.12rem .65rem; border-block:1px solid var(--ink);
+}
+.device-strip #robot {
+    grid-area:1/1; width:auto; max-width:100%; justify-self:start;
+    margin:0; padding:0 1.4rem 0 0; border:0; border-radius:0;
+    font-size:clamp(1.7rem,7vw,2.8rem); line-height:1.1; letter-spacing:-.045em; font-weight:630;
+    appearance:none; background:linear-gradient(45deg,transparent 50%,currentColor 50%) right 6px center/6px 6px no-repeat,
+    linear-gradient(135deg,currentColor 50%,transparent 50%) right center/6px 6px no-repeat;
+}
+.device-state {grid-area:2/1; display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; color:var(--muted); font-size:.8rem}
+#robot-status.good::before {content:""; display:inline-block; width:7px; height:7px; margin-right:.4rem; background:var(--green)}
+#cell-status::before {content:"/"; color:var(--rule); margin-right:.5rem}
+#cell-status.warn {color:var(--warn)}
+#robot-status.warn {color:var(--warn); font-weight:600}
+#robot-status.warn::before {content:""; display:inline-block; width:5px; height:5px; margin-right:.4rem; border:1px solid currentColor}
+#open-tools {grid-area:1/2/3/3; display:flex; align-items:center; gap:.4rem; border-color:var(--line); border-radius:4px; background:none}
+#open-tools svg {width:18px; fill:none; stroke:currentColor; stroke-width:1.6}
+.motion {
+    display:grid; grid-template-columns:minmax(0,1fr); gap:.8rem;
+    padding:clamp(.75rem,2.7vh,1.8rem) 0 1rem;
+}
+.deck-head {margin:0; display:block}
+.bank-switch {display:flex; align-items:center; gap:1rem}
+.bank-switch button {
+    padding:.2rem 0; border:0; border-radius:0; min-height:44px; color:var(--muted); background:none;
+    font-size:1.05rem; font-weight:520; border-bottom:2px solid transparent;
+}
+.bank-switch button[aria-pressed="true"] {color:var(--ink); border-color:var(--ink); font-weight:650}
+.bank-switch button:disabled {opacity:1}
+.jog-blocked {
+    margin:.5rem 0 0; padding:.55rem .75rem; border:1px solid var(--warn); border-left-width:4px;
+    background:var(--dx-warning-bg); color:var(--warn); font-size:.9rem; font-weight:600; line-height:1.35;
+}
+#panel[data-blocked="true"] :is(.pendant,.rotary) {opacity:.55}
+#panel[data-blocked="true"] :is(.jog-modes button,.preset)[aria-pressed="true"] {background:var(--pale);color:var(--muted)}
+.pendant,.rotary {
+    --pad-height:clamp(10rem, min(76vw,40dvh),28rem);
+    height:var(--pad-height);
+}
+.pendant {display:grid; grid-template-columns:minmax(0,1fr) minmax(3.5rem,18%); gap:clamp(.5rem,2vw,1rem)}
+.xy-pad,.z-rail {position:relative; isolation:isolate; border:1px solid var(--ink); background:var(--face)}
+.xy-pad {display:grid; place-items:center}
+.pendant button {
+    position:absolute; padding:0; min-height:44px; min-width:44px; display:flex;
+    align-items:center; justify-content:center; gap:.28rem; flex-direction:column;
+    border:0; border-radius:0; background:transparent; color:var(--ink);
+    font:560 1rem/1 var(--mono); user-select:none; -webkit-user-select:none; -webkit-touch-callout:none;
+    touch-action:manipulation;
+}
+.pendant .hold {touch-action:none}
+.pendant button::before {font:400 clamp(1.3rem,4vw,1.75rem)/1 system-ui}
+[data-direction="Y+"]::before,[data-direction="Z+"]::before {content:"↑"}
+[data-direction="Y-"]::before,[data-direction="Z-"]::before {content:"↓"}
+[data-direction="X-"]::before {content:"←"}
+[data-direction="X+"]::before {content:"→"}
+.xy-pad button[data-direction^="Y"] {width:100%;height:50%;left:0}
+.xy-pad button[data-direction^="X"] {height:100%;width:50%;top:0}
+.xy-pad [data-direction="Y+"] {top:0;clip-path:polygon(0 0,100% 0,50% 100%);padding-bottom:4%}
+.xy-pad [data-direction="Y-"] {bottom:0;clip-path:polygon(50% 0,100% 100%,0 100%);padding-top:4%}
+.xy-pad [data-direction="X-"] {left:0;clip-path:polygon(0 0,100% 50%,0 100%);padding-right:4%}
+.xy-pad [data-direction="X+"] {right:0;clip-path:polygon(100% 0,100% 100%,0 50%);padding-left:4%}
+.pad-guides {z-index:1;position:absolute; inset:0; width:100%; height:100%; pointer-events:none; fill:none; stroke:var(--line); stroke-width:1}
+.xy-pad [data-direction^="X"]:enabled:not(:active):not(.engaged):not(:focus-visible) {background:var(--pale)}
+.pad-readout {
+    z-index:2; display:grid; place-content:center; justify-items:center; width:28%; height:28%;
+    background:var(--ink); color:var(--face); line-height:1;
+}
+.pad-readout strong {font:500 clamp(1.2rem,6vw,2.3rem)/1 var(--mono); letter-spacing:-.07em}
+.pad-readout small {color:var(--face); font:.75rem/1.4 var(--mono)}
+.z-rail {display:grid;place-items:center; background:var(--pale)}
+.z-rail span {z-index:1; font:.68rem var(--mono); background:var(--pale); padding:.12rem .3rem}
+.z-rail button {width:100%; height:50%; left:0}
+.z-rail [data-direction="Z+"] {top:0;border-bottom:1px solid var(--rule)}
+.z-rail [data-direction="Z-"] {bottom:0}
+.pendant button:enabled:active,.pendant button.engaged,.pendant button:focus-visible {background:var(--accent);color:var(--dx-on-action);outline:0}
+.pendant button:disabled {opacity:.45}
+.jog-modes,.presets,.rotary {display:grid; gap:1px; background:var(--rule); border:1px solid var(--rule)}
+.jog-modes {grid-template-columns:repeat(2,minmax(0,1fr))}
+.jog-modes:has(#mode-hold[hidden]) {grid-template-columns:1fr}
+.jog-modes button,.preset,.rotary button {
+    border:0; border-radius:0; min-height:44px; padding:.3rem; background:var(--face); color:var(--ink);
+}
+.jog-modes button[aria-pressed="true"],.preset[aria-pressed="true"],.rotary button:enabled:active {background:var(--accent);color:var(--dx-on-action)}
+.rotary {grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:1fr}
+.rotary button {font:550 1.4rem var(--mono);touch-action:manipulation;user-select:none;-webkit-user-select:none}
+.mode-hint {color:var(--muted);margin:-.4rem 0 0;font-size:.8rem}
+.preset-title {display:flex;justify-content:space-between;align-items:baseline;margin-bottom:.45rem}
+.preset-title h3 {font-size:.92rem; font-weight:600}
+.preset-title small {color:var(--muted);font-size:.8rem;font-weight:400}
+.presets {grid-template-columns:repeat(7,minmax(0,1fr))}
+.preset {font:520 .89rem var(--mono);padding-inline:0}
+.preset[data-large] {color:var(--warn); box-shadow:inset 0 3px 0 var(--warn)}
+.preset[data-large][aria-pressed="true"] {background:var(--warn);color:var(--dx-warning-bg);box-shadow:none}
+.mode-hint.large {color:var(--warn);font-weight:600}
+.sr-only {position:absolute;width:1px;height:1px;padding:0;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.service-tools {
+    width:min(28rem,100%); max-width:100%; max-height:85dvh; margin:auto auto 0;
+    color:var(--ink); background:var(--bg); border:1px solid var(--ink); border-radius:12px 12px 0 0;
+    padding:1rem 1rem max(1rem,env(safe-area-inset-bottom)); overscroll-behavior:contain;
+}
+.service-tools::backdrop {background:rgb(25 24 21 / .44)}
+.service-tools header {margin:0 0 1rem}
+.service-tools header h2 {font-size:1.5rem;letter-spacing:-.04em}
+.service-tools button,.service-tools input,.service-tools select {border-radius:4px}
+.service-tools details {border:0;border-top:1px solid var(--line);border-radius:0;margin:0;padding:.25rem 0;background:none}
+.service-tools details[open] {padding-bottom:.8rem}
+.service-tools summary {padding:.7rem 0;min-height:44px}
+.home-row {display:flex;align-items:center;gap:.6rem;margin-bottom:1rem}
+.home-row .feedback {margin:0}
+#robot-workspace #signout {margin-top:.5rem}
+#messages {margin:0 0 .6rem}
+#motion-form #parameter {flex:1 1 12.5rem}
+#motion-form #parameter-value {flex:1 1 6rem}
+@media(max-width:359px){.presets{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@media (orientation:landscape) and (min-width:32rem) {
+    #panel {grid-template-columns:minmax(10rem,1fr) minmax(0,2fr);gap:.4rem clamp(1rem,3vw,2.5rem);border-top:1px solid var(--ink)}
+    .device-strip {grid-column:1;grid-row:1;grid-template-columns:1fr;border:0;padding:.6rem 0;gap:.5rem}
+    #open-tools {grid-area:3/1;justify-self:start}
+    .motion {grid-column:2;grid-row:1/3;grid-template-columns:minmax(12rem,1.5fr) minmax(8.4rem,1fr);gap:.65rem .9rem}
+    .deck-head {grid-area:1/1/2/3}
+    .pendant,.rotary {grid-area:2/1/5/2;--pad-height:clamp(10rem,44dvh,19rem)}
+    .jog-modes {grid-area:2/2}
+    .mode-hint {grid-area:3/2}
+    #step-settings {grid-area:4/2}
+    .presets {grid-template-columns:repeat(3,minmax(0,1fr))}
+    .presets .preset:last-child {grid-column:1/-1}
+    .pad-readout strong {font-size:clamp(1.05rem,4.7dvh,1.75rem)}
+    .pad-readout small {font-size:.65rem}
+    .xy-pad [data-direction="Y+"] {padding-bottom:min(2rem,6dvh)}
+    .xy-pad [data-direction="Y-"] {padding-top:min(2rem,6dvh)}
+    #messages {grid-column:1}
+    .service-tools {margin:auto;max-height:90dvh;border-radius:8px}
+}
+@media (orientation:landscape) and (min-height:40rem) {
+    .pendant,.rotary {--pad-height:clamp(10rem,min(55dvh,30vw),28rem)}
+}
+@media (min-width:40rem) and (orientation:portrait) {
+    .pad-readout strong {font-size:2.6rem}
+    .pendant button {font-size:1.15rem}
+}
+@media (orientation:landscape) and (max-width:46rem) {
+    #panel {grid-template-columns:minmax(7rem,.65fr) minmax(0,2fr);column-gap:.75rem}
+    .device-strip #robot {font-size:1.45rem}
+    .motion {gap:.35rem .55rem;padding-block:.25rem}
+    .device-state {gap:.35rem}
+}
+</style>
 </head>
 <body>
-
-    
-    <div class="container">
-        <!-- Header -->
-        <div class="header">
-            <h1>Jogging</h1>
+<main id="console" data-view="choose">
+<header class="shell-head">
+    <h1>Delta X <span>Web Control</span></h1>
+</header>
+<nav class="tools" aria-label="Workspace">
+    <button id="robot-tool" type="button" aria-pressed="false" aria-controls="robot-workspace">
+        <svg viewBox="0 0 64 48" aria-hidden="true"><path d="M7 7h50v6H7zM12 14l10 16 8 9m22-25L42 30l-8 9M19 14l7 15 5 9m14-24-7 15-5 9M27 39h10v4H27z"/></svg>
+        <span>Robot control<small>Jog axes and operate devices</small></span>
+    </button>
+    <button id="feeder-tool" type="button" aria-pressed="false" aria-controls="feeder-workspace">
+        <svg viewBox="0 0 64 48" aria-hidden="true"><path d="m5 26 13-16h40L47 29H5v6h42l11-19v-6M13 39h26m-22 4h17"/><path d="m19 20 4-5h7l-4 5zm14 3 4-5h7l-4 5z"/></svg>
+        <span>Tablet feeder<small>Shake parts and pick by touch</small></span>
+    </button>
+</nav>
+<section id="feeder-workspace" aria-label="Tablet feeder" hidden>
+    <div id="feeder-loading" role="status">Loading tray…</div>
+    <button type="button" id="retry-feeder" hidden>Try again</button>
+    <div id="feeder-host"></div>
+</section>
+<div id="robot-workspace" hidden>
+<section class="card pair-card" id="pair" hidden>
+    <h2>Pair this phone</h2>
+    <p>Scan the QR in Delta X Software → Phone control.</p>
+    <p><small>Use the same Wi-Fi as the computer.</small></p>
+</section>
+<div id="pair-message" class="feedback" role="status" aria-live="polite" hidden></div>
+<div id="panel" hidden>
+    <section class="device-strip" aria-label="Selected robot">
+        <label class="sr-only" for="robot">Selected robot</label>
+        <select id="robot"></select>
+        <div class="device-state"><span id="robot-status"></span><span id="cell-status"></span></div>
+        <button id="open-tools" type="button" aria-haspopup="dialog" aria-controls="robot-tools">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h7m4 0h7M3 17h11m4 0h3"/><circle cx="12" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></svg>Tools
+        </button>
+    </section>
+    <section class="motion" aria-labelledby="jog-heading">
+        <header class="deck-head">
+            <h2 id="jog-heading" class="sr-only">Manual jog</h2>
+            <div class="bank-switch" role="group" aria-label="Jog axes">
+                <button id="bank-linear" type="button" aria-pressed="true">Linear axes</button>
+                <button id="bank-rotary" type="button" aria-pressed="false" hidden>Joint axes</button>
+            </div>
+            <p class="jog-blocked" id="jog-blocked" role="status" aria-live="polite" hidden></p>
+        </header>
+        <div class="grid pendant" id="directions" role="group" aria-label="XYZ movement" aria-describedby="mode-hint">
+            <div class="xy-pad" id="xy-pad">
+                <svg class="pad-guides" aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none"><path d="M0 0 100 100M0 100 100 0" vector-effect="non-scaling-stroke"/></svg>
+                <div class="pad-readout" aria-label="Jog increment in millimeters"><strong id="jog-increment">—</strong><small>mm</small></div>
+            </div>
+            <div class="z-rail" id="z-rail"><span aria-hidden="true">Z axis</span></div>
         </div>
-
-        <!-- Jogging Controls -->
-        <div class="section">
-            <div class="jogging-grid">
-                <!-- Row 1 -->
-                <div></div>
-                <button class="jog-btn touch-feedback" data-axis="Y" data-dir="+" 
-                        onclick="startJog('Y+')">Y+</button>
-                <div></div>
-                
-                <!-- Row 2 -->
-                <button class="jog-btn touch-feedback" data-axis="X" data-dir="-" 
-                        onclick="startJog('X-')">X-</button>
-                <div></div>
-                <button class="jog-btn touch-feedback" data-axis="X" data-dir="+" 
-                        onclick="startJog('X+')">X+</button>
-                
-                <!-- Row 3 -->
-                <div></div>
-                <button class="jog-btn touch-feedback" data-axis="Y" data-dir="-" 
-                        onclick="startJog('Y-')">Y-</button>
-                <div></div>
+        <div class="rotary" id="rotary" role="group" aria-label="Rotary step controls" hidden></div>
+            <div class="jog-modes" role="group" aria-label="Jog mode">
+                <button type="button" id="mode-step" aria-pressed="true">Step</button>
+                <button type="button" id="mode-hold" aria-pressed="false">Hold</button>
             </div>
-
-            <!-- Z-axis Controls -->
-            <div style="display: flex; gap: 10px; margin-bottom: 15px;">
-                <button class="jog-btn touch-feedback" style="flex: 1;" 
-                        onclick="startJog('Z+')">Z+</button>
-                <button class="jog-btn touch-feedback" style="flex: 1;" 
-                        onclick="startJog('Z-')">Z-</button>
-            </div>
-
-            <!-- Additional Axis Controls -->
-            <div style="display: flex; gap: 8px; margin-bottom: 15px;">
-                <button class="jog-btn touch-feedback" style="flex: 1; height: 45px; font-size: 14px;" 
-                        onclick="startJog('W+')">W+</button>
-                <button class="jog-btn touch-feedback" style="flex: 1; height: 45px; font-size: 14px;" 
-                        onclick="startJog('U+')">U+</button>
-                <button class="jog-btn touch-feedback" style="flex: 1; height: 45px; font-size: 14px;" 
-                        onclick="startJog('V+')">V+</button>
-            </div>
-            <div style="display: flex; gap: 8px; margin-bottom: 15px;">
-                <button class="jog-btn touch-feedback" style="flex: 1; height: 45px; font-size: 14px;" 
-                        onclick="startJog('W-')">W-</button>
-                <button class="jog-btn touch-feedback" style="flex: 1; height: 45px; font-size: 14px;" 
-                        onclick="startJog('U-')">U-</button>
-                <button class="jog-btn touch-feedback" style="flex: 1; height: 45px; font-size: 14px;" 
-                        onclick="startJog('V-')">V-</button>
-            </div>
-
-            <div class="axis-labels">
-                <span class="axis-label">4-axis</span>
-                <span class="axis-label">5-axis</span>
-                <span class="axis-label">6-axis</span>
-            </div>
-
-            <!-- Home Button -->
-            <div style="margin: 20px 0;">
-                <button class="home-btn touch-feedback" onclick="goHome()">                    
-                    <span>HOME</span>
-                </button>
-            </div>
-
-            <!-- Step Controls -->
-            <div class="step-controls">
-                <span class="step-label">Step</span>
-                <div class="step-buttons">
-                    <button class="step-btn" onclick="setStep(0.1, this)">0.1</button>
-                    <button class="step-btn" onclick="setStep(0.5, this)">0.5</button>
-                    <button class="step-btn active" onclick="setStep(1, this)">1</button>
-                    <button class="step-btn" onclick="setStep(5, this)">5</button>
-                    <button class="step-btn" onclick="setStep(10, this)">10</button>
-                    <button class="step-btn" onclick="setStep(50, this)">50</button>
-                    <button class="step-btn" onclick="setStep(100, this)">100</button>
-                    <span style="color: #bdc3c7; font-size: 14px; margin-left: 10px;">(mm)</span>
-                </div>
-            </div>
+        <p class="mode-hint" id="mode-hint">Tap an axis to step.</p>
+        <div id="step-settings">
+            <div class="preset-title"><h3>Step size <small id="step-unit">(mm)</small></h3><span class="sr-only" id="step-info"></span></div>
+            <div class="presets" id="presets" role="group" aria-label="Step size in millimeters"></div>
         </div>
-
-        <!-- Motion Parameters -->
-        <div class="section">
-            <div class="section-title">Motion Parameters</div>
-            <div class="motion-params">
-                <div class="param-group">
-                    <div class="param-label">
-                        <span>F</span>
-                        <span class="param-unit">mm/s</span>
-                    </div>
-                    <input type="number" class="param-input" id="feedRate" value="200" min="1" max="1000">
-                </div>
-                <div class="param-group">
-                    <div class="param-label">
-                        <span>S</span>
-                        <span class="param-unit">mm/s</span>
-                    </div>
-                    <input type="number" class="param-input" id="speedRate" value="50" min="1" max="500">
-                </div>
-                <div class="param-group">
-                    <div class="param-label">
-                        <span>A</span>
-                        <span class="param-unit">mm/s²</span>
-                    </div>
-                    <input type="number" class="param-input" id="acceleration" value="1200" min="100" max="5000">
-                </div>
-                <div class="param-group">
-                    <div class="param-label">
-                        <span>J</span>
-                        <span class="param-unit">mm/s³</span>
-                    </div>
-                    <input type="number" class="param-input" id="jerk" value="300000" min="10000" max="1000000">
-                </div>
-            </div>
+    </section>
+    <div id="messages" class="feedback" role="status" aria-live="polite" hidden></div>
+    <dialog class="service-tools" id="robot-tools" aria-labelledby="tools-title">
+        <header><h2 id="tools-title">Robot tools</h2><button id="close-tools" type="button" autofocus>Done</button></header>
+        <div class="home-row">
+            <button type="button" id="home" disabled aria-describedby="home-status">Home robot</button>
+            <div id="home-status" class="feedback" role="status" aria-live="polite" hidden></div>
         </div>
-
-        <!-- Output Section -->
-        <div class="section">
-            <div class="section-title">Output</div>
-            <div class="output-section">
-                <div class="output-group">
-                    <div class="output-title">Delta X S Output</div>
-                    <div style="margin-bottom: 15px;">
-                        <div style="display: flex; align-items: center; gap: 15px; margin-bottom: 10px;">
-                            <span style="color: #ecf0f1; font-weight: 600;">Custom</span>
-                            <div class="output-item" style="flex-direction: row; gap: 10px;">
-                                <span class="output-label">D0</span>
-                                <div class="toggle-switch" onclick="toggleOutput('D0', this)"></div>
-                            </div>
-                            <div class="output-item" style="flex-direction: row; gap: 10px;">
-                                <span class="output-label">R0</span>
-                                <div class="toggle-switch" onclick="toggleOutput('R0', this)"></div>
-                            </div>
-                        </div>
-                    </div>
-                    <div>
-                        <div style="color: #ecf0f1; font-weight: 600; margin-bottom: 10px;">Digital</div>
-                        <div class="output-controls">
-                            <div class="output-item">
-                                <span class="output-label">D0</span>
-                                <div class="toggle-switch" onclick="toggleOutput('D0', this)"></div>
-                            </div>
-                            <div class="output-item">
-                                <span class="output-label">D1</span>
-                                <div class="toggle-switch" onclick="toggleOutput('D1', this)"></div>
-                            </div>
-                            <div class="output-item">
-                                <span class="output-label">D2</span>
-                                <div class="toggle-switch" onclick="toggleOutput('D2', this)"></div>
-                            </div>
-                            <div class="output-item">
-                                <span class="output-label">D3</span>
-                                <div class="toggle-switch" onclick="toggleOutput('D3', this)"></div>
-                            </div>
-                            <div class="output-item">
-                                <span class="output-label">D4</span>
-                                <div class="toggle-switch" onclick="toggleOutput('D4', this)"></div>
-                            </div>
-                            <div class="output-item">
-                                <span class="output-label">D5</span>
-                                <div class="toggle-switch" onclick="toggleOutput('D5', this)"></div>
-                            </div>
-                            <div class="output-item">
-                                <span class="output-label">D6</span>
-                                <div class="toggle-switch" onclick="toggleOutput('D6', this)"></div>
-                            </div>
-                            <div class="output-item">
-                                <span class="output-label">D7</span>
-                                <div class="toggle-switch" onclick="toggleOutput('D7', this)"></div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <!-- Input Section -->
-        <div class="section">
-            <div class="section-title">Input</div>
-            <div class="input-section">
-                <div style="color: #3498db; font-weight: 600; margin-bottom: 12px; font-size: 16px;">Delta X S Input</div>
-                <div class="input-item">
-                    <span class="input-label">read I0</span>
-                    <span class="input-status">null</span>
-                    <div class="toggle-switch" onclick="toggleInput('I0', this)"></div>
-                    <span style="color: #bdc3c7; font-size: 12px; margin-left: 10px;">wait toggle</span>
-                </div>
-                <div class="input-item">
-                    <span class="input-label">read I1</span>
-                    <span class="input-status">null</span>
-                    <div class="toggle-switch" onclick="toggleInput('I1', this)"></div>
-                    <span style="color: #bdc3c7; font-size: 12px; margin-left: 10px;">wait toggle</span>
-                </div>
-                <div class="input-item">
-                    <span class="input-label">read I2</span>
-                    <span class="input-status">null</span>
-                    <div class="toggle-switch" onclick="toggleInput('I2', this)"></div>
-                    <span style="color: #bdc3c7; font-size: 12px; margin-left: 10px;">wait toggle</span>
-                </div>
-                <div class="input-item">
-                    <span class="input-label">read I3</span>
-                    <span class="input-status">null</span>
-                    <div class="toggle-switch" onclick="toggleInput('I3', this)"></div>
-                    <span style="color: #bdc3c7; font-size: 12px; margin-left: 10px;">wait toggle</span>
-                </div>
-                <div class="input-item">
-                    <span class="input-label">read I4</span>
-                    <span class="input-status">null</span>
-                    <div class="toggle-switch" onclick="toggleInput('I4', this)"></div>
-                    <span style="color: #bdc3c7; font-size: 12px; margin-left: 10px;">wait toggle</span>
-                </div>
-                <div class="input-item">
-                    <span class="input-label">read A0</span>
-                    <span class="input-status">null</span>
-                    <input type="text" class="input-value" placeholder="0 ms" readonly>
-                </div>
-                <div class="input-item">
-                    <span class="input-label">read A1</span>
-                    <span class="input-status">null</span>
-                    <input type="text" class="input-value" placeholder="0 ms" readonly>
-                </div>
-                <div class="input-item">
-                    <span class="input-label">read A2</span>
-                    <span class="input-status">null</span>
-                    <input type="text" class="input-value" placeholder="0 ms" readonly>
-                </div>
-            </div>
-        </div>
-    </div>
-
+        <details>
+            <summary>Motion settings and I/O</summary>
+            <form id="motion-form">
+                <label for="parameter">Setting</label>
+                <select id="parameter">
+                    <option value="G01 F">Feed rate (mm/s)</option>
+                    <option value="M205 S">Start speed (mm/s)</option>
+                    <option value="M204 A">Acceleration (mm/s²)</option>
+                    <option value="G01 J">Jerk (mm/s³)</option>
+                </select>
+                <input id="parameter-value" type="number" min="0" step="any" aria-label="Setting value" required>
+                <button data-robot-command type="submit">Apply</button>
+            </form>
+            <form id="input-form">
+                <label for="input-pin">Input</label>
+                <input id="input-pin" placeholder="I0" pattern="[IA][0-9]{1,2}" maxlength="3" required>
+                <button data-robot-command type="submit">Read</button>
+            </form>
+            <form id="output-form">
+                <label for="output-pin">Output</label>
+                <input id="output-pin" placeholder="D0" pattern="[DR][0-9]{1,2}" maxlength="3" required>
+                <button data-robot-command type="submit" value="M03">On</button>
+                <button data-robot-command type="submit" value="M05">Off</button>
+            </form>
+        </details>
+        <details>
+            <summary>Device command</summary>
+            <form id="command-form">
+                <label for="target">Device</label><select id="target"></select>
+                <input id="command" aria-label="One G-code command" placeholder="G-code" maxlength="79" required>
+                <button type="submit">Send</button>
+            </form>
+        </details>
+        <button id="signout" hidden>Disconnect</button>
+    </dialog>
+</div>
+</div>
+</main>
 <script>
-                 /*
-          * JOGGING CONTROL VIA SOFTWARE BUTTONS
-          * 
-          * This interface sends single button click events to the Delta-X software
-          * instead of sending G-code directly. Each click triggers one step movement.
-          * 
-          * Button mappings:
-          * - X+/X- : pbRight/pbLeft
-          * - Y+/Y- : pbForward/pbBackward
-          * - Z+/Z- : pbUp/pbDown
-          * - W+/W- : pbPlusRoll/pbSubRoll
-          * - U+/U- : pbPlusYaw/pbSubYaw
-          * - V+/V- : pbPlusPitch/pbSubPitch
-          * - HOME : pbHome
-          * 
-          * Step control maps to radio buttons rb01, rb05, rb10, rb50, rb100, rb500, rb1000
-          * Motion parameters map to leVelocity, leStartSpeed, leAccel, leJerk
-          * Output control maps to checkbox cbD0-cbD7, cbDx, cbRx
-          * 
-          * Each button click = one step movement in the selected direction
-          */
-        
-        // Server configuration
-        const SERVER_HOST = window.location.hostname || '127.0.0.1';
-        const SERVER_PORT = '5000';  // Use WebServer port instead of TCP Server port
-        
-        let currentStep = 1;
+"use strict";
+const byId = id => document.getElementById(id);
+const panel = byId("panel"), messages = byId("messages"), pairMessage = byId("pair-message");
+const robot = byId("robot"), target = byId("target");
+let sessionActive = false, status = null, active = null, pending = "", holdDisplay = false, reading = false;
+let homeResult = null;
+let jogMode = "step";
+let jogBank = "linear";
+let pollTimer = 0;
+let checkingRobot = false;
+let nextStep = null, nextStepTimer = 0, jogGeneration = 0;
+const tapWindowMs = 250;
+const stepPresetValues = [0.1, 0.5, 1, 5, 10, 50, 100];
+function feedback(region, text, error = false) {
+    if (region.textContent !== text) region.textContent = text;
+    region.classList.toggle("error", error);
+    region.hidden = !text;
+}
+function message(text, error = false) {
+    const region = panel.hidden ? pairMessage : messages;
+    const other = panel.hidden ? messages : pairMessage;
+    feedback(region, text, error);
+    other.hidden = true;
+}
+function id() {
+    return Array.from(crypto.getRandomValues(new Uint32Array(4)), x => x.toString(16).padStart(8, "0")).join("");
+}
+async function post(path, body, opts = {}) {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), opts.timeout || 1700);
+    try {
+        const response = await fetch("/api/v1/" + path, {
+            method: "POST", credentials: "same-origin", cache: "no-store", keepalive: opts.keepalive || false,
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify(body), signal: abort.signal
+        });
+        const data = await response.json();
+        if (!response.ok || data.ok !== true) {
+            const error = new Error(data.error?.message || "Control request failed.");
+            error.code = data.error?.code;
+            throw error;
+        }
+        return data.result;
+    } finally {
+        clearTimeout(timer);
+    }
+}
+const api = (op, args = {}, opts = {}) => post("control", {op, ...args}, opts);
+const deviceName = id => id.replace(/^robot(\d+)$/, (_, n) => "Robot " + (Number(n) + 1));
+// Why the jog controls are unavailable, in words the operator can act on.
+function jogBlockedReason(devices, current) {
+    if (!status) return "";
+    if (!current) return devices.some(d => d.id.startsWith("robot") && d.connected)
+        ? "Select a robot to jog." : "No robot is online. Connect one in Delta X Software.";
+    if (!current.connected) return deviceName(current.id) + " is offline. Connect it in Delta X Software.";
+    if (status.cell !== "Ready") return `Jogging needs Ready. The cell is ${status.cell}. Clear it in Delta X Software.`;
+    return "";
+}
+function fillSelect(element, entries) {
+    const before = element.value;
+    const signature = JSON.stringify(entries.map(({id, connected}) => [id, connected]));
+    if (element.dataset.devices === signature) return;
+    element.dataset.devices = signature;
+    const blank = document.createElement("option");
+    blank.value = "";
+    blank.textContent = element === robot ? "Select robot" : "Select device";
+    element.replaceChildren(blank, ...entries.map(device => {
+        const option = document.createElement("option");
+        option.value = device.id;
+        option.disabled = !device.connected;
+        // Offline shows once, in the state line below, not in the selected name.
+        option.textContent = deviceName(device.id);
+        return option;
+    }));
+    if (before && entries.some(device => device.id === before)) element.value = before;
+    else if (!element.dataset.initialized && entries.filter(device => device.connected).length === 1) {
+        element.value = entries.find(device => device.connected).id;
+        element.dataset.initialized = "1";
+    } else element.value = "";
+}
+function render() {
+    const devices = status?.devices || [];
+    fillSelect(robot, devices.filter(device => device.id.startsWith("robot")));
+    fillSelect(target, devices);
+    const current = devices.find(device => device.id === robot.value);
+    const available = current?.connected && status?.cell === "Ready";
+    const busy = !!(checkingRobot || active || pending || status?.jogBusy);
+    const robotStatus = byId("robot-status"), cellStatus = byId("cell-status");
+    robotStatus.textContent = !status ? "Unavailable" : current?.connected ? "Connected" :
+        current ? "Offline" : devices.some(d => d.id.startsWith("robot") && d.connected) ? "Select a robot to jog" : "No robot online";
+    robotStatus.classList.toggle("good", !!current?.connected && !!status);
+    robotStatus.classList.toggle("warn", !!status && !!current && !current.connected);
+    const jogBlocked = checkingRobot ? "" : jogBlockedReason(devices, current);
+    feedback(byId("jog-blocked"), jogBlocked);
+    panel.dataset.blocked = jogBlocked ? "true" : "false";
+    cellStatus.textContent = checkingRobot ? "Updating…" : active ? "Hold active" : pending === "home" ? "Homing" :
+        pending === "step" ? (nextStep ? "Next " + nextStep.direction : "Jogging") :
+        pending ? "Command active" : status?.jogBusy ? "Finishing move" :
+        status?.cell === "Ready" ? "Ready" : (status?.cell || "No connection");
+    cellStatus.hidden = !current?.connected && status?.cell === "Ready";
+    cellStatus.classList.toggle("good", !!available && !busy);
+    cellStatus.classList.toggle("warn", !!status && (!available || !!busy));
+    const hasJoints = /[WUV]/.test(current?.rotaryAxes || "");
+    if (!hasJoints) jogBank = "linear";
+    const jointView = jogBank === "rotary";
+    byId("directions").hidden = jointView;
+    byId("rotary").hidden = !jointView;
+    byId("bank-rotary").hidden = !hasJoints;
+    for (const bank of ["linear", "rotary"]) {
+        const tab = byId("bank-" + bank);
+        tab.disabled = busy || !hasJoints;
+        tab.setAttribute("aria-pressed", String(bank === jogBank));
+    }
+    byId("mode-hold").hidden = jointView;
+    byId("step-unit").textContent = jointView ? "(deg)" : "(mm)";
+    byId("presets").setAttribute("aria-label", jointView ? "Joint step in degrees" : "Linear step in millimeters");
+    for (const button of document.querySelectorAll(".grid button,.preset,.rotary button")) {
+        if (button.dataset.mode) button.hidden = jointView || button.dataset.mode !== jogMode;
+        if (button.dataset.axis) button.hidden = !jointView || jogMode !== "step" || !current?.rotaryAxes?.includes(button.dataset.axis);
+        const stepPad = button.dataset.mode === "step" || !!button.dataset.axis;
+        const allowTap = stepPad && pending === "step" && !checkingRobot && !status?.jogBusy;
+        button.disabled = !available || button.hidden || (busy && !allowTap && button !== active?.button);
+    }
+    for (const mode of ["step", "hold"]) {
+        const button = byId("mode-" + mode);
+        button.setAttribute("aria-pressed", String(jogMode === mode));
+        button.disabled = busy;
+    }
+    byId("step-settings").hidden = jogMode !== "step";
+    const unit = jointView ? "deg" : "mm";
+    const largeStep = jogMode === "step" && current?.step >= 50;
+    const hint = byId("mode-hint");
+    hint.hidden = !!jogBlocked;
+    hint.classList.toggle("large", largeStep);
+    hint.textContent = jogMode === "hold"
+        ? "Hold an axis to jog in 1 mm steps. Release to stop."
+        : largeStep ? `Large step: each tap moves ${Number(current.step.toPrecision(6))} ${unit}. Check that the path is clear.`
+        : "Tap an axis to step.";
+    const home = byId("home");
+    home.disabled = !available || busy;
+    home.textContent = pending === "home" ? "Homing…" : "Home robot";
+    const blocked = !status ? "No connection to Delta X Software." : !current ? "Select a connected robot." :
+        !current.connected ? "The selected robot is offline." : status.cell !== "Ready" ?
+        `Homing requires Ready. Cell: ${status.cell}.` : "";
+    const homeFeedback = pending === "home" ? {text: "Waiting for the robot…"} :
+        !blocked && homeResult && homeResult.device === current?.id ? homeResult : {text: blocked};
+    feedback(byId("home-status"), homeFeedback.text, homeFeedback.error);
+    for (const button of document.querySelectorAll("[data-robot-command]")) button.disabled = !available || busy;
+    byId("command-form").querySelector("button").disabled =
+        !devices.some(device => device.id === target.value && device.connected) || busy || status?.cell !== "Ready";
+    robot.disabled = !!active || pending;
+    const normal = current?.step;
+    const shown = holdDisplay ? 1 : normal;
+    byId("jog-increment").textContent = jogMode === "hold" ? "1" : normal == null ? "—" : Number(normal.toPrecision(6));
+    for (const preset of document.querySelectorAll(".preset"))
+        preset.setAttribute("aria-pressed", Math.abs(Number(preset.dataset.step) - shown) < .00001);
+    byId("step-info").textContent = holdDisplay ? "Hold step: 1 mm" :
+        normal == null ? "No robot selected" : Number(normal.toPrecision(6)) + (jointView ? " deg" : " mm");
+}
+const toolsSheet = byId("robot-tools");
+byId("open-tools").addEventListener("click", () => {
+    clearNextStep();
+    if (active) endHold();
+    toolsSheet.insertBefore(messages, byId("signout"));
+    toolsSheet.showModal();
+});
+byId("close-tools").addEventListener("click", () => toolsSheet.close());
+toolsSheet.addEventListener("close", () => toolsSheet.before(messages));
+function showPair(text = "", error = false) {
+    clearNextStep();
+    if (toolsSheet.open) toolsSheet.close();
+    sessionActive = false;
+    clearInterval(pollTimer);
+    status = null;
+    holdDisplay = false;
+    homeResult = null;
+    jogMode = "step";
+    jogBank = "linear";
+    byId("pair").hidden = false;
+    byId("signout").hidden = true;
+    panel.hidden = true;
+    message(text, error);
+}
+async function refresh() {
+    if (workspace !== "robot" || !sessionActive || active || pending || reading) return;
+    reading = true;
+    const generation = jogGeneration;
+    try {
+        const next = await api("status");
+        if (generation !== jogGeneration || workspace !== "robot" || !sessionActive || active || pending) return;
+        const wasOffline = !status;
+        checkingRobot = false;
+        status = next;
+        render();
+        if (wasOffline) message("");
+    } catch (e) {
+        if (generation !== jogGeneration || workspace !== "robot" || !sessionActive || active || pending) return;
+        if (e.code === "session_required") {
+            showPair("Session expired. Scan a new QR.", true);
+            return;
+        }
+        checkingRobot = false;
+        status = null;
+        render();
+        message(e.message || "Connection lost.", true);
+    } finally { reading = false; }
+}
+async function openSession() {
+    try {
+        const pairingError = await pairingResult;
+        if (pairingError) throw pairingError;
+        status = await api("status");
+        checkingRobot = false;
+        sessionActive = true;
+        byId("pair").hidden = true;
+        byId("signout").hidden = false;
+        panel.hidden = false;
+        render();
+        message("");
+        clearInterval(pollTimer);
+        pollTimer = setInterval(refresh, 1000);
+    } catch (e) {
+        const unpaired = e.code === "session_required";
+        showPair(unpaired ? "" : e.message || "Could not connect. Scan a new QR.", !unpaired);
+    }
+}
+byId("signout").addEventListener("click", () => {
+    endHold();
+    showPair("Disconnected.");
+    post("session/end", {}, {keepalive: true})
+        .catch(() => message("Could not confirm disconnect. Close this tab.", true));
+});
+robot.addEventListener("change", () => { robot.dataset.initialized = "1"; holdDisplay = false; homeResult = null; render(); });
+target.addEventListener("change", () => { target.dataset.initialized = "1"; render(); });
+for (const bank of ["linear", "rotary"]) byId("bank-" + bank).addEventListener("click", () => {
+    if (byId("bank-" + bank).disabled) return;
+    jogBank = bank;
+    if (bank === "rotary") {
+        jogMode = "step";
+        holdDisplay = false;
+    }
+    render();
+});
+for (const mode of ["step", "hold"]) byId("mode-" + mode).addEventListener("click", () => {
+    if (active || pending || status?.jogBusy) return;
+    jogMode = mode;
+    holdDisplay = false;
+    render();
+});
 
-        // Initialize
-        document.addEventListener('DOMContentLoaded', function() {
-            // Prevent context menu on long press
-            document.addEventListener('contextmenu', function(e) {
+async function waitForJob(result, step = false) {
+    if (!result.commandId) throw new Error("No command ID received. Check the robot before retrying.");
+    const started = performance.now();
+    let state = result;
+    while (sessionActive && performance.now() - started < 125000) {
+        if (state.state && state.state !== "pending") {
+            if (state.state === "completed") return state;
+            throw Object.assign(new Error(state.detail || "The command failed."), {code: "command_failed"});
+        }
+        if (state.state === "pending") {
+            const interval = step ? (performance.now() - started < 2000 ? 50 : 200) : 500;
+            await new Promise(resolve => setTimeout(resolve, interval));
+            if (!sessionActive) break;
+        }
+        state = await api("command.status", {commandId: result.commandId});
+    }
+    throw new Error("No completion received. Check the robot before retrying.");
+}
+function clearNextStep() {
+    clearTimeout(nextStepTimer);
+    nextStep = null;
+    if (pending === "step") byId("cell-status").textContent = "Jogging";
+}
+async function tapStep(button, direction) {
+    if (button.disabled || button.hidden || document.hidden || toolsSheet.open ||
+        workspace !== "robot" || !sessionActive || !robot.value || checkingRobot || active ||
+        status?.cell !== "Ready" || status.jogBusy || jogMode !== "step") return;
+    const device = robot.value;
+    const expectedStep = status.devices.find(item => item.id === device)?.step;
+    if (pending === "step") {
+        // Keep just the latest tap while a step is finishing. A slow move or
+        // lost connection must never accumulate movement for later.
+        clearNextStep();
+        nextStep = {button, device, direction, expectedStep, expires: performance.now() + tapWindowMs};
+        nextStepTimer = setTimeout(clearNextStep, tapWindowMs);
+        byId("cell-status").textContent = "Next " + direction;
+        return;
+    }
+    if (pending) return;
+    pending = "step";
+    ++jogGeneration;
+    holdDisplay = false;
+    message("");
+    render();
+    try {
+        let tap = {device, direction, expectedStep};
+        while (tap) {
+            const result = await api("jog.step", {id: id(), device: tap.device, direction: tap.direction,
+                expectedStep: tap.expectedStep, waitForCompletion: true});
+            await waitForJob(result, true);
+            tap = nextStep;
+            clearNextStep();
+            if (!tap || performance.now() >= tap.expires || document.hidden || toolsSheet.open ||
+                workspace !== "robot" || !sessionActive || tap.device !== robot.value || tap.button.disabled) break;
+        }
+    } catch (e) {
+        if (sessionActive && e.code === "session_required") showPair("Session expired. Scan a new QR.", true);
+        else if (sessionActive) {
+            checkingRobot = true;
+            message(e.message || "Step was not confirmed. Check the robot.", true);
+        }
+    } finally {
+        clearNextStep();
+        pending = "";
+        if (sessionActive) {
+            render();
+            if (checkingRobot) refresh();
+        }
+    }
+}
+async function activity(op, args, home = false) {
+    if (!sessionActive || pending || active) return;
+    pending = home ? "home" : "command";
+    if (home) homeResult = null;
+    const report = home ? (text, error = false) => { homeResult = {device: args.device, text, error}; } : message;
+    render();
+    try {
+        const result = await api(op, {id: id(), ...args});
+        if (result.step != null) {
+            const item = status?.devices.find(device => device.id === args.device);
+            if (item) item.step = result.step;
+            holdDisplay = false;
+            render();
+        }
+        if (result.commandId) {
+            if (!home) message("Command accepted.");
+            const state = await waitForJob(result);
+            report(home ? "Robot homed." : state.detail || "Completed.");
+        } else if (home) report("Homing was not confirmed. Check the robot before retrying.", true);
+        else message("Step size updated.");
+    } catch (e) {
+        if (sessionActive && e.code === "session_required") showPair("Session expired. Scan a new QR.", true);
+        else if (sessionActive) report(home && !e.code ?
+            "Connection interrupted. Check the robot before retrying Home." : e.message || "Request failed. Check the robot.", true);
+    } finally {
+        pending = "";
+        if (sessionActive) { render(); refresh(); }
+    }
+}
+function endHold() {
+    const held = active;
+    if (!held) return;
+    active = null;
+    clearTimeout(held.next);
+    held.button.classList.remove("engaged");
+    held.button.setAttribute("aria-pressed", "false");
+    // Do not admit a Step until the authoritative server status has caught up.
+    if (status) status.jogBusy = true;
+    if (held.lease) {
+        api("jog.stop", {lease: held.lease}, {keepalive: true}).then(result => {
+            if (!sessionActive) return;
+            message(result.state === "draining" ? "Finishing the last 1 mm move." : "");
+            refresh();
+        }).catch(() => { if (sessionActive) message("Hold heartbeat stopped. Check the machine.", true); });
+    }
+    render();
+}
+async function pulse(held) {
+    if (active !== held) return;
+    try {
+        await api("jog.pulse", {lease: held.lease}, {timeout: 650});
+        if (active === held) held.next = setTimeout(() => pulse(held), 105);
+    } catch (e) {
+        if (active === held) {
+            endHold();
+            message(e.message || "Hold timed out.", true);
+        }
+    }
+}
+async function beginHold(button, direction, pointer) {
+    if (!sessionActive || active || pending || button.disabled || !robot.value) return;
+    const held = {button, pointer, lease: "", next: 0};
+    active = held;
+    button.classList.add("engaged");
+    button.setAttribute("aria-pressed", "true");
+    render();
+    try {
+        const prepared = await api("jog.prepare", {device: robot.value, direction}, {timeout: 850});
+        held.lease = prepared.lease;
+        if (active !== held) {
+            await api("jog.stop", {lease: held.lease}, {keepalive: true});
+            return;
+        }
+        holdDisplay = true;
+        message("Hold active · 1 mm");
+        render();
+        pulse(held);
+    } catch (e) {
+        if (active === held) endHold();
+        message(e.message || "Hold could not start.", true);
+    }
+}
+
+for (const axis of "XYZ") {
+    const pad = byId(axis === "Z" ? "z-rail" : "xy-pad");
+    for (const mode of ["step", "hold"]) for (const sign of ["-", "+"]) {
+        const button = document.createElement("button");
+        const direction = axis + sign;
+        button.type = "button";
+        button.className = mode;
+        button.dataset.mode = mode;
+        button.dataset.direction = direction;
+        button.hidden = jogMode !== mode;
+        button.textContent = axis + (sign === "-" ? "−" : "+");
+        button.setAttribute("aria-label", (mode === "hold" ? "Hold to move " : "Step ") + button.textContent);
+        if (mode === "step") button.addEventListener("click", () => tapStep(button, direction));
+        else {
+            button.setAttribute("aria-pressed", "false");
+            button.addEventListener("pointerdown", e => {
+                if (e.button !== 0 || !e.isPrimary || active || button.disabled) return;
                 e.preventDefault();
+                try { button.setPointerCapture(e.pointerId); } catch (_) { return; }
+                beginHold(button, direction, e.pointerId);
             });
-            
-            // Add touch feedback
-            document.querySelectorAll('.touch-feedback').forEach(element => {
-                element.addEventListener('touchstart', function() {
-                    this.classList.add('touched');
-                    setTimeout(() => {
-                        this.classList.remove('touched');
-                    }, 600);
-                });
+            for (const event of ["pointerup", "pointercancel", "lostpointercapture"])
+                button.addEventListener(event, e => { if (active?.pointer === e.pointerId) endHold(); });
+            button.addEventListener("pointermove", e => {
+                if (active?.pointer !== e.pointerId) return;
+                if (document.elementFromPoint(e.clientX, e.clientY) !== button) endHold();
             });
-        });
-
-        // Generic function to send data to server
-        function sendToServer(data) {
-            return new Promise((resolve, reject) => {
-                const xhr = new XMLHttpRequest();
-                xhr.open("POST", `http://${SERVER_HOST}:${SERVER_PORT}`, true);
-  xhr.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
-                xhr.timeout = 3000;
-                
-  xhr.onreadystatechange = function() {
-                    if (this.readyState == 4) {
-                        if (this.status == 200) {
-                            console.log('Success:', this.responseText);
-                            resolve(this.responseText);
-                        } else {
-                            console.error('Error:', this.status);
-                            reject(new Error(`HTTP ${this.status}`));
-                        }
-                    }
-                };
-                
-                xhr.onerror = function() {
-                    reject(new Error('Network error'));
-                };
-                
-                xhr.ontimeout = function() {
-                    reject(new Error('Timeout'));
-                };
-                
-                xhr.send(data);
-                console.log('Sent:', data);
+            button.addEventListener("keydown", e => {
+                if (e.code !== "Space" || e.repeat) return;
+                e.preventDefault();
+                beginHold(button, direction, "key");
             });
-        }
-
-
-
-        // Jogging functions
-        function startJog(direction) {
-            // Map direction to button names
-            const buttonMap = {
-                'X+': 'pbRight',
-                'X-': 'pbLeft', 
-                'Y+': 'pbForward',
-                'Y-': 'pbBackward',
-                'Z+': 'pbUp',
-                'Z-': 'pbDown',
-                'W+': 'pbPlusRoll',
-                'W-': 'pbSubRoll',
-                'U+': 'pbPlusYaw',
-                'U-': 'pbSubYaw',
-                'V+': 'pbPlusPitch',
-                'V-': 'pbSubPitch'
-            };
-            
-            const buttonName = buttonMap[direction];
-            if (!buttonName) return;
-            
-            // Send single button click event
-            sendToServer(`Event=QToolButton,${buttonName},click`);
-        }
-
-        function stopJog() {
-            // No need to do anything since we only send single clicks
-            // This function is kept for compatibility with the HTML event handlers
-        }
-
-        function sendJogCommand(direction) {
-            // This function is no longer needed as we're using button press events
-            // But keeping it for backward compatibility
-            const buttonMap = {
-                'X+': 'pbRight',
-                'X-': 'pbLeft', 
-                'Y+': 'pbForward',
-                'Y-': 'pbBackward',
-                'Z+': 'pbUp',
-                'Z-': 'pbDown',
-                'W+': 'pbPlusRoll',
-                'W-': 'pbSubRoll',
-                'U+': 'pbPlusYaw',
-                'U-': 'pbSubYaw',
-                'V+': 'pbPlusPitch',
-                'V-': 'pbSubPitch'
-            };
-            
-            const buttonName = buttonMap[direction];
-            if (buttonName) {
-                sendToServer(`Event=QToolButton,${buttonName},click`);
-            }
-        }
-
-        // Step control
-        function setStep(step, element) {
-            currentStep = step;
-            
-            // Update active button
-            document.querySelectorAll('.step-btn').forEach(btn => {
-                btn.classList.remove('active');
+            button.addEventListener("keyup", e => {
+                if (e.code === "Space" && active?.pointer === "key") { e.preventDefault(); endHold(); }
             });
-            
-            // Add active class to clicked button
-            if (element) {
-                element.classList.add('active');
-            } else {
-                // Fallback: find button by step value
-                document.querySelectorAll('.step-btn').forEach(btn => {
-                    if (btn.textContent == step.toString()) {
-                        btn.classList.add('active');
-                    }
-                });
-            }
-            
-            // Map step to corresponding radio button
-            const stepButtonMap = {
-                0.1: 'rb01',
-                0.5: 'rb05', 
-                1: 'rb10',
-                5: 'rb50',
-                10: 'rb100',
-                50: 'rb500',
-                100: 'rb1000'
-            };
-            
-            const radioButtonName = stepButtonMap[step];
-            if (radioButtonName) {
-                // Send radio button selection event
-                sendToServer(`Event=QRadioButton,${radioButtonName},check`);
-                console.log(`Step changed to ${step}mm, mapped to ${radioButtonName}`);
-            }
+            button.addEventListener("blur", () => { if (active?.pointer === "key") endHold(); });
         }
+        pad.append(button);
+    }
+}
+for (const mm of stepPresetValues) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "preset";
+    button.dataset.step = mm;
+    if (mm >= 50) {
+        button.dataset.large = "";
+        button.title = "Large step";
+    }
+    button.textContent = mm;
+    button.addEventListener("click", () => activity("step.set", {device: robot.value, mm}));
+    byId("presets").append(button);
+}
+for (const axis of "WUV") for (const sign of ["-", "+"]) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.axis = axis;
+    button.textContent = axis + (sign === "-" ? "−" : "+");
+    button.addEventListener("click", () => tapStep(button, axis + sign));
+    byId("rotary").append(button);
+}
+function leaveJogPad() {
+    clearNextStep();
+    endHold();
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) leaveJogPad(); });
+for (const event of ["blur", "pagehide", "offline"]) window.addEventListener(event, leaveJogPad);
+byId("home").addEventListener("click", () => {
+    if (!byId("home").disabled) return activity("device.command", {device: robot.value, command: "G28"}, true);
+});
+byId("command-form").addEventListener("submit", e => {
+    e.preventDefault();
+    activity("device.command", {device: target.value, command: byId("command").value.trim().toUpperCase()});
+});
+byId("motion-form").addEventListener("submit", e => {
+    e.preventDefault();
+    const parameter = byId("parameter").value;
+    const value = byId("parameter-value").value.trim();
+    if (!/^[0-9]+(?:\.[0-9]+)?$/.test(value)) { message("Enter a nonnegative decimal.", true); return; }
+    activity("device.command", {device: robot.value, command: parameter + value});
+});
+byId("input-form").addEventListener("submit", e => {
+    e.preventDefault();
+    activity("device.command", {device: robot.value, command: "M07 " + byId("input-pin").value});
+});
+byId("output-form").addEventListener("submit", e => {
+    e.preventDefault();
+    if (e.submitter?.value !== "M03" && e.submitter?.value !== "M05") return;
+    activity("device.command", {device: robot.value, command: e.submitter.value + " " + byId("output-pin").value});
+});
 
-        // Output control
-        function toggleOutput(outputName, element) {
-            const isActive = element.classList.contains('active');
-            element.classList.toggle('active');
-            
-            const state = !isActive;
-            // Send checkbox click event to software
-            sendToServer(`Event=QCheckBox,cb${outputName},click`);
+// The one-use QR code stays out of the page GET and the browser history.
+const pairingCode = new URLSearchParams(location.hash.slice(1)).get("pair");
+if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+// Redeem at scan time so the operator can use the feeder first.
+const pairingResult = pairingCode === null ? Promise.resolve(null) :
+    post("pair", {code: pairingCode}).then(() => null, error => error);
+let workspace = "choose";
+let feederController;
+let feederLoad;
+let connecting = false;
+
+async function loadFeeder() {
+    const host = byId("feeder-host");
+    const root = host.shadowRoot || host.attachShadow({mode: "open"});
+    const loading = byId("feeder-loading");
+    loading.textContent = "Loading tray…";
+    byId("retry-feeder").hidden = true;
+    try {
+        const [page, module] = await Promise.all([fetch("/feeder/"), import("/feeder/feeder.js")]);
+        if (!page.ok) throw new Error("Tray unavailable");
+        const doc = new DOMParser().parseFromString(await page.text(), "text/html");
+        const tray = document.importNode(doc.querySelector("main.feeder"), true);
+        tray.classList.add("embedded");
+        tray.querySelector(".tray-head").append(tray.querySelector("#focus-mode"));
+        const style = document.createElement("link");
+        style.rel = "stylesheet";
+        style.href = "/feeder/feeder.css";
+        const styled = new Promise((resolve, reject) => { style.onload = resolve; style.onerror = reject; });
+        root.replaceChildren(style, tray);
+        await styled;
+        feederController = module.mountFeeder(root, {openRobot: async () => {
+            await chooseWorkspace("robot");
+            if (workspace === "robot") (panel.hidden ? byId("feeder-tool") : robot).focus();
+        }});
+        loading.hidden = true;
+    } catch {
+        root.replaceChildren();
+        loading.textContent = "Could not load the feeder.";
+        byId("retry-feeder").hidden = false;
+    }
+}
+
+async function chooseWorkspace(next) {
+    if (workspace !== next) {
+        if (workspace === "robot") {
+            leaveJogPad();
+            checkingRobot = true;
+            if (sessionActive) render();
         }
-
-        // Input control
-        function toggleInput(inputName, element) {
-            element.classList.toggle('active');
-            // Send input read request to software
-            sendToServer(`#${inputName}`);
+        if (workspace === "feeder") feederController?.pause();
+        workspace = next;
+        byId("console").dataset.view = next;
+        for (const tool of ["robot", "feeder"]) {
+            byId(tool + "-workspace").hidden = tool !== next;
+            byId(tool + "-tool").setAttribute("aria-pressed", String(tool === next));
         }
-
-        // Home function
-        function goHome() {
-            console.log('goHome() function called');
-            // Send home command to software - pbHome is QToolButton but connected as QPushButton
-            const command = 'Event=QToolButton,pbHome,click';
-            console.log('Sending command:', command);
-            console.log('To server:', `${SERVER_HOST}:${SERVER_PORT}`);
-            
-            sendToServer(command)
-                .then(response => {
-                    console.log('Home command successful:', response);
-                })
-                .catch(error => {
-                    console.error('Home command failed:', error);
-                });
-        }
-
-        // Motion parameter updates
-        document.getElementById('feedRate').addEventListener('change', function() {
-            // Set velocity (F parameter)
-            sendToServer(`leVelocity=${this.value}`);
-        });
-
-        document.getElementById('speedRate').addEventListener('change', function() {
-            // Set start speed (S parameter)
-            sendToServer(`leStartSpeed=${this.value}`);
-        });
-
-        document.getElementById('acceleration').addEventListener('change', function() {
-            // Set acceleration (A parameter)
-            sendToServer(`leAccel=${this.value}`);
-        });
-
-        document.getElementById('jerk').addEventListener('change', function() {
-            // Set jerk (J parameter)
-            sendToServer(`leJerk=${this.value}`);
-        });
-
-        // Prevent zoom on double tap
-        let lastTouchEnd = 0;
-        document.addEventListener('touchend', function (event) {
-            const now = (new Date()).getTime();
-            if (now - lastTouchEnd <= 300) {
-                event.preventDefault();
-            }
-            lastTouchEnd = now;
-        }, false);
-
-        // Handle orientation change
-        window.addEventListener('orientationchange', function() {
-            setTimeout(() => {
-                window.scrollTo(0, 0);
-            }, 100);
-        });
+    }
+    if (next === "feeder") {
+        if (!feederLoad) feederLoad = loadFeeder();
+    } else if (sessionActive) {
+        refresh();
+    } else if (!connecting) {
+        connecting = true;
+        message("Connecting…");
+        try { await openSession(); } finally { connecting = false; }
+    }
+}
+byId("robot-tool").addEventListener("click", () => chooseWorkspace("robot"));
+byId("feeder-tool").addEventListener("click", () => chooseWorkspace("feeder"));
+byId("retry-feeder").addEventListener("click", () => { feederLoad = loadFeeder(); });
 </script>
 </body>
 </html>
-
-
-<!-- <!DOCTYPE html>
-<html lang="vi">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Robot Control Web Page</title>
-    <script src="https://ajax.googleapis.com/ajax/libs/jquery/3.6.3/jquery.min.js"></script>
-</head>
-<body>
-  <h1>Robot Control Web Page</h1>
-  <button id="btn-left">Move Left</button>
-  <button id="btn-right">Move Right</button>
-
-  <script>
-  $(document).ready(function() {
-    $("#btn-left").click(function() {
-      // Send the "move left" message to the server.
-      $.ajax({
-        url: "http://192.168.1.8:8844",
-        method: "POST",
-        data: {
-          command: "move left"
-        }
-      });
-    });
-
-    $("#btn-right").click(function() {
-      // Send the "move right" message to the server.
-      $.ajax({
-        url: "http://192.168.1.8:8844",
-        method: "POST",
-        data: {
-          command: "move right"
-        }
-      });
-    });
-  });
-  </script>
-</body>
-</html> -->

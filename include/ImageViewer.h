@@ -10,6 +10,8 @@
 #include <UnityTool.h>
 #include <VariableManager.h>
 #include <PointTool.h>
+#include <optional>
+#include "DetectionBoxOverlay.h"
 
 class CustomScene : public QGraphicsScene
 {
@@ -660,208 +662,40 @@ private:
     QGraphicsSimpleTextItem* blackTextItems[4];
 };
 
-class CameraAreaItem : public QObject
+class CameraAreaItem
 {
-    Q_OBJECT
 public:
-    CameraAreaItem(QRectF rect = QRectF(0, 0, 0, 0))
-    {
-        size = POINT_SIZE;
-
-        this->rect = rect;
-
-        for (int i = 0; i < 3; i++)
-        {
-            whiteRectItems[i] = new QGraphicsRectItem;
-            blackRectItems[i] = new QGraphicsRectItem;
-
-            whiteRectItems[i]->setPen(QPen(Qt::white, 2));
-            blackRectItems[i]->setPen(QPen(Qt::black, 1));
-
-            whiteRectItems[i]->setZValue(1);
-            blackRectItems[i]->setZValue(1.1f);
-        }
-
-        rectToLine();
-
-        updateVisual();
-    }
-
-    ~CameraAreaItem()
-    {
-        delete whiteRectItems[0];
-        delete blackRectItems[0];
-
-        delete whiteRectItems[1];
-        delete blackRectItems[1];
-    }
-
-    void SetValue(QRectF r)
-    {
-        rect = r;
-
-        rectToLine();
-        updateVisual();
-    }
-
-    void SetPoint1(QPointF p)
-    {
-        diagonalLine.setP1(p);
-        lineToRect();
-        updateVisual();
-    }
-
-    void SetPoint2(QPointF p)
-    {
-        diagonalLine.setP2(p);
-        lineToRect();
-        updateVisual();
-    }
-
-    QRectF GetValue()
-    {
-        return rect;
-    }
+    void SetValue(QRectF value) { rect = value; }
+    QRectF GetValue() const { return rect; }
 
     void Scale(float scale)
     {
-        SetTopLeft(TopLeft() * scale);
-        SetBottomRight(BottomRight() * scale);
+        SetTopLeft(rect.topLeft() * scale);
+        SetBottomRight(rect.bottomRight() * scale);
     }
 
-    int OverPoint(QPointF mousePos)
+    int OverPoint(QPointF mousePos) const
     {
-        if (abs(rect.topLeft().x() - mousePos.x()) < size && abs(rect.topLeft().y() - mousePos.y()) < size)
-        {
+        const auto near = [&](QPointF point) {
+            return qAbs(point.x() - mousePos.x()) < size && qAbs(point.y() - mousePos.y()) < size;
+        };
+        if (near(rect.topLeft()))
             return 1;
-        }
-
-        if (abs(rect.bottomRight().x() - mousePos.x()) < size && abs(rect.bottomRight().y() - mousePos.y()) < size)
-        {
+        if (near(rect.bottomRight()))
             return 2;
-        }
-
         return -1;
     }
 
-    void SetTopLeft(QPointF p)
-    {
-
-        rect.setTopLeft(p);
-        rectToLine();
-        updateVisual();
-    }
-
-    void SetBottomRight(QPointF p)
-    {
-        rect.setBottomRight(p);
-        rectToLine();
-        updateVisual();
-    }
-
-    QPointF TopLeft()
-    {
-        return rect.topLeft();
-    }
-
-    QPointF BottomRight()
-    {
-        return rect.bottomRight();
-    }
-
-    bool IsOverPoint(QPointF mousePos)
-    {
-        if (abs(rect.topLeft().x() - mousePos.x()) < size && abs(rect.topLeft().y() - mousePos.y()) < size)
-        {
-            return true;
-        }
-
-        if (abs(rect.bottomRight().x() - mousePos.x()) < size && abs(rect.bottomRight().y() - mousePos.y()) < size)
-        {
-            return true;
-        }
-
-        return false;
-    }
-
-    void SetThin(float value)
-    {
-        size = POINT_SIZE * value;
-
-        for (int i = 0; i < 3; i++)
-        {
-            whiteRectItems[i]->setPen(QPen(Qt::white, value * 2));
-            blackRectItems[i]->setPen(QPen(Qt::black, value));
-        }
-
-        updateVisual();
-    }
-
-    void SetScene(QGraphicsScene* scene)
-    {
-        for (int i = 0; i < 3; i++)
-        {
-            scene->addItem(blackRectItems[i]);
-            scene->addItem(whiteRectItems[i]);
-        }
-    }
-
-    void SetVisible(bool value)
-    {
-        for (int i = 0; i < 3; i++)
-        {
-            whiteRectItems[i]->setVisible(value);
-            blackRectItems[i]->setVisible(value);
-        }
-    }
+    void SetTopLeft(QPointF point) { rect.setTopLeft(point); }
+    void SetBottomRight(QPointF point) { rect.setBottomRight(point); }
+    void SetThin(float value) { size = POINT_SIZE * value; }
+    void SetVisible(bool value) { visible = value; }
+    bool IsVisible() const { return visible; }
 
 private:
-    void updateVisual()
-    {
-        QRectF rect1;
-        QRectF rect2;
-
-        rect1.setTopLeft(rect.topLeft() - QPointF(size/2, size/2));
-        rect1.setBottomRight(rect.topLeft() + QPointF(size/2, size/2));
-
-        rect2.setTopLeft(rect.bottomRight() - QPointF(size/2, size/2));
-        rect2.setBottomRight(rect.bottomRight() + QPointF(size/2, size/2));
-
-
-        whiteRectItems[0]->setRect(rect1);
-        blackRectItems[0]->setRect(rect1);
-
-        whiteRectItems[1]->setRect(rect2);
-        blackRectItems[1]->setRect(rect2);
-
-        whiteRectItems[2]->setRect(rect);
-        blackRectItems[2]->setRect(rect);
-    }
-
-    void lineToRect()
-    {
-        QPointF p1 = diagonalLine.p1();
-        QPointF p2 = diagonalLine.p2();
-
-        rect.setTop(p1.y() < p2.y()? p1.y() : p2.y());
-        rect.setBottom(p1.y() > p2.y()? p1.y() : p2.y());
-        rect.setLeft(p1.x() < p2.x()? p1.x() : p2.x());
-        rect.setRight(p1.x() > p2.x()? p1.x() : p2.x());
-    }
-
-    void rectToLine()
-    {
-
-        diagonalLine.setP1(rect.topLeft());
-        diagonalLine.setP2(rect.bottomRight());
-    }
-
-    float size;
-
     QRectF rect;
-    QLineF diagonalLine;
-    QGraphicsRectItem* whiteRectItems[3];
-    QGraphicsRectItem* blackRectItems[3];
+    float size = POINT_SIZE;
+    bool visible = false;
 };
 
 #define MAX_DRAWING_OBJECT_NUMBER 400
@@ -883,8 +717,9 @@ public:
     void DrawTexts(QMap<QString, QPointF> texts);
     void TurnOnTool(bool value);
     void TurnOnObjects(bool value);
+    void setDetectionBoxes(const QList<DetectionBoxOverlay>& boxes);
     void SetPointTitles(QString p1Text, QString p2Text);
-    void SetMappingPointTitle(QString text);
+    void setMappingMarker(std::optional<QPointF> pixel);
     QPointF GetPoint1();
     QPointF GetPoint2();
     QSize GetImageSize();
@@ -926,6 +761,8 @@ public slots:
     void SelectNoTool();
 
     void SetImage(QPixmap pixmap);
+    void FitImage();
+    void HighlightObject(const QPolygonF& outline);
 
     void SetQuadrangle(QPolygonF poly);
 
@@ -938,17 +775,25 @@ signals:
 
     void changedPoints(QPointF p1, QPointF p2);
     void changedMappingPoint(QPointF p);
+    void mappingPointUnpinned();
+    void mappingPointerMoved(QPointF pixel, bool onImage);
     void changedQuadrangle(QPolygonF poly);
     void changedArea(QRectF rect);
     void changedRect(QRectF rect);
     void changedLine(QLineF line);
     void selectedNoTool();
+    void imageAvailabilityChanged(bool available);
+    void zoomChanged();
 
 protected:
+    void resizeEvent(QResizeEvent* event) override;
     void wheelEvent(QWheelEvent *) override;
+    void drawForeground(QPainter* painter, const QRectF& exposed) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    bool viewportEvent(QEvent* event) override;
 
     void changeToolIconInArea(QIcon icon);
     QPoint getMousePositionOnImage(QMouseEvent *event);
@@ -959,13 +804,12 @@ protected:
     void processRectPressEvent(QPoint mousePos);
     void processPointPressEvent(QPoint mousePos);
     void processLinePressEvent(QPointF mousePos);
-    void processMappingPressEvent(QPoint mousePos);
+    std::optional<QPointF> mappingPixel(QPoint viewportPosition) const;
 
     void drawQuadrangle();
     void drawArea();
     void drawLine();
     void drawPoint();
-    void drawMappingPoint();
     void drawStrokeLine(QLineF line);
     void drawStrokeRect(QRect rect);
     void drawStrokeText(QString text, QPoint pos);
@@ -974,6 +818,8 @@ protected:
 
     bool isInRange(QPolygonF poly);
     void updateScale(float scale);
+    void setFitMode(bool fit);
+    bool m_fitImage = true;
 
     QPixmap lastCursorIcon;
 
@@ -981,7 +827,7 @@ protected:
     CameraRectItem cRect;
     CameraPointItem cPoint;
     CameraPointItem cPoint2;
-    CameraPointItem cMappingPoint;
+    std::optional<QPointF> m_mappingMarker;
     CameraQuadangleItem cQuadangle;
     CameraAreaItem cArea;
 
@@ -990,14 +836,19 @@ protected:
 
     QList<QGraphicsRectItem*> rectItems;
     QList<QGraphicsPolygonItem*> polygonItems;
+    QGraphicsPolygonItem* m_highlightedObject = nullptr;
     QList<QGraphicsTextItem*> textItems;
+
+    QList<DetectionBoxOverlay> m_detectionBoxes;
+    bool m_showDetectionBoxes = true;
+    void paintDetectionBoxes(QPainter& painter) const;
 
     int visiblePolygon = 0;
     int visibleText = 0;
 
     bool mousePressed = false;
     bool drawStarted;
-    int selectedTool;
+    int selectedTool = NO_TOOL;
     int selectedPoint = 0;
     int lastSelectedTool;
 

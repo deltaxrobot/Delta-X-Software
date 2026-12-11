@@ -1,8 +1,23 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Delta X · Phone Camera</title>
+<link rel="stylesheet" href="/web/control-theme.css">
 <style>
-:root{color-scheme:dark;font:16px system-ui;background:#18212b;color:#edf3fa}body{max-width:620px;margin:auto;padding:22px}h1{font-size:24px}video{width:100%;max-height:55vh;border-radius:12px;background:#0c1219;object-fit:contain}button,select{font:inherit;padding:13px;border-radius:8px;border:1px solid #647589;background:#263747;color:#fff}button{background:#1678b4;cursor:pointer}button:disabled{opacity:.5}section{display:flex;gap:10px;margin:16px 0;flex-wrap:wrap}p{line-height:1.5}#status{min-height:48px}small{color:#b9c9d8}canvas{display:none}
+body { max-width: 620px; margin: auto; padding: 20px; font: 1rem/1.45 var(--dx-font); color: var(--dx-text); background: var(--dx-window); }
+h1 { font-size: 1.5rem; margin: 0; }
+video { display: block; width: 100%; max-height: 55vh; border-radius: 8px; background: #10151b; object-fit: contain; }
+button, select { min-height: 44px; padding: 8px 14px; font: inherit; color: var(--dx-text); background: var(--dx-surface); border: 1px solid var(--dx-rule); border-radius: 6px; }
+button { cursor: pointer; }
+#start { background: var(--dx-action); color: var(--dx-on-action); border-color: var(--dx-action); }
+#stop:enabled { color: var(--dx-danger); border-color: currentColor; }
+button:disabled, select:disabled { opacity: .55; cursor: default; }
+:focus-visible { outline: 2px solid var(--dx-focus); outline-offset: 2px; }
+section { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+#status { min-height: 2.9em; margin: 8px 0; }
+#status[data-tone="success"] { color: var(--dx-success); }
+#status[data-tone="danger"] { color: var(--dx-danger); }
+small { color: var(--dx-muted); }
+canvas { display: none; }
 </style>
 <h1>Delta X Phone Camera</h1><p id="status" role="status">Tap Start camera, then allow camera access.</p>
 <video id="preview" autoplay playsinline muted></video><canvas id="frame"></canvas>
@@ -45,7 +60,7 @@ start.onclick=async()=>{
   await api('/pair',{method:'POST'});
   if(generation!==run)return;
   active=true;facing.disabled=quality.disabled=true;
-  status.textContent='Connected. Delta X controls capture and acquisition.';
+  status.dataset.tone='success';status.textContent='Connected. Delta X controls capture and acquisition.';
   if(navigator.wakeLock){const lock=await navigator.wakeLock.request('screen').catch(()=>null);if(generation!==run){if(lock)await lock.release().catch(()=>{});return;}wake=lock;}
   while(active&&generation===run){
    const next=await(await api('/next')).json();
@@ -62,9 +77,9 @@ start.onclick=async()=>{
    }
    await new Promise(resolve=>setTimeout(resolve,80));
   }
- }catch(error){if(generation!==run)return;await release();status.textContent=error.name==='NotAllowedError'?'Camera permission was denied. Allow access in browser settings and tap Start.':error.name==='AbortError'?'Connection timed out. Check Wi-Fi and pair again in Delta X.':error.message;}
+ }catch(error){if(generation!==run)return;await release();status.dataset.tone='danger';status.textContent=error.name==='NotAllowedError'?'Camera permission was denied. Allow access in browser settings and tap Start.':error.name==='AbortError'?'Connection timed out. Check Wi-Fi and pair again in Delta X.':error.message;}
 };
-stop.onclick=async()=>{await release();status.textContent='Sharing stopped. Use Load Camera in Delta X to pair again.';};
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&(active||stream)){release();status.textContent='Sharing stopped because the page is hidden. Pair again in Delta X.';}});
+stop.onclick=async()=>{await release();delete status.dataset.tone;status.textContent='Sharing stopped. Use Load Camera in Delta X to pair again.';};
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&(active||stream)){release();delete status.dataset.tone;status.textContent='Sharing stopped because the page is hidden. Pair again in Delta X.';}});
 addEventListener('pagehide',()=>{if(stream)stream.getTracks().forEach(t=>t.stop());});
 </script></html>

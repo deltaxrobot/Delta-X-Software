@@ -1,8 +1,14 @@
 #include "SocketConnectionManager.h"
 #include <QCoreApplication>
 #include <QDir>
+#include <QDeadlineTimer>
 #include <QFileInfo>
 #include <QSettings>
+#include <QTimer>
+#include <QUuid>
+#include <algorithm>
+#include <memory>
+#include <utility>
 #include <QtMath>
 #include <cctype>
 #include <cmath>
@@ -46,14 +52,27 @@ int completeJsonObjectLength(const QByteArray& data)
     return 0;
 }
 
+bool readImagePoint(const QJsonValue& value, QPointF& point)
+{
+    const auto xy = value.toArray();
+    if (xy.size() != 2 || !xy[0].isDouble() || !xy[1].isDouble() ||
+        !std::isfinite(xy[0].toDouble()) || !std::isfinite(xy[1].toDouble()))
+        return false;
+    point = QPointF(xy[0].toDouble(), xy[1].toDouble());
+    return true;
+}
+
 quint64 jsonUInt64(const QJsonObject& object, const QString& key, bool* ok)
 {
     const QJsonValue value = object.value(key);
     bool converted = false;
     quint64 result = 0;
-    if (value.isString())
-        result = value.toString().toULongLong(&converted);
-    else if (value.isDouble()) {
+    if (value.isString()) {
+        const QString digits = value.toString();
+        if (digits.size() <= 20 && !digits.isEmpty() &&
+            std::all_of(digits.cbegin(), digits.cend(), [](QChar c) { return c >= '0' && c <= '9'; }))
+            result = digits.toULongLong(&converted);
+    } else if (value.isDouble()) {
         const double number = value.toDouble();
         // JSON numbers are IEEE-754 doubles. Accept only the exactly representable
         // integer range; larger identifiers must be encoded as strings.
@@ -72,6 +91,7 @@ quint64 jsonUInt64(const QJsonObject& object, const QString& key, bool* ok)
 
 SocketConnectionManager::~SocketConnectionManager()
 {
+    delete m_phoneServer;
     delete Server;
     delete WebServer;
     delete BlocklyServer;
@@ -102,10 +122,22 @@ QString SocketConnectionManager::printLocalIpAddresses() {
     return QStringLiteral("127.0.0.1");
 }
 
-SocketConnectionManager::SocketConnectionManager(const QString &address, int port, QObject *parent)
+SocketConnectionManager::SocketConnectionManager(const QString &address, int port, QObject *parent,
+                                                 quint16 webPort, const QString& webAddress)
     : QObject(parent), hostAddress(address), port(port) {
 
-    externalVisionClock.start();
+    visionReplyDeadline = new QTimer(this);
+    visionReplyDeadline->setSingleShot(true);
+    visionReplyDeadline->setTimerType(Qt::PreciseTimer);
+    visionReplyDeadline->setInterval(10000);
+    connect(visionReplyDeadline, &QTimer::timeout, this, [this] {
+        if (primaryExternalVisionClient && !pendingVisionKey.isEmpty()) {
+            // A stalled transport is reconnectable. A framed protocol error is terminal.
+            emit externalVisionProtocolError(socketPeerName(primaryExternalVisionClient),
+                                             QStringLiteral("Detector reply timed out"));
+            primaryExternalVisionClient->abort();
+        }
+    });
 
     if (hostAddress.isEmpty() || hostAddress == "0.0.0.0")
     {
@@ -123,9 +155,17 @@ SocketConnectionManager::SocketConnectionManager(const QString &address, int por
     Connect(hostAddress, port);
 
     WebServer = new QTcpServer(this);
-    bool result = WebServer->listen(QHostAddress(hostAddress), 5000);
-    qDebug() << "Create web server: " << result;
-    connect(WebServer, &QTcpServer::newConnection, this, &SocketConnectionManager::newWebClientConnected);
+    m_webClock.start();
+    const QHostAddress listenAddress(webAddress.isEmpty() ? hostAddress : webAddress);
+    m_localWeb.url = startWebEndpoint(WebServer, listenAddress, webPort);
+    qDebug() << "Create web server: " << !m_localWeb.url.isEmpty();
+    connect(WebServer, &QTcpServer::newConnection, this, [this] { newWebClientConnected(WebServer, false); });
+    m_phoneServer = new QTcpServer(this);
+    connect(m_phoneServer, &QTcpServer::newConnection, this, [this] { newWebClientConnected(m_phoneServer, true); });
+    // Sessions also expire when no request arrives, so the desktop list stays current.
+    m_phoneExpiry = new QTimer(this);
+    m_phoneExpiry->setInterval(15000);
+    connect(m_phoneExpiry, &QTimer::timeout, this, [this] { pruneWebSessions(true); });
 
     BlocklyServer = new QTcpServer(this);
     const bool legacyBlocklyEnabled = QSettings().value(
@@ -223,6 +263,7 @@ void SocketConnectionManager::newClientConnected() {
         unregisterExternalVisionClient(clientSocket);
         clients.removeOne(clientSocket);
         clientBuffers.remove(clientSocket);
+        clientSocket->deleteLater();
     });
 
     // Send the "deltax\n" greeting to the client.
@@ -244,8 +285,7 @@ QString SocketConnectionManager::visionFrameKey(quint64 frameId, quint64 request
     return QStringLiteral("%1:%2:%3").arg(trackingId).arg(requestId).arg(frameId);
 }
 
-bool SocketConnectionManager::registerExternalVisionClient(QTcpSocket* socket,
-                                                            const QString& protocol)
+bool SocketConnectionManager::registerExternalVisionClient(QTcpSocket* socket)
 {
     if (!socket || !socket->isOpen())
         return false;
@@ -259,16 +299,18 @@ bool SocketConnectionManager::registerExternalVisionClient(QTcpSocket* socket,
             QStringLiteral("Another External Vision detector is already active"));
         QJsonObject error;
         error.insert(QStringLiteral("type"), QStringLiteral("error"));
-        error.insert(QStringLiteral("protocol"), QStringLiteral("DXV1"));
         error.insert(QStringLiteral("message"),
                      QStringLiteral("Another External Vision detector is already active"));
-        writeFramedJson(socket, error);
+        writeVisionMessage(socket, error);
         socket->disconnectFromHost();
         return false;
     }
 
     socket->setObjectName(QStringLiteral("ExternalVisionClient"));
-    socket->setProperty("externalVisionProtocol", protocol);
+    if (!writeVisionMessage(socket, {{"type", "ready"}})) {
+        socket->abort();
+        return false;
+    }
     externalVisionClients.insert(socket);
     primaryExternalVisionClient = socket;
     emit externalVisionStatusChanged(true, socketPeerName(socket));
@@ -281,7 +323,8 @@ void SocketConnectionManager::unregisterExternalVisionClient(QTcpSocket* socket)
         return;
     if (primaryExternalVisionClient == socket) {
         primaryExternalVisionClient.clear();
-        pendingVisionFrames.clear();
+        pendingVisionKey.clear();
+        visionReplyDeadline->stop();
         emit externalVisionStatusChanged(false, socketPeerName(socket));
     }
 }
@@ -297,119 +340,345 @@ void SocketConnectionManager::reportExternalVisionError(QTcpSocket* socket,
         return;
     QJsonObject error;
     error.insert(QStringLiteral("type"), QStringLiteral("error"));
-    error.insert(QStringLiteral("protocol"), QStringLiteral("DXV1"));
     error.insert(QStringLiteral("message"), message);
-    writeFramedJson(socket, error);
+    writeVisionMessage(socket, error);
 }
 
-void SocketConnectionManager::newWebClientConnected()
+namespace {
+constexpr int sessionLifetimeSeconds = 1800;
+constexpr int maxWebSessions = 8;
+
+QString webNonce()
 {
-    QTcpSocket *socket = WebServer->nextPendingConnection();
-    connect(socket, &QTcpSocket::readyRead, [this, socket]() {
-        QByteArray requestData = socket->readAll();
-        QString request = QString::fromUtf8(requestData);
-        
-        qDebug() << "Web client request:" << request;
-        
-        // Check if it's a POST request
-        if (request.startsWith("POST")) {
-            // Extract the body from POST request
-            int bodyStart = request.indexOf("\r\n\r\n");
-            if (bodyStart != -1) {
-                QString body = request.mid(bodyStart + 4);
-                qDebug() << "POST body:" << body;
-                
-                // Process the POST data like a regular TCP client
-                processWebPostData(body);
-                
-                // Send HTTP response
-                QString httpResponse = "HTTP/1.1 200 OK\r\n";
-                httpResponse += "Content-Type: text/plain\r\n";
-                httpResponse += "Access-Control-Allow-Origin: *\r\n";
-                httpResponse += "Access-Control-Allow-Methods: POST, GET, OPTIONS\r\n";
-                httpResponse += "Access-Control-Allow-Headers: Content-Type\r\n";
-                httpResponse += "Content-Length: 2\r\n";
-                httpResponse += "\r\n";
-                httpResponse += "OK";
-                
-                socket->write(httpResponse.toUtf8());
-                socket->flush();
-                socket->waitForBytesWritten();
+    return QString::fromLatin1(QUuid::createUuid().toRfc4122().toHex());
+}
+
+// A short label for the paired-device list. It is only a hint for the
+// operator; the browser chooses what it reports.
+QString webDeviceName(const QByteArray& agent)
+{
+    static const std::pair<const char*, const char*> names[] = {
+        {"iPhone", "iPhone"}, {"iPad", "iPad"}, {"Android", "Android"}, {"Windows", "Windows PC"},
+        {"Macintosh", "Mac"}, {"CrOS", "Chromebook"}, {"Linux", "Linux"}};
+    for (const auto& [token, name] : names)
+        if (agent.contains(token))
+            return QString::fromLatin1(name);
+    return QStringLiteral("Browser");
+}
+
+QString webPeerAddress(const QHostAddress& peer)
+{
+    bool ipv4 = false;
+    const auto address = peer.toIPv4Address(&ipv4);
+    return ipv4 ? QHostAddress(address).toString() : peer.toString();
+}
+
+void sendHttp(QTcpSocket* socket, const QByteArray& status, const QByteArray& mime, const QByteArray& body,
+              const QByteArray& extraHeaders = {})
+{
+    socket->write("HTTP/1.1 " + status + "\r\nContent-Type: " + mime +
+                  "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
+                  "X-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n" + extraHeaders +
+                  "Connection: close\r\nContent-Length: " +
+                  QByteArray::number(body.size()) + "\r\n\r\n" + body);
+    socket->disconnectFromHost();
+}
+
+void httpError(QTcpSocket* socket, const QByteArray& status, const QString& code, const QString& message)
+{
+    const QJsonObject response{{"version", 1}, {"ok", false},
+                               {"error", QJsonObject{{"code", code}, {"message", message}}}};
+    sendHttp(socket, status, "application/json", QJsonDocument(response).toJson(QJsonDocument::Compact));
+}
+}
+
+QUrl SocketConnectionManager::startWebEndpoint(QTcpServer* server, const QHostAddress& address, quint16 port)
+{
+    if (address.isNull() || (!server->listen(address, port) && (!port || !server->listen(address, 0))))
+        return {};
+    QUrl url;
+    url.setScheme(QStringLiteral("http"));
+    url.setHost(address.toString());
+    url.setPort(server->serverPort());
+    url.setPath(QStringLiteral("/"));
+    return url;
+}
+
+bool SocketConnectionManager::isPrivateWebAddress(const QHostAddress& address)
+{
+    if (address.protocol() != QAbstractSocket::IPv4Protocol)
+        return false;
+    const auto ip = address.toIPv4Address();
+    return (ip >> 24) == 10 || (ip >> 20) == 0xac1 || (ip >> 16) == 0xc0a8;
+}
+
+QUrl SocketConnectionManager::enablePhoneControl(const QHostAddress& address)
+{
+    if (!isPrivateWebAddress(address))
+        return {};
+    if (m_phoneServer->isListening() && m_phoneServer->serverAddress() == address)
+        return m_phoneWeb.url;
+    disablePhoneControl();
+    m_phoneWeb.url = startWebEndpoint(m_phoneServer, address, quint16(m_localWeb.url.port(5000)));
+    if (!m_phoneWeb.url.isEmpty()) {
+        m_phoneExpiry->start();
+        notifyPhoneControl();
+    }
+    return m_phoneWeb.url;
+}
+
+void SocketConnectionManager::disablePhoneControl()
+{
+    const bool wasActive = phoneControlActive();
+    m_phoneServer->close();
+    m_phoneExpiry->stop();
+    const auto sessions = m_phoneWeb.sessions.keys();
+    m_phoneWeb = {};
+    for (const auto& session : sessions)
+        emit controlSessionEnded(session);
+    for (auto* socket : m_phoneServer->findChildren<QTcpSocket*>(QString(), Qt::FindDirectChildrenOnly))
+        socket->abort();
+    if (wasActive)
+        notifyPhoneControl();
+}
+
+QJsonArray SocketConnectionManager::phoneControlDevices() const
+{
+    QList<const WebSession*> sessions;
+    for (const auto& session : m_phoneWeb.sessions)
+        sessions.append(&session);
+    std::sort(sessions.begin(), sessions.end(), [](const auto* a, const auto* b) { return a->id < b->id; });
+    QJsonArray devices;
+    for (const auto* session : std::as_const(sessions))
+        devices.append(QJsonObject{{"id", QString::number(session->id)},
+                                   {"name", session->name},
+                                   {"address", session->address},
+                                   {"paired", session->paired.toString(Qt::ISODate)}});
+    return devices;
+}
+
+bool SocketConnectionManager::endPhoneSession(const QString& id)
+{
+    for (auto it = m_phoneWeb.sessions.begin(); it != m_phoneWeb.sessions.end(); ++it) {
+        if (QString::number(it->id) != id)
+            continue;
+        const auto session = it.key();
+        m_phoneWeb.sessions.erase(it);
+        emit controlSessionEnded(session);
+        notifyPhoneControl();
+        return true;
+    }
+    return false;
+}
+
+void SocketConnectionManager::pruneWebSessions(bool phone)
+{
+    auto& endpoint = phone ? m_phoneWeb : m_localWeb;
+    const auto now = m_webClock.elapsed();
+    bool changed = false;
+    for (auto it = endpoint.sessions.begin(); it != endpoint.sessions.end();) {
+        if (it->expiry <= now) {
+            const auto ended = it.key();
+            it = endpoint.sessions.erase(it);
+            emit controlSessionEnded(ended);
+            changed = true;
+        } else {
+            ++it;
+        }
+    }
+    if (phone && changed)
+        notifyPhoneControl();
+}
+
+void SocketConnectionManager::notifyPhoneControl()
+{
+    emit phoneControlChanged(phoneControlActive(), phoneControlDevices());
+}
+
+QUrl SocketConnectionManager::issueControlPairingLink(bool phone)
+{
+    auto& endpoint = phone ? m_phoneWeb : m_localWeb;
+    auto link = endpoint.url;
+    if (!link.isEmpty()) {
+        endpoint.pairingCode = webNonce();
+        endpoint.pairingExpiry = m_webClock.elapsed() + ControlPairingLifetimeMs;
+        link.setFragment(QStringLiteral("pair=") + endpoint.pairingCode);
+    }
+    return link;
+}
+
+void SocketConnectionManager::newWebClientConnected(QTcpServer* server, bool phone)
+{
+    while (server->hasPendingConnections()) {
+        auto* socket = server->nextPendingConnection();
+        connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        if (m_webClients >= 32) {
+            httpError(socket, "503 Service Unavailable", "busy", "Too many HTTP connections.");
+            continue;
+        }
+        ++m_webClients;
+        socket->setReadBufferSize(16384);
+        connect(socket, &QObject::destroyed, this, [this] { --m_webClients; });
+        QTimer::singleShot(3000, socket, [socket] { socket->abort(); });
+        auto buffer = std::make_shared<QByteArray>();
+        connect(socket, &QTcpSocket::readyRead, this, [this, socket, buffer, phone] {
+            if (socket->property("webRequestDone").toBool()) { socket->readAll(); return; }
+            *buffer += socket->readAll();
+            const int end = buffer->indexOf("\r\n\r\n");
+            if (buffer->size() > 16384 || end > 8192 || (end < 0 && buffer->size() > 8192)) {
+                socket->setProperty("webRequestDone", true);
+                httpError(socket, "413 Payload Too Large", "too_large", "HTTP request is too large.");
+                return;
             }
-            socket->disconnectFromHost();
-        }
-        // Handle CORS preflight request
-        else if (request.startsWith("OPTIONS")) {
-            QString httpResponse = "HTTP/1.1 200 OK\r\n";
-            httpResponse += "Access-Control-Allow-Origin: *\r\n";
-            httpResponse += "Access-Control-Allow-Methods: POST, GET, OPTIONS\r\n";
-            httpResponse += "Access-Control-Allow-Headers: Content-Type\r\n";
-            httpResponse += "Content-Length: 0\r\n";
-            httpResponse += "\r\n";
-            
-            socket->write(httpResponse.toUtf8());
-            socket->flush();
-            socket->waitForBytesWritten();
-            socket->disconnectFromHost();
-        }
-        else {
-            QString requestLine = request.section("\r\n", 0, 0);
-            QString targetPath = "/";
-            if (requestLine.startsWith("GET")) {
-                const QStringList tokens = requestLine.split(' ');
-                if (tokens.size() >= 2) {
-                    targetPath = tokens.at(1);
+            if (end < 0) return;
+            const auto lines = buffer->left(end).split('\n');
+            const auto start = lines.value(0).trimmed().split(' ');
+            QHash<QByteArray, QByteArray> headers;
+            bool malformed = start.size() != 3 || (start.value(2) != "HTTP/1.1" && start.value(2) != "HTTP/1.0");
+            for (int i = 1; i < lines.size(); ++i) {
+                const int colon = lines[i].indexOf(':');
+                const auto key = lines[i].left(colon).trimmed().toLower();
+                if (colon <= 0 || headers.contains(key)) { malformed = true; break; }
+                headers.insert(key, lines[i].mid(colon + 1).trimmed());
+            }
+            bool validLength = false;
+            const int length = headers.value("content-length", "0").toInt(&validLength);
+            if (malformed || !validLength || length < 0 || headers.contains("transfer-encoding")) {
+                socket->setProperty("webRequestDone", true);
+                httpError(socket, "400 Bad Request", "bad_request", "Malformed HTTP request.");
+                return;
+            }
+            if (length > 8192) {
+                socket->setProperty("webRequestDone", true);
+                httpError(socket, "413 Payload Too Large", "too_large", "HTTP body is too large.");
+                return;
+            }
+            if (buffer->size() < end + 4 + length) return;
+            socket->setProperty("webRequestDone", true);
+            const auto method = start.at(0);
+            const auto path = start.at(1).split('?').value(0);
+            if (method == "POST" && (path == "/api/v1/control" || path == "/api/v1/pair" ||
+                                      path == "/api/v1/session/end")) {
+                const auto origin = headers.value("origin");
+                auto& endpoint = phone ? m_phoneWeb : m_localWeb;
+                const auto authority = endpoint.url.authority(QUrl::FullyEncoded).toLatin1();
+                if (headers.value("host").toLower() != authority.toLower() ||
+                    (!origin.isEmpty() && origin != "http://" + authority)) {
+                    httpError(socket, "403 Forbidden", "bad_origin", "Use the installed Web Control page.");
+                    return;
+                }
+                if (headers.value("content-type").split(';').value(0).trimmed().toLower() != "application/json") {
+                    httpError(socket, "415 Unsupported Media Type", "content_type", "Use application/json.");
+                    return;
+                }
+                QJsonParseError error;
+                const auto request = QJsonDocument::fromJson(buffer->mid(end + 4, length), &error);
+                if (error.error != QJsonParseError::NoError || !request.isObject()) {
+                    httpError(socket, "400 Bad Request", "invalid_json", "Send a JSON object.");
+                    return;
+                }
+                const auto now = m_webClock.elapsed();
+                pruneWebSessions(phone);
+                // Cookies do not isolate ports. Name each project's cookie by port.
+                const auto cookie = "DeltaWeb_" + QByteArray::number(endpoint.url.port()) + '=';
+                const QByteArray cookieFlags = "; Path=/api/v1/; HttpOnly; SameSite=Strict; Max-Age=";
+                const QByteArray success = R"({"version":1,"ok":true,"result":{}})";
+                if (path == "/api/v1/pair") {
+                    if (endpoint.pairingCode.isEmpty() || now >= endpoint.pairingExpiry ||
+                        request.object().value("code").toString() != endpoint.pairingCode) {
+                        httpError(socket, "401 Unauthorized", "pairing_expired",
+                                  "This QR has expired or was already used. Scan a new QR.");
+                        return;
+                    }
+                    if (endpoint.sessions.size() >= maxWebSessions) {
+                        httpError(socket, "503 Service Unavailable", "too_many_sessions",
+                                  "Disconnect another phone before pairing.");
+                        return;
+                    }
+                    endpoint.pairingCode.clear();
+                    const auto session = webNonce();
+                    endpoint.sessions.insert(session, {now + sessionLifetimeSeconds * 1000, ++m_webSessionId,
+                                                       webDeviceName(headers.value("user-agent")),
+                                                       webPeerAddress(socket->peerAddress()),
+                                                       QDateTime::currentDateTime()});
+                    sendHttp(socket, "200 OK", "application/json", success,
+                             "Set-Cookie: " + cookie + session.toLatin1() + cookieFlags +
+                             QByteArray::number(sessionLifetimeSeconds) + "\r\n");
+                    emit controlPairingRedeemed(phone);
+                    if (phone)
+                        notifyPhoneControl();
+                    return;
+                }
+                QString session;
+                for (const auto& part : headers.value("cookie").split(';')) {
+                    const auto field = part.trimmed();
+                    if (field.startsWith(cookie)) { session = QString::fromLatin1(field.mid(cookie.size())); break; }
+                }
+                if (path == "/api/v1/session/end") {
+                    if (endpoint.sessions.remove(session)) {
+                        emit controlSessionEnded(session);
+                        if (phone)
+                            notifyPhoneControl();
+                    }
+                    sendHttp(socket, "200 OK", "application/json", success,
+                             "Set-Cookie: " + cookie + cookieFlags + "0\r\n");
+                    return;
+                }
+                if (!endpoint.sessions.contains(session)) {
+                    httpError(socket, "401 Unauthorized", "session_required", "Pair by scanning a new QR in Delta X Software.");
+                    return;
+                }
+                const auto ticket = ++m_webTicket;
+                m_webRequests.insert(ticket, socket);
+                connect(socket, &QObject::destroyed, this, [this, ticket] { m_webRequests.remove(ticket); });
+                emit controlRequest(ticket, request.object(), QDeadlineTimer(350, Qt::PreciseTimer).deadlineNSecs(), session);
+                return;
+            }
+            if (method == "GET" && path == "/feeder") {
+                sendHttp(socket, "308 Permanent Redirect", "text/plain", {}, "Location: /feeder/\r\n");
+                return;
+            }
+            if (method == "GET" && (path == "/feeder/" || path == "/web/control-theme.css" || path == "/feeder/feeder.css" ||
+                                    path == "/feeder/feeder.js" || path == "/feeder/feeder-physics.mjs" ||
+                                    path == "/feeder/feeder-view.mjs" ||
+                                    path == "/feeder/vendor/cannon-es-0.20.0.mjs" ||
+                                    path == "/feeder/vendor/Cannon-LICENSE.txt")) {
+                const auto asset = path == "/feeder/" ? QByteArray("/feeder/index.html") : path;
+                const QByteArray mime = asset.endsWith(".css") ? "text/css; charset=utf-8" :
+                                        (asset.endsWith(".js") || asset.endsWith(".mjs")) ?
+                                            "application/javascript; charset=utf-8" :
+                                        asset.endsWith(".txt") ? "text/plain; charset=utf-8" :
+                                                               "text/html; charset=utf-8";
+                QFile file(QStringLiteral(":") + QString::fromLatin1(asset));
+                if (file.open(QIODevice::ReadOnly)) {
+                    sendHttp(socket, "200 OK", mime, file.readAll(),
+                             "Content-Security-Policy: default-src 'none'; script-src 'self'; "
+                             "style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n");
+                    return;
                 }
             }
-            int queryIndex = targetPath.indexOf('?');
-            if (queryIndex != -1) {
-                targetPath = targetPath.left(queryIndex);
-            }
-
-            if (targetPath == "/gscript") {
-                QString script = latestGscript;
-                QByteArray body = script.toUtf8();
-                QString response = QString("HTTP/1.1 200 OK\r\n"
-                                           "Content-Type: text/plain; charset=utf-8\r\n"
-                                           "Access-Control-Allow-Origin: *\r\n"
-                                           "Content-Length: %1\r\n"
-                                           "\r\n").arg(body.size());
-                socket->write(response.toUtf8());
-                socket->write(body);
-                socket->flush();
-                socket->waitForBytesWritten();
-                socket->disconnectFromHost();
+            const bool legacyLocal = !phone && socket->peerAddress().isLoopback() &&
+                QSettings().value(QStringLiteral("PluginSystem/EnableLegacyBlocklyServer"), false).toBool();
+            if (method == "GET" && path == "/gscript" && legacyLocal) {
+                sendHttp(socket, "200 OK", "text/plain; charset=utf-8", latestGscript.toUtf8());
                 return;
             }
-
-            QString fileToServe = indexPath;
-            if (targetPath.startsWith("/blockly")) {
-                fileToServe = resolveIndexFile(QStringLiteral("script-example/blockly/blockly.html"));
+            if (method == "GET" && (path == "/" || (path == "/blockly" && legacyLocal))) {
+                QFile file(path == "/" ? indexPath : resolveIndexFile(QStringLiteral("script-example/blockly/blockly.html")));
+                if (file.open(QIODevice::ReadOnly)) {
+                    sendHttp(socket, "200 OK", "text/html; charset=utf-8", file.readAll());
+                    return;
+                }
             }
+            httpError(socket, "404 Not Found", "not_found", "Endpoint not found.");
+        });
+    }
+}
 
-            QFile file(fileToServe);
-            if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                qDebug() << "Could not open HTML file:" << fileToServe;
-                QString response = "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n\r\nFile not found";
-                socket->write(response.toUtf8());
-                socket->flush();
-                socket->waitForBytesWritten();
-                socket->disconnectFromHost();
-                return;
-            }
-
-            QTextStream in(&file);
-            QString htmlContent = in.readAll();
-            file.close();
-
-            QString response = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n" + htmlContent;
-            response.replace("127.0.0.1", hostAddress);
-            socket->write(response.toUtf8());
-            socket->flush();
-            socket->waitForBytesWritten();
-            socket->disconnectFromHost();
-        }
-    });
+void SocketConnectionManager::completeControlRequest(quint64 ticket, const QJsonObject& response)
+{
+    if (auto socket = m_webRequests.take(ticket); socket && socket->state() == QAbstractSocket::ConnectedState)
+        sendHttp(socket, "200 OK", "application/json", QJsonDocument(response).toJson(QJsonDocument::Compact));
 }
 
 void SocketConnectionManager::newBlocklyClientConnected()
@@ -470,6 +739,15 @@ void SocketConnectionManager::newBlocklyClientConnected()
     });
 }
 
+void SocketConnectionManager::setVisionSession(const QByteArray& token)
+{
+    if (visionSession == token)
+        return;
+    visionSession = token;
+    if (primaryExternalVisionClient)
+        primaryExternalVisionClient->abort();
+}
+
 void SocketConnectionManager::readFromClient() {
     QTcpSocket* senderSocket = static_cast<QTcpSocket*>(sender());
     if (!senderSocket)
@@ -484,42 +762,39 @@ void SocketConnectionManager::readFromClient() {
     }
 
     while (!buffer.isEmpty()) {
-        const QByteArray registrationLine("ExternalVision DXV1\n");
-        const QByteArray legacyRegistrationLine("ExternalScript\n");
-        const QByteArray framedPrefix("DXV1 ");
-        if ((registrationLine.startsWith(buffer) && buffer.size() < registrationLine.size()) ||
-            (legacyRegistrationLine.startsWith(buffer) &&
-             buffer.size() < legacyRegistrationLine.size()) ||
-            (framedPrefix.startsWith(buffer) && buffer.size() < framedPrefix.size())) {
-            // TCP may split even a short protocol prefix across packets.
+        const QByteArray registration = "ExternalVision DXV2" +
+            (visionSession.isEmpty() ? QByteArray() : " " + visionSession) + '\n';
+        const bool registered = externalVisionClients.contains(senderSocket);
+        if (!registered && buffer.startsWith(registration)) {
+            buffer.remove(0, registration.size());
+            if (!registerExternalVisionClient(senderSocket))
+                return;
+            continue;
+        }
+        if (!registered && (registration.startsWith(buffer) ||
+                            QByteArray("ExternalScript\n").startsWith(buffer) ||
+                            QByteArray("DXV").startsWith(buffer)) &&
+            !buffer.endsWith('\n'))
+            return;
+        if (!registered && (buffer.startsWith("ExternalVision ") ||
+                            buffer.startsWith("ExternalScript\n") || buffer.startsWith("DXV"))) {
+            senderSocket->write("Unsupported vision protocol. Register with ExternalVision DXV2.\n");
+            senderSocket->disconnectFromHost();
             return;
         }
 
-        if (buffer.startsWith(registrationLine)) {
-            buffer.remove(0, registrationLine.size());
-            if (!registerExternalVisionClient(senderSocket, QStringLiteral("DXV1")))
-                return;
-            continue;
-        }
-
-        if (buffer.startsWith("ExternalScript\n")) {
-            buffer.remove(0, QByteArray("ExternalScript\n").size());
-            if (!registerExternalVisionClient(senderSocket, QStringLiteral("DXV1-legacy-handshake")))
-                return;
-            continue;
-        }
-
-        if (buffer.startsWith("DXV1 ")) {
-            if (!externalVisionClients.contains(senderSocket) &&
-                !registerExternalVisionClient(senderSocket, QStringLiteral("DXV1-implicit")))
-                return;
+        if (registered) {
             const int newline = buffer.indexOf('\n');
-            if (newline < 0)
+            if (newline < 0 && buffer.size() < 128)
                 return;
+            const auto fields = buffer.left(newline >= 0 && newline < 128 ? newline : 0).split(' ');
             bool ok = false;
-            const qint64 payloadSize = buffer.mid(5, newline - 5).trimmed().toLongLong(&ok);
-            if (!ok || payloadSize < 0 || payloadSize > kMaxVisionMessageBytes) {
-                qWarning() << "Invalid DXV1 payload length";
+            const auto length = fields.value(1);
+            const qint64 payloadSize = length.toLongLong(&ok);
+            if (newline < 0 || newline >= 128 || fields.size() != 3 || fields[0] != "DXV2" ||
+                fields[2] != "0" || !ok || payloadSize <= 0 || payloadSize > kMaxVisionMessageBytes ||
+                !std::all_of(length.cbegin(), length.cend(), [](char c) { return c >= '0' && c <= '9'; })) {
+                reportExternalVisionError(senderSocket, QStringLiteral("Expected DXV2 result header with zero binary length"));
                 senderSocket->disconnectFromHost();
                 return;
             }
@@ -528,11 +803,9 @@ void SocketConnectionManager::readFromClient() {
             const QByteArray payload = buffer.mid(newline + 1, payloadSize);
             buffer.remove(0, newline + 1 + payloadSize);
             if (!processDetectionJson(senderSocket, payload, true))
-                reportExternalVisionError(senderSocket,
-                                          QStringLiteral("Rejected malformed DXV1 detector message"));
+                reportExternalVisionError(senderSocket, QStringLiteral("Rejected malformed DXV2 detector message"));
             continue;
         }
-
         const int jsonLength = completeJsonObjectLength(buffer);
         if (jsonLength == 0)
             return;
@@ -551,16 +824,6 @@ void SocketConnectionManager::readFromClient() {
 
 void SocketConnectionManager::processClientPayload(QTcpSocket* senderSocket, QByteArray data)
 {
-
-    if (data.startsWith("ExternalVision DXV1\n")) {
-        registerExternalVisionClient(senderSocket, QStringLiteral("DXV1"));
-        return;
-    }
-
-    if (data.startsWith("ExternalScript\n")) {
-        registerExternalVisionClient(senderSocket, QStringLiteral("DXV1-legacy-handshake"));
-        return;
-    }
 
     // Apply a client name supplied as ClientName=<name>.
     if (data.startsWith("ClientName=")) {
@@ -668,18 +931,47 @@ bool SocketConnectionManager::processDetectionJson(QTcpSocket* socket, const QBy
         return false;
 
     const QJsonObject root = document.object();
+    if (!requireFrameMetadata && root.contains("protocol"))
+        return false;  // Versioned detector traffic requires registration and framing.
     if (requireFrameMetadata && primaryExternalVisionClient != socket)
         return false;
-    if (root.contains(QStringLiteral("protocol")) &&
-        root.value(QStringLiteral("protocol")).toString() != QStringLiteral("DXV1"))
+    if (requireFrameMetadata &&
+        (root.value("protocol").toString() != "DXV2" || root.value("schemaVersion").toDouble(-1) != 2))
         return false;
-    if (root.contains(QStringLiteral("schemaVersion"))) {
-        const QJsonValue schema = root.value(QStringLiteral("schemaVersion"));
-        if (!schema.isDouble() || schema.toDouble() != 1.0)
+    const QString kind = root.value("type").toString();
+    bool frameOk = false;
+    bool requestOk = false;
+    const quint64 frameId = jsonUInt64(root, "frameId", &frameOk);
+    const quint64 requestId = jsonUInt64(root, "requestId", &requestOk);
+    const int trackingId = root.value("trackingId").toInt(-2);
+    if (requireFrameMetadata) {
+        if (!frameOk || !frameId || !requestOk ||
+            !(trackingId >= 0 || (trackingId == -1 && requestId == 0) ||
+              (trackingId == VisionFrame::DetectionRequest && requestId != 0)))
             return false;
+        if (kind != QStringLiteral("objects") && kind != QStringLiteral("error"))
+            return false;
+        const bool matches = pendingVisionKey == visionFrameKey(frameId, requestId, trackingId);
+        if (!matches || pendingVisionRetired) {
+            if (matches) {
+                pendingVisionKey.clear();
+                visionReplyDeadline->stop();
+            }
+            emit externalVisionReplyIgnored(frameId, requestId, trackingId,
+                                           QStringLiteral("No active capture matches this reply"));
+            return true;
+        }
+        if (kind == QStringLiteral("error")) {
+            const QString detail = root.value("message").toString().trimmed();
+            if (detail.isEmpty() || detail.size() > 1024)
+                return false;
+            pendingVisionKey.clear();
+            visionReplyDeadline->stop();
+            emit externalVisionFrameFailed(trackingId, frameId, requestId, detail);
+            return true;
+        }
     }
-    if (root.value("type").toString() != QStringLiteral("objects") ||
-        !root.value("list").isArray())
+    if (kind != QStringLiteral("objects") || !root.value("list").isArray())
         return false;
 
     const QString coordinateSpace = root.value("coordinateSpace")
@@ -691,7 +983,27 @@ bool SocketConnectionManager::processDetectionJson(QTcpSocket* socket, const QBy
     QVector<ObjectInfo> packetObjects;
     QList<QStringList> legacyObjects;
     QStringList legacyBlobs;
-    const QJsonArray objectList = root.value("list").toArray();
+    QJsonArray objectList = root.value("list").toArray();
+    const auto acceptedCount = objectList.size();
+    const auto rejected = root.value("previewRejected");
+    if (!rejected.isUndefined()) {
+        if (!requireFrameMetadata || trackingId != -1 || coordinateSpace != "image" ||
+            !rejected.isArray() || rejected.toArray().size() > 12)
+            return false;
+        for (const auto& candidate : rejected.toArray())
+            objectList.append(candidate);
+    }
+    const auto failedMeasurements = root.value("measurementRejected");
+    if (!failedMeasurements.isUndefined()) {
+        if (!requireFrameMetadata || coordinateSpace != "image" || !failedMeasurements.isArray() ||
+            failedMeasurements.toArray().size() > 64)
+            return false;
+        for (const auto& candidate : failedMeasurements.toArray()) {
+            if (candidate.toObject().value("reason").toString().trimmed().isEmpty())
+                return false;
+            objectList.append(candidate);
+        }
+    }
     if (objectList.size() > kMaxDetectionObjects)
         return false;
     for (const QJsonValue& value : objectList) {
@@ -751,9 +1063,72 @@ bool SocketConnectionManager::processDetectionJson(QTcpSocket* socket, const QBy
         if (!pickedValue.isUndefined() && !pickedValue.isBool())
             return false;
         const bool isPicked = pickedValue.toBool(false);
+        const QJsonValue angleKnown = object.value(QStringLiteral("angleKnown"));
+        if (!angleKnown.isUndefined() && !angleKnown.isBool())
+            return false;
         packetObjects.append(ObjectInfo(-1, type, QVector3D(x, y, z),
                                         width, height, angle, isPicked, QVector3D(),
                                         QString(), 0, confidence, label, externalId));
+        auto& observation = packetObjects.last();
+        observation.angleKnown = angleKnown.toBool(true);
+        observation.rejectionReason = object.value("reason").toString().left(96);
+        if (!observation.rejectionReason.isEmpty() && packetObjects.size() <= acceptedCount)
+            return false;
+        const auto outline = object.value("outline");
+        if (!outline.isUndefined()) {
+            const auto vertices = outline.toArray();
+            if (!requireFrameMetadata || coordinateSpace != "image" || vertices.size() < 3 ||
+                vertices.size() > 128 || object.contains("corners"))
+                return false;
+            for (const auto& vertex : vertices) {
+                QPointF point;
+                if (!readImagePoint(vertex, point)) return false;
+                observation.imageCorners << point;
+            }
+        }
+        const auto corners = object.value(QStringLiteral("corners"));
+        if (!corners.isUndefined()) {
+            if (!requireFrameMetadata || coordinateSpace != "image" || corners.toArray().size() != 4)
+                return false;
+            for (const auto& vertex : corners.toArray()) {
+                QPointF point;
+                if (!readImagePoint(vertex, point))
+                    return false;
+                observation.imageCorners << point;
+            }
+            // The four successive turns must have the same orientation for a convex outline.
+            double firstTurn = 0;
+            for (int i = 0; i < 4; ++i) {
+                const auto& quad = observation.imageCorners;
+                const QPointF a = quad[(i + 1) % 4] - quad[i];
+                const QPointF b = quad[(i + 2) % 4] - quad[(i + 1) % 4];
+                const double turn = a.x() * b.y() - a.y() * b.x();
+                if (!std::isfinite(turn) || turn == 0 || (i && ((turn > 0) != (firstTurn > 0))))
+                    return false;
+                if (i == 0)
+                    firstTurn = turn;
+            }
+        }
+        const auto heading = object.value(QStringLiteral("heading"));
+        if (!heading.isUndefined()) {
+            if (!requireFrameMetadata || coordinateSpace != "image")
+                return false;
+            observation.angleDirected = true;
+            observation.angleKnown = !heading.isNull();
+            observation.angle = 0;
+            if (observation.angleKnown) {
+                const auto endpoints = heading.toObject();
+                QPointF head, tail;
+                if (!readImagePoint(endpoints.value("head"), head) ||
+                    !readImagePoint(endpoints.value("tail"), tail) || head == tail)
+                    return false;
+                observation.imageHeading = QLineF(tail, head);
+                observation.angle = std::fmod(360.0 + qRadiansToDegrees(
+                    std::atan2(head.y() - tail.y(), head.x() - tail.x())), 360.0);
+            }
+        }
+        if (requireFrameMetadata)
+            continue;
         legacyObjects.append({ QString::number(type), QString::number(x),
                                QString::number(y), QString::number(z),
                                QString::number(width), QString::number(height),
@@ -763,36 +1138,25 @@ bool SocketConnectionManager::processDetectionJson(QTcpSocket* socket, const QBy
                                         QString::number(height), QString::number(angle) }).join(','));
     }
 
-    bool frameOk = false;
-    bool requestOk = false;
-    const quint64 frameId = jsonUInt64(root, "frameId", &frameOk);
-    const quint64 requestId = jsonUInt64(root, "requestId", &requestOk);
-    const int trackingId = root.value("trackingId").toInt(-1);
-    if (requireFrameMetadata && frameOk && frameId != 0 && requestOk && trackingId >= 0) {
+    if (requireFrameMetadata) {
         VisionDetections detections;
         detections.frameId = frameId;
         detections.requestId = requestId;
         detections.trackingId = trackingId;
         detections.coordinateSpace = coordinateSpace;
-        detections.objects = packetObjects;
-        const QString key = visionFrameKey(frameId, requestId, trackingId);
-        qint64 latencyMs = -1;
-        const auto pending = pendingVisionFrames.find(key);
-        if (pending != pendingVisionFrames.end()) {
-            latencyMs = externalVisionClock.elapsed() - pending.value();
-            pendingVisionFrames.erase(pending);
-        }
+        detections.objects = packetObjects.mid(0, acceptedCount);
+        detections.previewRejected = packetObjects.mid(acceptedCount);
+        const qint64 latencyMs = visionRoundTrip.elapsed();
+        pendingVisionKey.clear();
+        visionReplyDeadline->stop();
         emit externalDetectionsReceived(detections);
         emit externalVisionResultReceived(frameId, requestId, trackingId,
-                                          packetObjects.size(), latencyMs);
+                                          acceptedCount, latencyMs);
         return true;
     }
 
-    if (requireFrameMetadata)
-        return false;
-
     // Compatibility path for old detector clients. Correlated G-Script jobs
-    // must use DXV1 metadata; legacy data remains useful for manual injection.
+    // must use DXV2 metadata; legacy data remains useful for manual injection.
     const QString listName = root.value("listName").toString("#Objects");
     if (coordinateSpace == "conveyor" || coordinateSpace == "world")
         emit objectUpdated(listName, legacyObjects);
@@ -947,20 +1311,28 @@ void SocketConnectionManager::sendImageAsJson(cv::Mat mat)
     }
 }
 
-bool SocketConnectionManager::writeFramedJson(QTcpSocket* socket, const QJsonObject& object)
+bool SocketConnectionManager::writeVisionMessage(QTcpSocket* socket, QJsonObject metadata,
+                                                  const QByteArray& binary)
 {
     if (!socket || !socket->isOpen())
         return false;
-    const QByteArray payload = QJsonDocument(object).toJson(QJsonDocument::Compact);
-    if (payload.size() > kMaxVisionMessageBytes || socket->bytesToWrite() > kMaxSocketBacklogBytes) {
-        qWarning() << "Dropping vision frame for slow image client" << socket->peerAddress();
+    metadata.insert("protocol", "DXV2");
+    metadata.insert("schemaVersion", 2);
+    const QByteArray json = QJsonDocument(metadata).toJson(QJsonDocument::Compact);
+    if (json.size() > kMaxVisionMessageBytes || binary.size() > kMaxVisionMessageBytes ||
+        socket->bytesToWrite() > kMaxSocketBacklogBytes)
+        return false;
+    const QByteArray prefix = "DXV2 " + QByteArray::number(json.size()) + ' ' +
+                              QByteArray::number(binary.size()) + '\n' + json;
+    if (socket->write(prefix) != prefix.size() ||
+        (!binary.isEmpty() && socket->write(binary.constData(), binary.size()) != binary.size())) {
+        socket->abort();  // A partial packet cannot be resumed on this stream.
         return false;
     }
-    const QByteArray wire = "DXV1 " + QByteArray::number(payload.size()) + "\n" + payload;
-    return socket->write(wire) == wire.size();
+    return true;
 }
 
-void SocketConnectionManager::sendVisionFrame(VisionFrame frame)
+void SocketConnectionManager::sendVisionFrame(VisionFrame frame, int yoloConfidencePercent, QJsonObject pickRules)
 {
     if (!frame.isValid()) {
         emit externalVisionFrameFailed(frame.trackingId, frame.frameId, frame.requestId,
@@ -976,19 +1348,23 @@ void SocketConnectionManager::sendVisionFrame(VisionFrame frame)
         return;
     }
 
+    if (!pendingVisionKey.isEmpty()) {
+        emit externalVisionFrameFailed(frame.trackingId, frame.frameId, frame.requestId,
+                                       QStringLiteral("External detector is still processing the previous image"));
+        return;
+    }
+
     std::vector<uchar> encoded;
     if (!cv::imencode(".jpg", frame.image, encoded)) {
         emit externalVisionFrameFailed(frame.trackingId, frame.frameId, frame.requestId,
                                        QStringLiteral("Could not encode camera frame as JPEG"));
         return;
     }
-    const QByteArray binary(reinterpret_cast<const char*>(encoded.data()),
-                            static_cast<int>(encoded.size()));
+    const QByteArray binary = QByteArray::fromRawData(reinterpret_cast<const char*>(encoded.data()),
+                                                       encoded.size());
 
     QJsonObject object;
     object.insert("type", "image");
-    object.insert("protocol", "DXV1");
-    object.insert("schemaVersion", 1);
     object.insert("frameId", QString::number(frame.frameId));
     object.insert("requestId", QString::number(frame.requestId));
     object.insert("trackingId", frame.trackingId);
@@ -998,22 +1374,36 @@ void SocketConnectionManager::sendVisionFrame(VisionFrame frame)
     object.insert("width", frame.image.cols);
     object.insert("height", frame.image.rows);
     object.insert("channels", frame.image.channels());
-    object.insert("payload", QString::fromLatin1(binary.toBase64()));
 
-    if (!writeFramedJson(detector, object)) {
+    if (yoloConfidencePercent >= 0) {
+        if (!pickRules.isEmpty())
+            object.insert("pickRules", pickRules);
+        object.insert("minConfidence", yoloConfidencePercent / 100.0);
+        if (frame.trackingId == -1 && frame.requestId == 0)
+            object.insert("previewConfidenceFloor", 0.10);
+    }
+
+    if (!writeVisionMessage(detector, object, binary)) {
         emit externalVisionFrameFailed(
             frame.trackingId, frame.frameId, frame.requestId,
             QStringLiteral("External Vision detector is too slow or disconnected"));
         return;
     }
 
-    if (pendingVisionFrames.size() > 128)
-        pendingVisionFrames.clear();
-    pendingVisionFrames.insert(visionFrameKey(frame.frameId, frame.requestId,
-                                              frame.trackingId),
-                               externalVisionClock.elapsed());
+    pendingVisionKey = visionFrameKey(frame.frameId, frame.requestId, frame.trackingId);
+    pendingVisionRetired = false;
+    visionRoundTrip.start();
+    visionReplyDeadline->start();
     emit externalVisionFrameSent(frame.frameId, frame.requestId, frame.trackingId,
                                  binary.size());
+}
+
+void SocketConnectionManager::retireVisionFrame(quint64 frameId, quint64 requestId, int trackingId)
+{
+    // A cancelled capture stops accepting results, but the worker still owns
+    // its image until it replies or the transport deadline closes the session.
+    if (pendingVisionKey == visionFrameKey(frameId, requestId, trackingId))
+        pendingVisionRetired = true;
 }
 
 bool SocketConnectionManager::extractAssignment(const QString &data, QString &varName, QString &value) const

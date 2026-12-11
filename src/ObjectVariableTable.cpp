@@ -63,13 +63,6 @@ void ObjectVariableTable::UpdateTable(QList<Object> ObjectContainer)
         ObjectVariableWidgetList->at(i)->xValue->setText(QString::number(ObjectContainer[i].X.Real));
         ObjectVariableWidgetList->at(i)->yValue->setText(QString::number(ObjectContainer[i].Y.Real));
 
-//		int angle = ObjectContainer.at(i).angle + 180;
-
-//		if (ObjectContainer.at(i).size.width > ObjectContainer.at(i).size.height)
-//		{
-//			angle = ObjectContainer.at(i).angle + 90;``
-//		}
-
         ObjectVariableWidgetList->at(i)->aValue->setText(QString::number(ObjectContainer[i].Angle.Real));
     }
 

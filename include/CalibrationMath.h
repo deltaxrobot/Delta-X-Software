@@ -42,6 +42,12 @@ SimilarityResult calculateSimilarity(const QPointF& sourcePoint1,
                                      const QPointF& targetPoint2,
                                      double epsilon = 1.0e-9);
 
+// The returned transform maps normal image pixels (origin top-left) directly
+// to robot coordinates, including the chosen handedness.
+SimilarityResult calculateImageSimilarity(const QPointF& pixel1, const QPointF& pixel2,
+                                          const QPointF& robot1, const QPointF& robot2,
+                                          bool flipImageY);
+
 HomographyResult calculateHomography(const QVector<QPointF>& sourcePoints,
                                      const QVector<QPointF>& targetPoints,
                                      double epsilon = 1.0e-9);

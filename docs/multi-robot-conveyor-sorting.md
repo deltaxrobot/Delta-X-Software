@@ -29,7 +29,7 @@ The camera pipeline must ultimately produce poses in `C`. Each worker maps the c
 
 | Component | Responsibility |
 |---|---|
-| Delta robot | Motion interpolation, end-effector control, and `SYNC` vector execution |
+| Delta robot | Motion interpolation and end-effector control; `SYNC` is a host-side endpoint prediction ([Delta X 2 move timing](delta-x2-motion-timing.md)) |
 | Conveyor | Stable movement through direct G-code or robot output |
 | Encoder | Authoritative belt displacement; computer time is not a substitute |
 | Camera | Upstream image capture with rigid mounting and stable illumination |
@@ -64,7 +64,9 @@ The lifecycle is `TENTATIVE -> CONFIRMED -> CLAIMED -> PICKED`; temporarily miss
 
 1. Fix resolution, focus, exposure, and ROI before collecting points. Any later resize or crop invalidates the matrix.
 2. Use Warp/Perspective to flatten the belt plane when the camera is oblique.
-3. Place measured references in `C`, enter camera-image/robot-workspace pairs in **Calibration > 2-Point Similarity Transform**, and solve the transform.
+3. Place measured references in `C`, enter camera-image/robot-workspace pairs in
+   **Vision → Calibration → Calibrate XY…**, verify a separate reference, then use
+   **Apply mapping**.
 4. The 2-point similarity transform supports rotation, uniform scale, and translation. Use **Interpolated Multi-Point Mapping** with references across the ROI when residual distortion remains or higher accuracy is required.
 5. Validate with points that were not used to fit, especially near every ROI corner. Record maximum and RMS error.
 
@@ -92,7 +94,8 @@ Image-space result:
 ```json
 {
   "type": "objects",
-  "protocol": "DXV1",
+  "protocol": "DXV2",
+  "schemaVersion": 2,
   "frameId": "41",
   "requestId": "9001",
   "trackingId": 0,
@@ -109,7 +112,8 @@ Already calibrated conveyor-space result:
 ```json
 {
   "type": "objects",
-  "protocol": "DXV1",
+  "protocol": "DXV2",
+  "schemaVersion": 2,
   "frameId": "41",
   "requestId": "9001",
   "trackingId": 0,
@@ -121,7 +125,7 @@ Already calibrated conveyor-space result:
 }
 ```
 
-Echo `frameId`, `requestId`, and `trackingId` exactly from the DXV1 image message. Type is a stable integer defined by the model. Delta X assigns the tracking UID after association; the detector never sends it. See `docs/external-vision.md` or click **?** in External Script.
+Echo `frameId`, `requestId`, and `trackingId` exactly from the DXV2 image message. Type is a stable integer defined by the model. Delta X assigns the tracking UID after association; the detector never sends it. See `docs/external-vision.md` or click **?** in External Script.
 
 ## 6. G-Script tracking primitives
 

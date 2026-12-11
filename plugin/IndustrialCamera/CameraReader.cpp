@@ -28,6 +28,7 @@ void CameraReader::ConnectCamera(int id)
     const bool result = IndustryCamera && IndustryCamera->HasAnyBackend() &&
                         IndustryCamera->ConnectCamera(id);
 
+    if (result) emit FeaturesChanged(IndustryCamera->CurrentCamera->Features());
     emit HadConnectingResult(result);
 }
 
@@ -41,20 +42,43 @@ void CameraReader::DisconnectCamera()
 
 void CameraReader::ShotImage()
 {
+    capture(false);
+}
+
+void CameraReader::Preview()
+{
+    capture(true);
+}
+
+void CameraReader::ChangeFeature(QString name, QVariant value)
+{
+    auto* camera = IndustryCamera->CurrentCamera;
+    if (!camera || !camera->IsOpen()) return;
+    const auto error = camera->ChangeFeature(name, value);
+    emit FeaturesChanged(camera->Features());
+    if (!error.isEmpty()) emit FeatureFailed(error);
+}
+
+void CameraReader::capture(bool preview)
+{
+    const auto failed = [this, preview](const QString& reason) {
+        if (preview) emit PreviewFailed(reason);
+        else emit CaptureFailed(reason);
+    };
     QMutexLocker locker(&captureMutex);
     
     if (!IndustryCamera || !IndustryCamera->HasAnyBackend()) {
         qWarning() << "Industrial camera backend unavailable:" << BackendStatus();
-        emit CaptureFailed(BackendStatus());
+        failed(BackendStatus());
         return;
     }
 
-    emit StartedCapture();
+    if (!preview) emit StartedCapture();
     
     uint8_t* imageData = IndustryCamera->Capture();
     if (imageData == nullptr) {
         qWarning() << "Failed to capture image data";
-        emit CaptureFailed("Industrial camera did not return image data");
+        failed("Industrial camera did not return image data");
         return;
     }
 
@@ -64,7 +88,7 @@ void CameraReader::ShotImage()
     // Validate dimensions
     if (Height <= 0 || Width <= 0) {
         qWarning() << "Invalid image dimensions:" << Width << "x" << Height;
-        emit CaptureFailed("Industrial camera returned invalid image dimensions");
+        failed("Industrial camera returned invalid image dimensions");
         return;
     }
     
@@ -74,7 +98,7 @@ void CameraReader::ShotImage()
         openCvImage = cv::Mat(Height, Width, CV_8UC3, imageData).clone();  // Clone immediately for safety
     } catch (const cv::Exception& e) {
         qWarning() << "OpenCV error creating Mat:" << e.what();
-        emit CaptureFailed(QString("Cannot copy industrial frame: %1").arg(e.what()));
+        failed(QString("Cannot copy industrial frame: %1").arg(e.what()));
         return;
     }
     
@@ -82,24 +106,21 @@ void CameraReader::ShotImage()
     locker.unlock();
 
     // Process resizing if needed
-    if (ResizeWidth > 0 && !openCvImage.empty()) {
+    if (!preview && ResizeWidth > 0 && !openCvImage.empty()) {
         ResizeHeight = Height * (static_cast<float>(ResizeWidth) / Width);
         try {
             cv::resize(openCvImage, openCvImage, cv::Size(ResizeWidth, ResizeHeight), 0, 0, cv::INTER_LINEAR);
         } catch (const cv::Exception& e) {
             qWarning() << "OpenCV error during resize:" << e.what();
-            emit CaptureFailed(QString("Cannot resize industrial frame: %1").arg(e.what()));
+            failed(QString("Cannot resize industrial frame: %1").arg(e.what()));
             return;
         }
     }
 
     // Emit signals with safe data
     if (!openCvImage.empty()) {
-        emit CapturedImage(openCvImage.clone());
-        
-        // Create QPixmap for display (before releasing openCvImage)
-        QPixmap displayPixmap = ImageTool::cvMatToQPixmap(openCvImage);
-        emit FinishReadingImage(displayPixmap);
+        if (preview) emit FinishReadingImage(ImageTool::cvMatToQImage(openCvImage));
+        else emit CapturedImage(openCvImage);
     }
 }
 

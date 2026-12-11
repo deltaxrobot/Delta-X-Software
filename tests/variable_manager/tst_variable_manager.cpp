@@ -4,6 +4,8 @@
 #include <future>
 
 #include "VariableManager.h"
+#include "QtMatrixCompat.h"
+#include "TestIsolation.h"
 
 class VariableManagerTest : public QObject
 {
@@ -15,11 +17,14 @@ private slots:
     void scopesAreIndependent();
     void removalRespectsKeyBoundaries();
     void runtimeValuesAreExcludedFromPersistenceSnapshot();
+    void compareAndSetRejectsStaleAndRuntimeValues();
     void emitsAfterReleasingWriteLock();
     void objectSnapshotsAreCopiedAndScoped();
     void batchSnapshotsRemainAtomicUnderConcurrentAccess();
     void nonNumericCommaStringRemainsAString();
     void geometryPersistenceUsesExplicitTypeMetadata();
+    void transformAndFrameDetailsSurviveReload();
+    void settingsStayOutOfTheOperatorsFolders();
 
 private:
     const QString scopeA = "vm_test_a";
@@ -80,6 +85,24 @@ void VariableManagerTest::runtimeValuesAreExcludedFromPersistenceSnapshot()
     QVERIFY(persistent.contains(scopeA + ".Calibration.Scale"));
     QVERIFY(!persistent.contains(scopeA + ".Objects.Count"));
     QCOMPARE(variables.getVarScoped(scopeA, "Objects.Count").toInt(), 3);
+}
+
+void VariableManagerTest::compareAndSetRejectsStaleAndRuntimeValues()
+{
+    auto& variables = VariableManager::instance();
+    const QString key = "BeltTune.Speed";
+    QVERIFY(!variables.compareAndSetPersistentVarScoped(scopeA, key, QVariant(), 40.1));
+    variables.updateVarScoped(scopeA, key, 40.0);
+    variables.updateVarScoped(scopeB, key, 85.0);
+    const QVariant original = variables.getPersistentVarScoped(scopeA, key);
+    QVERIFY(variables.compareAndSetPersistentVarScoped(scopeA, key, original, 40.1));
+    QVERIFY(!variables.compareAndSetPersistentVarScoped(scopeA, key, original, 40.2));
+    QCOMPARE(variables.getVarScoped(scopeA, key).toDouble(), 40.1);
+    QCOMPARE(variables.getVarScoped(scopeB, key).toDouble(), 85.0);
+    variables.updateVarScoped(scopeA, key, 40.1, VariableManager::Persistence::Runtime);
+    QVERIFY(!variables.getPersistentVarScoped(scopeA, key).isValid());
+    QVERIFY(!variables.compareAndSetPersistentVarScoped(scopeA, key, 40.1, 40.2));
+    QCOMPARE(variables.getVarScoped(scopeA, key).toDouble(), 40.1);
 }
 
 void VariableManagerTest::emitsAfterReleasingWriteLock()
@@ -175,6 +198,84 @@ void VariableManagerTest::geometryPersistenceUsesExplicitTypeMetadata()
              QString("QRectF"));
     QCOMPARE(settings->value("__variable_types/" + scopeA + ".Vision.Warp").toString(),
              QString("QPolygonF"));
+}
+
+void VariableManagerTest::transformAndFrameDetailsSurviveReload()
+{
+    auto& variables = VariableManager::instance();
+    const QString key = "Geometry.Transforms.TrayToRobot";
+    const QTransform matrix(1,0,.01,0,1,0,10,20,1);
+    const QVariantMap frames{{"source","Tray"},{"sourceUnit","cm"},{"target","Robot"},{"targetUnit","mm"}};
+    variables.updateBatchScoped(scopeA, {{key, QVariant::fromValue(matrix)}, {key + ".Frames", frames}});
+    variables.saveToQSettings();
+    variables.updateVarScoped(scopeA, key, 0);
+    variables.updateVarScoped(scopeA, key + ".Frames", 0);
+    variables.loadFromQSettings();
+    QCOMPARE(variables.getVarScoped(scopeA, key).value<QTransform>(), matrix);
+    QCOMPARE(variables.getVarScoped(scopeA, key + ".Frames").toMap(), frames);
+    QVERIFY(!variables.getVarScoped(scopeB, key).isValid());
+}
+
+namespace {
+
+bool isInside(const QString& path, const QString& folder)
+{
+    const QString file = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    const QString root = QDir::cleanPath(QFileInfo(folder).absoluteFilePath());
+    return !root.isEmpty() && (file == root || file.startsWith(root + QLatin1Char('/')));
+}
+
+// Where the application keeps its data when it is not under test: the current
+// organization folder and the older folder without one, which a suite that
+// links the application reached on macOS through the embedded Info.plist.
+QStringList operatorFolders()
+{
+    const QString organization = QCoreApplication::organizationName();
+    const QString application = QCoreApplication::applicationName();
+    const auto restore = qScopeGuard([&] {
+        QCoreApplication::setOrganizationName(organization);
+        QCoreApplication::setApplicationName(application);
+        QStandardPaths::setTestModeEnabled(true);
+    });
+    QStandardPaths::setTestModeEnabled(false);
+    QStringList folders;
+    for (const QString& owner : {QStringLiteral("DeltaXRobotics"), QString()}) {
+        QCoreApplication::setOrganizationName(owner);
+        QCoreApplication::setApplicationName(QStringLiteral("DeltaRobotSoftware"));
+        for (const auto location : {QStandardPaths::AppDataLocation,
+                                    QStandardPaths::AppConfigLocation,
+                                    QStandardPaths::AppLocalDataLocation})
+            folders << QStandardPaths::writableLocation(location);
+    }
+    folders.removeAll(QString());
+    folders.removeDuplicates();
+    return folders;
+}
+
+}  // namespace
+
+void VariableManagerTest::settingsStayOutOfTheOperatorsFolders()
+{
+    QVERIFY(QStandardPaths::isTestModeEnabled());
+    QCOMPARE(QCoreApplication::organizationName(), QString(DeltaXTests::kOrganization));
+    QCOMPARE(QCoreApplication::applicationName(), QString("tst_variable_manager"));
+
+    const QString variablesFile = VariableManager::instance().getSettings()->fileName();
+    QVERIFY2(isInside(variablesFile, QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)),
+             qPrintable(variablesFile));
+    QSettings defaults;
+    QCOMPARE(defaults.format(), QSettings::IniFormat);
+    QVERIFY2(isInside(defaults.fileName(),
+                      QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)),
+             qPrintable(defaults.fileName()));
+
+    const QStringList folders = operatorFolders();
+    QVERIFY(!folders.isEmpty());
+    for (const QString& folder : folders) {
+        QVERIFY2(!isInside(variablesFile, folder), qPrintable(variablesFile + " is in " + folder));
+        QVERIFY2(!isInside(defaults.fileName(), folder),
+                 qPrintable(defaults.fileName() + " is in " + folder));
+    }
 }
 
 QTEST_MAIN(VariableManagerTest)

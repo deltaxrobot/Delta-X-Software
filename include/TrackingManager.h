@@ -4,6 +4,7 @@
 #include <QObject>
 #include <QPointF>
 #include <QLineF>
+#include <QRectF>
 #include <QtMath>
 #include <QElapsedTimer>
 #include <QTimer>
@@ -15,6 +16,7 @@
 #include <ObjectInfo.h>
 #include <QVector>
 #include <algorithm>
+#include <functional>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QMetaType>
@@ -24,6 +26,8 @@
 #include <QQueue>
 #include <QHash>
 #include "VisionDetections.h"
+#include "CameraMotionEstimator.h"
+#include "EncoderPickProbe.h"
 
 class VirtualEncoder : public QObject {
     Q_OBJECT
@@ -61,11 +65,15 @@ class Tracking : public QObject
     Q_OBJECT
 public:
     explicit Tracking(QObject *parent = nullptr);
+    static QString cameraMotionSource() { return QStringLiteral("camera-motion"); }
     void MoveToThread(QThread* thread);
     void UpdateTrackedObjectsPosition(float moved);
     QString GetListName() const;
     QString GetEncoderName() const;
+    QString GetEncoderSourceType() const;
     QString GetVectorName() const;
+    QVector3D BeltDirection() const;
+    QRectF TrackingBounds() const;
     float GetIoUThreshold() const;
     float GetDistanceThreshold() const;
 
@@ -101,6 +109,7 @@ public:
 
     // Track lifecycle and association tuning.
     int minConfirmationHits = 2;
+    double admissionRadiusMm = 5.0;
     int maxMissedFrames = 5;
     int maxTentativeMissedFrames = 1;
     int typeSwitchConfirmationHits = 3;
@@ -126,11 +135,15 @@ signals:
     void DetectionFrameRejected(int id, quint64 frameId, quint64 requestId, QString reason);
     void SnapshotPublished(int id, QVector<ObjectInfo> objects);
     void VirtualEncoderPositionUpdated(int id, float position);
+    void EncoderPickProbeRow(quint64 session, QString csv, QString status, double xyErrorMm);
+    void EncoderPickProbeFinished(quint64 session, QString reason);
 
 public slots:
     void OnReceivceEncoderPosition(float value);
     // Alias with correct spelling for clarity; keeps backward compatibility
     void OnReceiveEncoderPosition(float value);
+    void OnReceiveEncoderPositionTimed(float value, qint64 receivedAtNs);
+    void OnEncoderUnavailable();
     void ChangeObjectInfo(QString cmd);
     void GetVirtualEncoderPosition();
     void ReadEncoder();
@@ -141,6 +154,10 @@ public slots:
     void SetListName(QString listName);
     void SetEncoderName(QString encoderName);
     void SetVectorName(QString vectorName);
+    void SetLegacyDirection(QVector3D direction);
+    void SetSceneDirection(QVector3D direction);
+    void SetMeasuredBelt(bool enabled, QVector3D direction, bool reverse);
+    void ResetEncoderReference(bool sourceChanged = false);
     void SetEncoderSourceType(QString encoderType);
     void StartVirtualEncoder(int interval = 100);
     void StopVirtualEncoder();
@@ -151,7 +168,9 @@ public slots:
     void SaveCapturePosition(quint64 frameId, quint64 requestId);
     void SaveDetectPosition();
     void UpdateTrackedObjectsForFrame(QVector<ObjectInfo> detectedObjects,
-                                      quint64 frameId, quint64 requestId);
+                                      quint64 frameId, quint64 requestId,
+                                      qint64 captureNs = 0, quint64 inputEpoch = 0,
+                                      quint64 detectorRevision = 0);
     void RejectPendingFrame(quint64 frameId, quint64 requestId, QString reason);
     void SetClientWaiting(bool waiting) { clientWaiting = waiting; }
     void SetUpdateTestPoint(bool enabled);
@@ -163,7 +182,7 @@ public slots:
 
     void updatePositions(double displacement);
     void ClearTrackedObjects();
-    void RemoveTrackedObjects(int id);
+    void CancelPeriodicVisionFrames();
     void SetObjectPickedByUID(int uid);
     void AddObjectDirectly(const ObjectInfo& obj);
     QVector<ObjectInfo> getTrackedObjectsCopy() const;
@@ -173,6 +192,8 @@ public slots:
                            int pendingEncoderLimit);
     void StartRealtimeMonitor();
     void PublishNow();
+    void StartEncoderPickProbe(quint64 session, int leadMs, int maxGapMs);
+    void StopEncoderPickProbe(quint64 session);
 
     // Atomically reserve one downstream-most object in a robot work area.
     // The returned map contains Found, UID, Type, X/Y/Z, W/L/A and lease data.
@@ -181,9 +202,34 @@ public slots:
                             int leaseMs = 30000);
     bool ReleaseObject(int uid, const QString& owner);
     bool CompleteObject(int uid, const QString& owner);
+    bool RemoveObject(int uid, const QString& owner);
+    bool SetObjectOffset(int uid, const QString& owner, QVector3D offset, double angle);
+    void ConfigureAdmission(int confirmationFrames, double duplicateRadiusMm);
+    QVariantMap ObjectsInRectangleSnapshot(double minX, double maxX, double minY, double maxY,
+                                          int typeFilter, bool requireReady = true);
     QString HealthStatus() const;
     quint64 LastCommittedFrameId() const;
+    // Tests set the clock that stale checks read, in milliseconds, so READY does
+    // not depend on how fast the machine runs. An empty function restores it.
+    void SetMonotonicClockForTesting(std::function<qint64()> nowMs);
 private:
+    QVector3D sceneDirection; // Zero selects the configured legacy velocity vector.
+    QVector3D measuredBeltDirection;
+    bool measuredBeltEnabled = false;
+    bool measuredEncoderReverse = false;
+    bool encoderNeedsBaseline = false;
+    CameraMotionEstimator cameraMotion;
+    CameraMotionEstimator::Sample cameraMotionSample;
+    CameraMotionEstimator::Sample lastMovingSample;
+    QVector3D cameraMotionDirection;
+    qint64 cameraMotionFrameAtMs = -1;
+    quint64 cameraMotionEpoch = 0;
+    quint64 cameraMotionRevision = 0;
+    void resetCameraMotionLocked(bool clearLastPass = true);
+    void commitCameraMotionFrame(QVector<ObjectInfo> detections, quint64 frameId,
+                                 quint64 requestId, qint64 captureNs, quint64 inputEpoch,
+                                 quint64 detectorRevision);
+    QVector3D directionLocked() const;
     QVector3D calculateMoved(float distance);
     double similarity(ObjectInfo& obj1, ObjectInfo& obj2, double displacement);
     double calculateIoU(const ObjectInfo& obj1, const ObjectInfo& obj2) const;
@@ -211,6 +257,7 @@ private:
         quint64 id = 0;
         quint64 requestId = 0;
         qint64 createdAtMonotonicMs = 0;
+        qint64 capturedAtNs = 0;
         bool hasCapturePosition = false;
         float capturePosition = 0.0f;
         bool hasDetections = false;
@@ -221,6 +268,8 @@ private:
     };
 
     QElapsedTimer monotonicClock;
+    std::function<qint64()> monotonicClockOverride;
+    qint64 monotonicNowMs() const;
     qint64 lastDetectionAtMonotonicMs = -1;
     qint64 lastEncoderAtMonotonicMs = -1;
     quint64 nextFrameId = 1;
@@ -230,6 +279,12 @@ private:
 
     QElapsedTimer lastPublicationTimer;
     QTimer* realtimeMonitorTimer = nullptr;
+    // Only the tracking worker touches the diagnostic session.
+    std::optional<EncoderPickProbe> encoderPickProbe;
+    quint64 encoderPickSession = 0;
+    void processEncoderPosition(float value, qint64 receivedAtNs);
+    void emitEncoderPickRows(const QList<EncoderPickProbe::Row>& rows);
+    void finishEncoderPickProbe(const QString& reason);
     quint64 framesCaptured = 0;
     quint64 framesCommitted = 0;
     quint64 framesRejected = 0;
@@ -244,6 +299,7 @@ private:
     qint64 lastPublishDurationUs = 0;
     qint64 maxPublishDurationUs = 0;
     QString lastRealtimeFault;
+    bool encoderUnavailable = false;
 
     bool requestEncoderRead(EncoderReadPurpose purpose, quint64 frameId = 0,
                             bool notifyClient = false, quint64 callerRequestId = 0);
@@ -261,6 +317,8 @@ private:
     QString healthStatusLocked(qint64 nowMonotonicMs) const;
     QString trackStateLocked(const ObjectInfo& object) const;
     QVariantMap objectToResult(const ObjectInfo& object) const;
+    QVector<ObjectInfo> visibleObjectsLocked() const;
+    bool completeObject(int uid, const QString& owner, bool hide);
     void publishTrackedObjectsSnapshot(bool force = true);
     QVariantMap realtimeSnapshotLocked(qint64 nowMonotonicMs) const;
     void emitRejectedFrames(const QVector<PendingFrame>& frames, const QString& reason);
@@ -290,6 +348,7 @@ public slots:
     void SetObjectPickedByUID(QString listName, int uid);
     void AddObjectToTracking(QString listName, const ObjectInfo& obj);
     void SetEncoderPosition(int id, float value);
+    void SetEncoderUnavailable(int id);
     void ReloadEncoderCalibration(int id);
     void ClaimObject(int trackingID, QString resultName, QString owner,
                      float minX, float maxX, float minY, float maxY,
@@ -301,6 +360,11 @@ public slots:
                                 int typeFilter = -1, int leaseMs = 30000);
     void ReleaseObjectCorrelated(quint64 requestId, int trackingID, int uid, QString owner);
     void CompleteObjectCorrelated(quint64 requestId, int trackingID, int uid, QString owner);
+    void GetObjectsInRectangleCorrelated(quint64 requestId, int trackingID, double minX,
+                                         double maxX, double minY, double maxY, int typeFilter);
+    void SetObjectOffsetCorrelated(quint64 requestId, int trackingID, int uid, QString owner,
+                                    QVector3D offset, double angle);
+    void RemoveObjectCorrelated(quint64 requestId, int trackingID, int uid, QString owner);
     void UpdateTrackingCorrelated(quint64 requestId, int trackingID);
     void OnCorrelatedUpdateTrackingDone(int trackingID, quint64 requestId, QString response);
     void ReadEncoderWhenSensorActive(int id);

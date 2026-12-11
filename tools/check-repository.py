@@ -52,6 +52,7 @@ REQUIRED_FILES = (
     "licenses/OpenCV-notice.md",
     "licenses/Qt-runtime-notice.md",
     "config/tracked-artifacts.allowlist",
+    "config/monolith-budget.json",
     "sdk/DeltaXPluginMetadata.h",
     "sdk/DeltaXVersion.h",
     "sdk/README.md",
@@ -66,6 +67,7 @@ REQUIRED_FILES = (
     "tools/package-release.ps1",
     "tools/check-release.py",
     "tools/check-english.py",
+    "tools/check-monoliths.py",
     "tools/install-opencv.ps1",
     "tools/install-qt-licenses.ps1",
     "tools/run-tests.py",
@@ -269,6 +271,16 @@ def main() -> int:
     if english_check.returncode != 0:
         output = (english_check.stdout + english_check.stderr).strip()
         errors.append(f"English-only policy failed:\n{output}")
+    monolith_check = subprocess.run(
+        [sys.executable, str(root / "tools/check-monoliths.py")],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    if monolith_check.returncode != 0:
+        output = (monolith_check.stdout + monolith_check.stderr).strip()
+        errors.append(f"Monolith size budget failed:\n{output}")
     generated_roots = ("build/", "build-tests/", "debug/", "release/", "dist/")
     for relative in tracked:
         normalized = relative.replace("\\", "/")

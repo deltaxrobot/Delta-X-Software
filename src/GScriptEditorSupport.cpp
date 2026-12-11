@@ -1,4 +1,5 @@
 #include "GScriptEditorSupport.h"
+#include "GScriptCompletionGuides.h"
 #include "GScriptSyntax.h"
 #include "PluginExtensionRegistry.h"
 
@@ -65,7 +66,7 @@ QStringList GScriptEditorSupport::builtInCompletions()
         "M84", "M85", "M98", "M204", "M311", "M317"
     };
     for (const auto& primitive : GScriptSyntax::builtInPrimitives())
-        result.append(primitive.completion);
+        result << primitive.completion << primitive.completion.mid(1);
     for (int i = 0; i < 8; ++i) {
         result << QString("robot%1").arg(i)
                << QString("conveyor%1").arg(i)
@@ -76,7 +77,7 @@ QStringList GScriptEditorSupport::builtInCompletions()
     }
     for (const PluginGScriptPrimitive& primitive :
          PluginExtensionRegistry::instance().gscriptPrimitives()) {
-        result << QStringLiteral("P") + primitive.name;
+        result << QStringLiteral("P") + primitive.name << primitive.name;
     }
     result.removeDuplicates();
     result.sort(Qt::CaseInsensitive);
@@ -86,37 +87,41 @@ QStringList GScriptEditorSupport::builtInCompletions()
 QString GScriptEditorSupport::signatureHelp(const QString& line, int cursorColumn)
 {
     const QString beforeCursor = uncommentedLine(line.left(qBound(0, cursorColumn, line.size())));
-    static const QRegularExpression callPattern(
-        QStringLiteral("\\bM98\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*\\("),
-        QRegularExpression::CaseInsensitiveOption);
-
-    QRegularExpressionMatch selected;
-    auto matches = callPattern.globalMatch(GScriptSyntax::maskStringsAndComments(beforeCursor));
-    while (matches.hasNext())
-        selected = matches.next();
-    if (!selected.hasMatch())
+    const auto* guide = GScriptCompletionGuides::find(GScriptSyntax::withoutLineNumber(beforeCursor));
+    if (guide && !guide->closing.isEmpty()) {
+        return guide->keyword == "FOR"
+            ? QStringLiteral("Enter a range · FOR #i = start TO end")
+            : QStringLiteral("Enter a condition · %1 #Value > 0").arg(guide->keyword);
+    }
+    const QString statement = GScriptSyntax::effectiveStatement(beforeCursor);
+    const auto call = GScriptSyntax::parseMacroCall(beforeCursor);
+    if (!call.parenthesized)
         return QString();
 
-    const int openParenthesis = selected.capturedEnd() - 1;
-    const int argument = activeArgument(beforeCursor, openParenthesis);
+    const int argument = activeArgument(statement, call.openParenthesis);
     if (argument < 1)
         return QString();
 
-    const QString name = GScriptSyntax::normalizeMacroTarget(selected.captured(1));
-    const auto* builtIn = GScriptSyntax::findPrimitive(name);
+    const auto directSignature = [&call](QString signature) {
+        if (call.direct && signature.startsWith("M98 P", Qt::CaseInsensitive))
+            signature.remove(0, 5);
+        if (call.direct && !signature.contains('('))
+            signature += "()";
+        return signature;
+    };
+    const auto* builtIn = GScriptSyntax::findPrimitive(call.target);
     const QString signature = builtIn ? builtIn->signature : QString();
     if (signature.isEmpty()) {
-        const QString dynamicName = name;
         for (const PluginGScriptPrimitive& primitive :
              PluginExtensionRegistry::instance().gscriptPrimitives()) {
-            if (primitive.name == dynamicName)
+            if (primitive.name == call.target)
                 return QStringLiteral("%1 - parameter %2")
-                    .arg(primitive.signature)
+                    .arg(directSignature(primitive.signature))
                     .arg(argument);
         }
         return QString();
     }
-    return QStringLiteral("%1  •  parameter %2").arg(signature).arg(argument);
+    return QStringLiteral("%1  •  parameter %2").arg(directSignature(signature)).arg(argument);
 }
 
 QStringList GScriptEditorSupport::referencedVariables(const QString& source)

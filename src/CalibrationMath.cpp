@@ -138,6 +138,25 @@ SimilarityResult calculateSimilarity(const QPointF& sourcePoint1,
     return result;
 }
 
+SimilarityResult calculateImageSimilarity(const QPointF& pixel1, const QPointF& pixel2,
+                                          const QPointF& robot1, const QPointF& robot2,
+                                          bool flipImageY)
+{
+    const double sign = flipImageY ? -1. : 1.;
+    auto result = calculateSimilarity({pixel1.x(), sign * pixel1.y()},
+                                      {pixel2.x(), sign * pixel2.y()}, robot1, robot2);
+    if (result.isValid && flipImageY) {
+        // Compose the reflection into the coefficients rather than making
+        // callers pass negated pixel coordinates to the saved transform.
+        const auto a = result.transform;
+        result.transform.setMatrix(a.m11(), a.m12(), 0., -a.m21(), -a.m22(), 0.,
+                                   a.dx(), a.dy(), 1.);
+        QtMatrixCompat::setMatrix2D(result.matrix, a.m11(), a.m12(), -a.m21(), -a.m22(),
+                                    a.dx(), a.dy());
+    }
+    return result;
+}
+
 HomographyResult calculateHomography(const QVector<QPointF>& sourcePoints,
                                      const QVector<QPointF>& targetPoints,
                                      double epsilon)

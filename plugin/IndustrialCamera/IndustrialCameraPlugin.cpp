@@ -14,8 +14,9 @@ QWidget *IndustrialCameraPlugin::GetUI()
     // Prevent memory leak - only create once
     if (!pluginForm) {
         pluginForm = new Form();
+        connect(pluginForm, &Form::cameraConnectionChanged, this, &IndustrialCameraPlugin::sceneConnectionChanged);
+        connect(pluginForm, &Form::cameraListChanged, this, &IndustrialCameraPlugin::sceneCameraListChanged);
         qRegisterMetaType< cv::Mat >("cv::Mat");
-        connect(pluginForm, SIGNAL(EmitEventFromUI(QString)), this, SLOT(TranferEmit(QString)));
         connect(pluginForm->CameraReaderWork, &CameraReader::CapturedImage, this, &IndustrialCameraPlugin::CapturedImage);
         connect(pluginForm->CameraReaderWork, &CameraReader::StartedCapture, this, &IndustrialCameraPlugin::StartedCapture);
         connect(pluginForm->CameraReaderWork, &CameraReader::CaptureFailed,
@@ -128,4 +129,9 @@ void IndustrialCameraPlugin::StopCapture()
 {
     if (pluginForm)
         pluginForm->StopCapture();
+}
+
+bool IndustrialCameraPlugin::SelectCameraByName(QString name)
+{
+    return pluginForm && pluginForm->SelectCameraByName(name);
 }

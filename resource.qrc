@@ -1,11 +1,20 @@
 <RCC>
     <qresource prefix="/">
+        <file alias="yolo-training/train_pose.py">script-example/yolo-training/train_pose.py</file>
+        <file alias="yolo-training/requirements.txt">script-example/yolo-training/requirements.txt</file>
+        <file alias="yolo-training/README.md">script-example/yolo-training/README.md</file>
+        <file alias="updates/apply-desktop-update.ps1">tools/apply-desktop-update.ps1</file>
         <file>icon/theme/up-light.svg</file>
+        <file>icon/theme/web-control-light.svg</file>
+        <file>icon/theme/web-control-dark.svg</file>
+        <file>icon/theme/LUCIDE-LICENSE.txt</file>
         <file>icon/theme/down-light.svg</file>
         <file>icon/theme/up-dark.svg</file>
         <file>icon/theme/down-dark.svg</file>
         <file>icon/theme/right-light.svg</file>
         <file>icon/theme/right-dark.svg</file>
+        <file>icon/theme/motor-release.svg</file>
+        <file>icon/theme/motor-hold.svg</file>
         <file>icon/theme/check.svg</file>
         <file>icon/theme/mixed.svg</file>
         <file>icon/theme/dot.svg</file>
@@ -162,13 +171,53 @@
         <file>Jogging.html</file>
         <file>GScript_Documentation.html</file>
         <file>docs/external-vision.md</file>
+        <file>docs/detector-tools.md</file>
+        <file>docs/point-tool-calibration.md</file>
+        <file>script-example/robot-workshop/04-table-color-sort.gcode</file>
         <file>docs/gscript-runtime.md</file>
         <file>docs/gscript-acceptance-checklist.md</file>
         <file>docs/gscript-command-tour.md</file>
+        <file>docs/programming-start.md</file>
+        <file>docs/programming-gcode.md</file>
+        <file>docs/programming-commands.md</file>
+        <file>docs/variable-manager.md</file>
+        <file>docs/gcode-motion-engine.md</file>
+        <file>docs/robot-firmware-delta-x-3.md</file>
+        <file>docs/multi-robot-conveyor-sorting.md</file>
+        <file>docs/mcp.md</file>
+        <file>docs/block-programming.md</file>
+        <file>docs/delta-x2-motion-timing.md</file>
+        <file>docs/plugin-system.md</file>
+        <file>docs/camera-gige-usb3.md</file>
+        <file>plugin/BlockProgramming/README.md</file>
+        <file>script-example/gscript-command-tour/00-language.gcode</file>
+        <file>script-example/gscript-command-tour/01-math.gcode</file>
+        <file>script-example/gscript-command-tour/02-cloud-mapping.gcode</file>
+        <file>script-example/gscript-command-tour/03-points-and-map.gcode</file>
+        <file>script-example/gscript-command-tour/10-device-routing.gcode</file>
+        <file>script-example/gscript-command-tour/11-vision-tracking.gcode</file>
+        <file>script-example/gscript-command-tour/12-object-primitives.gcode</file>
+        <file>script-example/gscript-command-tour/13-plugin.gcode</file>
+        <file>script-example/gscript-command-tour/14-legacy-area-query.gcode</file>
+        <file>script-example/gscript-command-tour/20-robot-readonly.gcode</file>
+        <file>script-example/gscript-command-tour/90-expected-assert-failure.gcode</file>
+        <file>script-example/gscript-command-tour/91-expected-wait-timeout.gcode</file>
+        <file>script-example/robot-workshop/01-fixed-pick-place.gcode</file>
+        <file>script-example/robot-workshop/02-area-to-grid.gcode</file>
+        <file>script-example/robot-workshop/03-vector-out-and-back.gcode</file>
+        <file>script-example/robot-workshop/05-tray-to-robot-preview.gcode</file>
         <file>docs/cli.md</file>
         <file>docs/drawing.md</file>
         <file>docs/phone-camera.md</file>
         <file alias="phone-camera/index.html">resources/phone-camera/index.html</file>
+        <file alias="feeder/index.html">resources/feeder/index.html</file>
+        <file alias="web/control-theme.css">resources/web/control-theme.css</file>
+        <file alias="feeder/feeder.css">resources/feeder/feeder.css</file>
+        <file alias="feeder/feeder.js">resources/feeder/feeder.js</file>
+        <file alias="feeder/feeder-physics.mjs">resources/feeder/feeder-physics.mjs</file>
+        <file alias="feeder/feeder-view.mjs">resources/feeder/feeder-view.mjs</file>
+        <file alias="feeder/vendor/cannon-es-0.20.0.mjs">resources/feeder/vendor/cannon-es-0.20.0.mjs</file>
+        <file alias="feeder/vendor/Cannon-LICENSE.txt">resources/feeder/vendor/Cannon-LICENSE.txt</file>
         <file>icon/icons8-blockly-100.png</file>
         <file>script-example/blockly/blockly.html</file>
     </qresource>

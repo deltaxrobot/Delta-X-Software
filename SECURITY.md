@@ -31,7 +31,7 @@ security team exists.
 ## Deployment boundary
 
 - Keep control endpoints on loopback or an isolated trusted machine network.
-- Do not expose DXV1 or legacy remote-control ports directly to the Internet.
+- Do not expose DXV2 or legacy remote-control ports directly to the Internet.
 - Keep `Network.AllowLegacyRemoteControl` disabled unless compatibility requires
   it and the deployment has an independent access-control layer.
 - E-stop, STO, guards, and safety PLC functions must remain independent from this

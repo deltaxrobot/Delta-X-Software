@@ -24,7 +24,12 @@
 #include <QColor>
 #include <QFont>
 
+class ActivityPanel;
 class SettingsPanel;
+class PluginSettingsPage;
+class UpdateNotice;
+class ProjectSocketStatus;
+class QToolButton;
 
 namespace Ui {
 class MainWindow;
@@ -73,9 +78,6 @@ public:
     QStandardItemModel VariableTreeModel;
 
 public slots:
-    QStackedWidget* CreateNewProject(int index);
-    RobotWindow *AddNewProjectAndRobot(int index);
-    void OpenProjectFromFile();
     void SaveProjectToFile();
     void SelectedTab(QAbstractButton* tabButton);
     void Log(QString msg);
@@ -109,16 +111,23 @@ private slots:
 
     void on_pbDeleteOperatorGcodeProgram_clicked();
 
-    void on_tbExpandLoggingBox_clicked();
-
     void on_pbUpdateVarDisplay_clicked();
 
     void on_pbDeleteSelectedVar_clicked();
 
 private:
-    QTimer timer1;
+    ActivityPanel* m_activity = nullptr;
+    ProjectSocketStatus* m_socketStatus = nullptr;
+    PluginSettingsPage* m_pluginSettings = nullptr;
+    QToolButton* m_projectSettings = nullptr;
+    RobotWindow* selectedProject() const;
+    void refreshProjectControls();
+    bool canRestartForUpdate() const;
+    bool m_installUpdateOnClose = false;
+    bool m_closeAccepted = false;
+    UpdateNotice* m_updateNotice = nullptr;
 
-    void openProject(QString fullName);
+    RobotWindow* openProject(const QString& id);
 
     Ui::MainWindow *ui;
 };

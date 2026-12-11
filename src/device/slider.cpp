@@ -2,22 +2,18 @@
 
 Slider::Slider(QString COM, int baudrate, bool is_open, QObject *parent) : Device(COM, baudrate, "M323", "Ok", is_open, parent)
 {
-//    qDebug() << "Slider init";
     connect(this, SIGNAL(receivedMsg(QString, QString)), this, SLOT(ProcessResponse(QString, QString)));
     jsonObject["device"] = "slider";
 }
 
 void Slider::ProcessResponse(QString id, QString response)
 {
-//    qDebug() << response;
 }
 
 QString Slider::SendGcode(QString gcode, bool is_wait, int time_out)
 {
     if (!gcode.endsWith("\n"))
         gcode.append("\n");
-
-//    qDebug() << gcode;
 
     WriteData(gcode);
 
@@ -26,7 +22,6 @@ QString Slider::SendGcode(QString gcode, bool is_wait, int time_out)
         BlockIODeviceSignals(true);
 
         QString response = this->GetResponse(time_out);
-//        qDebug() << response;
         BlockIODeviceSignals(false);
         return response;
     }

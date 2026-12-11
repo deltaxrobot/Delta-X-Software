@@ -1,9 +1,12 @@
 #include "ProjectManager.h"
-#include "SoftwareManager.h"
+#include "VariableManager.h"
+#include <QRegularExpression>
+#include <algorithm>
+#include <limits>
+#include <QPointer>
 
 ProjectManager::ProjectManager(QWidget* parent) : QWidget(parent)
 {
-    SubProject = new QStackedWidget();
 }
 
 void ProjectManager::InitTabManager(QTabWidget *tabWidget)
@@ -35,52 +38,47 @@ void ProjectManager::InitAddNewTab(QWidget *addNewTab)
     }
 }
 
-void ProjectManager::AddNewTab(QWidget* newTab, QStackedWidget* stack)
+void ProjectManager::addProjectTab(QStackedWidget* page, const QString& name, RobotWindow* project)
 {
-    if (newTab == NULL)
-    {
-        newTab = new QWidget();
-    }
-
-    int tabID = twProjectManager->count() - 1;
-
-    if (stack != NULL)
-    {
-        twProjectManager->insertTab(tabID, stack, QString("project " + QString::number(tabID)));
-        twProjectManager->setCurrentWidget(stack);
-
-        stack->addWidget(newTab);
-    }
-    else
-    {
-        twProjectManager->insertTab(tabID, newTab, QString("project " + QString::number(tabID)));
-    }
+    RobotWindows.append(project);
+    twProjectManager->insertTab(twProjectManager->indexOf(tabAddNewButton), page, name);
+    twProjectManager->setCurrentWidget(page);
 }
 
-void ProjectManager::AddNewTab(QStackedWidget *stack,  int id, QString name = "")
+QStringList ProjectManager::savedProjectIds()
 {
-    if (name == "")
-    {
-        name = QString("project " + QString::number(id));
+    static const QRegularExpression projectKey(QStringLiteral("^(project(?:0|[1-9][0-9]*))(?:\\.|$)"));
+    QSet<QString> ids;
+    for (const auto& key : VariableManager::instance().keys({}, false)) {
+        const auto match = projectKey.match(key);
+        if (match.hasMatch())
+            ids.insert(match.captured(1));
     }
-
-    twProjectManager->insertTab(id, stack, name);
-    twProjectManager->setCurrentWidget(stack);
+    QStringList sorted(ids.begin(), ids.end());
+    std::sort(sorted.begin(), sorted.end(), [](const QString& left, const QString& right) {
+        return left.size() != right.size() ? left.size() < right.size() : left < right;
+    });
+    return sorted;
 }
 
-void ProjectManager::RemoveTab(int tabIndex)
+QString ProjectManager::displayName(const QString& id)
 {
-
+    return VariableManager::instance().getVarScoped(id, "Project.DisplayName", id).toString();
 }
 
-QString ProjectManager::GetProjectName(int index)
+QString ProjectManager::nextProjectId()
 {
-    return twProjectManager->tabText(index);
-}
-
-QString ProjectManager::GetProjectName(QWidget *widget)
-{
-    return GetProjectName(twProjectManager->indexOf(widget));
+    const auto ids = savedProjectIds();
+    if (ids.isEmpty())
+        return QStringLiteral("project0");
+    bool numeric = false;
+    const auto last = ids.last().mid(7).toULongLong(&numeric);
+    if (numeric && last < std::numeric_limits<qulonglong>::max())
+        return QStringLiteral("project%1").arg(last + 1);
+    int index = 0;
+    while (ids.contains(QStringLiteral("project%1").arg(index)))
+        ++index;
+    return QStringLiteral("project%1").arg(index);
 }
 
 RobotWindow *ProjectManager::GetProject(QString name)
@@ -96,59 +94,61 @@ RobotWindow *ProjectManager::GetProject(QString name)
 
 void ProjectManager::ChangeProjectTab(int index)
 {
-    if (twProjectManager->widget(index) == tabAddNewButton)
-    {
-        if (IsNewTabSlotOutside == false)
-        {
-            AddNewTab();
-        }
-
-        NewTab_Signal(index);
-    }
-    else
-    {
-        CurrentRobotWindow = RobotWindows.at(index);
-    }
+    if (twProjectManager->widget(index) == tabAddNewButton && IsNewTabSlotOutside)
+        emit NewTab_Signal(index);
 }
 
 void ProjectManager::ChangeProjectName(int tabIndex)
 {
-    QString oldTabName = twProjectManager->tabText(tabIndex);
-
-    bool ok;
-    QString newTabName = QInputDialog::getText(this, tr("Change project name"), tr("New name:"), QLineEdit::Normal, oldTabName, &ok);
-
-    if (ok && !newTabName.isEmpty())
-    {
-        twProjectManager->setTabText(tabIndex, newTabName);
-//        RobotManagers[tabIndex]->Name = newTabName;
+    auto* stack = qobject_cast<QStackedWidget*>(twProjectManager->widget(tabIndex));
+    QPointer<RobotWindow> project = stack ? qobject_cast<RobotWindow*>(stack->currentWidget()) : nullptr;
+    if (!project)
+        return;
+    bool ok = false;
+    const auto name = QInputDialog::getText(twProjectManager, tr("Rename project"), tr("Name"), QLineEdit::Normal,
+                                            twProjectManager->tabText(tabIndex), &ok).trimmed();
+    if (ok && !name.isEmpty() && project) {
+        VariableManager::instance().updateVarScoped(project->ProjectName, "Project.DisplayName", name);
+        VariableManager::instance().scheduleSave();
+        twProjectManager->setTabText(twProjectManager->indexOf(project->parentWidget()), name);
     }
 }
 
 void ProjectManager::CloseProject(int tabIndex)
 {
-    QString projectName = twProjectManager->tabText(tabIndex);
+    QPointer<QStackedWidget> page = qobject_cast<QStackedWidget*>(twProjectManager->widget(tabIndex));
+    QPointer<RobotWindow> project = page ? qobject_cast<RobotWindow*>(page->currentWidget()) : nullptr;
+    if (!project)
+        return;
+    const auto canClose = [&] {
+        if (!project || !project->hasActiveProjectWork())
+            return true;
+        QMessageBox::information(twProjectManager, tr("Project is busy"),
+                                 tr("Wait for device commands to finish or stop the program before closing."));
+        return false;
+    };
+    if (!canClose() ||
+        !RobotWindow::confirmCloseWithPrograms(twProjectManager, {project.data()},
+                                              twProjectManager->tabText(tabIndex), {}))
+        return;
 
-    QMessageBox::StandardButton reply;
-    reply = QMessageBox::question(this, projectName, "Do you want to close this project?",
-                                QMessageBox::Yes|QMessageBox::No);
+    tabIndex = twProjectManager->indexOf(page);
+    if (!page || !project || tabIndex < 0 || !canClose())
+        return;
 
-    if (reply == QMessageBox::Yes)
-    {
-        twProjectManager->removeTab(tabIndex);
-
-        VariableManager::instance().removeVar(QString("project") + QString::number(tabIndex));
-        delete SoftwareManager::GetInstance()->SoftwareProjectManager->RobotWindows.at(tabIndex);
-
-        SoftwareManager::GetInstance()->SoftwareProjectManager->RobotWindows.removeAt(tabIndex);
-    }
-    else
-    {
+    auto& vars = VariableManager::instance();
+    project->flushPendingUpdates();
+    vars.updateVarScoped(project->ProjectName, "Project.Closed", true);
+    if (!vars.saveToQSettings()) {
+        vars.updateVarScoped(project->ProjectName, "Project.Closed", false);
+        QMessageBox::warning(twProjectManager, tr("Could not close project"),
+                             tr("Could not save the project. Check the settings folder and try again."));
         return;
     }
 
-    if (tabIndex > 0)
-    {
-        twProjectManager->setCurrentIndex(tabIndex - 1);
-    }
+    const auto id = project->ProjectName;
+    RobotWindows.removeOne(project.data());
+    twProjectManager->removeTab(tabIndex);
+    delete page.data();
+    vars.clearRuntimeScoped(id);
 }

@@ -1,8 +1,15 @@
 #ifndef ROBOTWINDOW_H
 #define ROBOTWINDOW_H
 
+class YoloDetectorPanel;
+class ExternalVisionProcess;
+
 // ========== SYSTEM INCLUDES ==========
+class MouseJogPanel;
+class XYCalibrationEditor;
+
 #include <stdio.h>
+#include <optional>
 #include <random>
 
 // ========== QT INCLUDES ==========
@@ -29,8 +36,8 @@
 #include <QMovie>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
-#include <QPluginLoader>
 #include <QPointer>
+#include <QFileInfo>
 #include <QProcess>
 #include <QRandomGenerator>
 #include <QSettings>
@@ -60,6 +67,7 @@
 #include <qfiledialog.h>
 #include <qmath.h>
 #include "QtMatrixCompat.h"
+#include "VisionWorkflow.h"
 
 // ========== OPENCV INCLUDES ==========
 #include <opencv2/opencv.hpp>
@@ -118,28 +126,39 @@ class SoftwareManager;
 class PluginManager;
 class QGroupBox;
 class QToolButton;
+class QTabBar;
+struct ActivityEntry;
+class ConveyorPage;
+class RobotPage;
+class DevicePillBar;
+class EncoderPage;
+class ExternalDevicePage;
+class GeometryPage;
+class ProgramCodePage;
+class SliderPage;
+class VisionPage;
 
 namespace Ui {
     class RobotWindow;
 }
 
 // ========== MAIN CLASS DEFINITION ==========
+class RemoteControlApi;
+class CellScene;
+class QDoubleSpinBox;
 class RobotWindow : public QMainWindow
 {
 	Q_OBJECT
 
 public:
+    QString editYoloDatasetAt(const QString& path, bool collect = false);
     // ========== CONSTRUCTORS/DESTRUCTORS ==========
     explicit RobotWindow(QWidget *parent = 0, QString projectName = "project0");
     ~RobotWindow();
+    void restoreLastUsbCamera();
+    void flushPendingUpdates();
 
     // ========== INITIALIZATION METHODS ==========
-    void setupUiBasic();           // Phase-0
-    void createCoreManagers();     // Phase-1
-    void initModules();            // Phase-2
-    void wireUiEvents();           // Phase-3
-    void loadSettings();
-
     void InitOtherThreadObjects();
 	void InitEvents();
     void InitVariables();
@@ -159,20 +178,14 @@ public:
     void AddTrackingThread();
     void LoadTrackingThread();
     void InitDefaultValue();
+    QJsonObject automationOperation(const QString& name, const QJsonObject& args);
 
     // ========== SETTINGS MANAGEMENT ==========
     void LoadSettings();
     void LoadGeneralSettings();
-    void LoadJoggingSettings(QSettings* setting);
-    void Load2DSettings(QSettings* setting);
-    void Load3DSettings(QSettings* setting);
     void LoadExternalDeviceSettings();
     void LoadRobotSettings();
-    void LoadTerminalSettings(QSettings* setting);
-    void LoadGcodeEditorSettings(QSettings* setting);
     void LoadObjectDetectorSetting();
-    void LoadDrawingSetting(QSettings* setting);
-    void LoadPluginSetting(QSettings* setting);
 
     void SaveSettings(QSettings* setting);
     void SaveGeneralSettings(QSettings* setting);
@@ -187,18 +200,16 @@ public:
     void SavePluginSetting(QSettings* setting);
 
     // ========== UI MANAGEMENT ==========
-    void SetID(QString id);
     void SetMainStackedWidgetAndPages(QStackedWidget* mainStack, QWidget* mainPage, QWidget* fullDisplayPage, QLayout* fullDisplayLayout);
     void SetSubStackedWidget(QStackedWidget* subStackedWidget);
     QWidget* GetWidget(QString name);
     QString GetRealNameWidget(QString name);
-    QString GetRedefineNameWidget(QString name);
-    QStringList GetShareDisplayWidgetNames();
 
     // ========== EVENT HANDLING ==========
-    void DisablePositionUpdatingEvents();
-    void EnablePositionUpdatingEvents();
-    void closeEvent(QCloseEvent *event);
+    void closeEvent(QCloseEvent *event) override;
+    // An empty closeQuestion skips the yes/no question when no program is unsaved.
+    static bool confirmCloseWithPrograms(QWidget* parent, const QList<RobotWindow*>& projects,
+                                         const QString& title, const QString& closeQuestion, bool saveNow = false);
 
     // ========== PUBLIC MEMBER VARIABLES ==========
     SocketConnectionManager* ConnectionManager;
@@ -209,7 +220,7 @@ public:
     QList<GcodeScript*> GcodeScripts;
     QTimer* UIEvent;
     QString m_cleanGcodeText;
-    int baseFontSize;
+    int baseFontSize = 12;
     
     int RbID = 0;
     QVector<RobotPara> RobotParameters;
@@ -218,7 +229,13 @@ public:
     bool isLoadingSettings = false;
     bool isCameraLoaded = false;  // Track camera state internally
     
+    QString openActivityTarget(const ActivityEntry& entry);
     QString ProjectName = "project0";
+    QString serverEndpoint() const { return m_serverEndpoint; }
+    PluginManager* pluginManager() const { return m_pluginManager; }
+    // Phone access of this project, as last reported by its web server.
+    bool phoneControlActive() const { return m_phoneControlActive; }
+    int phoneControlDeviceCount() const { return int(m_phoneDevices.size()); }
     QString m_lastPositionVariableName;
     QString ProjectTitile = "Project 0";
     int DefaultBaudrate = DEFAULT_BAUDRATE;
@@ -227,7 +244,7 @@ public:
     int SentCommandIndex = 0;
     
     ImageProcessing* ImageProcessingInstance;
-    FilterWindow* ParameterPanel;
+    FilterWindow* ParameterPanel = nullptr;
     QTimer* ConvenyorTimer;
     QWidget* ImageViewerWindow = NULL;
     Camera* CameraInstance;
@@ -238,7 +255,7 @@ public:
     bool isCameraOpenPending = false;
     
     TrackingManager* TrackingManagerInstance;
-    ConveyorVisualization* conveyorViz;
+    ConveyorVisualization* conveyorViz = nullptr;
     DrawingExporter* DeltaDrawingExporter;
     
     QLabel* lbLoadingPopup;
@@ -259,23 +276,29 @@ public:
     QMap<QString, QString> ParseNames;
     QStandardItemModel VarViewModel;
     ObjectInfoModel *ObjectModel;
-    QTransform m_currentMappingTransform;
-    QMatrix m_currentMappingMatrix;
-    cv::Mat m_currentPerspectiveMatrix;
-    QVector3D m_currentCalculatedVector;
     
     Ui::RobotWindow *ui;
+    ProgramCodePage* m_programCodePage = nullptr;
+    RobotPage* m_robotPage = nullptr;
+    ConveyorPage* m_conveyorPage = nullptr;
+    EncoderPage* m_encoderPage = nullptr;
+    SliderPage* m_sliderPage = nullptr;
+    ExternalDevicePage* m_externalDevicePage = nullptr;
+    GeometryPage* m_geometryPage = nullptr;
+    VisionPage* m_visionPage = nullptr;
 
 public slots:
     // ========== EXTERNAL CONTROL SLOTS ==========
     bool startGScript(int workerIndex, const QString& source, QString* error,
-                      bool interactive = true, bool allowUnhomed = false);
+                      bool interactive = true, bool allowUnhomed = false,
+                      bool preserveEditor = false);
     bool requestRobotAutoConnect(QString* error = nullptr);
     bool resetCellFault(bool operatorConfirmedSafe, QString* error = nullptr);
     QString cellStateName() const;
     QString cellFaultReason() const;
     bool robotConnected() const;
-    void ActivateButtonByName(const QString &buttonName);
+    bool hasActiveProjectWork() const;
+    bool canRestartForUpdate() const;
     void ActiveWidgetByName(QString type, QString name, QString action);
 
     // ========== VIEW UPDATE SLOTS ==========
@@ -293,7 +316,6 @@ public slots:
     void SetRobotState(bool isHold);
     void RequestPosition();
     void Home();
-    void UpdatePositionControl(RobotPara robotPara);
     void ReceiveHomePosition(float x, float y, float z, float w, float u, float v);
 	void UpdateVelocity();
 	void UpdateAccel();
@@ -302,11 +324,10 @@ public slots:
     void UpdateJerk();
 	void AdjustGripperAngle(int angle);
 	void Grip();
-    void Jogging(QString direction, bool isMove);
+    void Jogging(QChar axis, float increment);
     void MoveRobot(QString gcode);
     void MoveRobot(QString axis, float step);
     void MoveRobotFollowObject(float x, float y, float angle);
-    void DoADemo();
     void UpdateRobotPositionToUI();
 
     // ========== END EFFECTOR SLOTS ==========
@@ -314,17 +335,12 @@ public slots:
     void SetLaser(bool value);
     void SetOnOffOutput(bool result);
     void SetOutputX3(bool state);
-    void SetValueOutput();
     void RequestValueInput();
     void GetInputX3();
-    void GetValueInput(QString response);
 
     // ========== GCODE EDITOR SLOTS ==========
 	void SaveProgram();
 	void ExecuteProgram();
-    void ClickExecuteButton(bool val);
-    void ImportGcodeFilesFromComputer();
-	void ExecuteSelectPrograms();
     void ExecuteCurrentLine(int, QString);
     void HighLineCurrentLine(int pos);
     void OnEditorTextChanged();
@@ -335,47 +351,33 @@ public slots:
     void RefreshGScriptRuntimePanels();
     void ShowGScriptTemplateWizard();
     void changeFontSize(int index);
-    void RunSmartEditor();
     void StandardFormatEditor();
-    void CleanTextFormatting();
     void OpenGcodeReference();
-    void ExportBlocklyToGcode();
     void OpenBlocklyEditor();
     void LoadGscriptFromRemote(QString gcode);
     void DispatchRemoteGScript(QString gcode);
-    void ExecuteRequestsFromExternal(QString request);
-    void AddGcodeLine(QString gcode);
     void LoadGcodeFromFileToEditor(const QModelIndex &index);
     void LoadGcode(QString filePath);
     void SelectGcodeExplorer();
-    void BackParentExplorer();
     void CreateNewGcodeFile();
     QString SaveGcodeFile(QString fileName, QString content);
-    void RefreshExplorer();
     void DeleteGcodeFile();
     void ChangeSelectedEditorThread(int id);
 
     // ========== VARIABLE MANAGEMENT SLOTS ==========
     void UpdateVariable(QString key, QVariant value);
-    void UpdateVariables(QString cmd);
-    void RespondVariableValue(QIODevice* s, QString name);
     void UpdateGcodeValueToDeviceUI(QString deviceName, QString gcode);
 
     // ========== CONVEYOR CONTROL SLOTS ==========
     void ChangeConveyorType(int index);
     void ChangeSelectedConveyor(int id);
-    void ConnectConveyor();
+    void ConnectConveyor(const QString& linkedConveyor = {});
     void SetConveyorMode(int mode);
     void SetConveyorMovingMode(int mode);
     void SetConveyorSpeed();
     void StopConveyor();
-    void ForwardConveyor();
-    void BackwardConveyor();
     void SetConveyorPosition();
     void SetConveyorAbsolutePosition();
-    void TriggedCustomConveyor();
-    void UpdatePointPositionOnConveyor(QLineEdit* x, QLineEdit* y, float angle, float distance);
-    void UpdateCursorPosition(float x, float y);
     void ProcessShortcutKey();
 
     // ========== ENCODER CONTROL SLOTS ==========
@@ -388,21 +390,15 @@ public slots:
     void SetEncoderVelocity();
     void CalibrateEncoder();
     void OnEncoderPositionReceived(int id, float rawValue);
-    void CalculateEncoderVelocity(int id, float value);
-    void ProcessProximitySensorValue(int value);
     void StartScheduledEncoder();
 
     // ========== SLIDER CONTROL SLOTS ==========
 	void ConnectSliding();
 	void GoHomeSliding();
 	void DisableSliding();
-	void SetSlidingSpeed();
-	void SetSlidingPosition();
 
     // ========== EXTERNAL DEVICE SLOTS ==========
 	void ConnectExternalMCU();
-	void TransmitTextToExternalMCU();
-    void DisplayTextFromExternalMCU(QString text);
 
     // ========== TERMINAL SLOTS ==========
     void TerminalTransmit();
@@ -416,7 +412,6 @@ public slots:
     // ========== OBJECT DETECTION SLOTS ==========
     void UpdateCameraConnectedState(bool isOpen, int requestId);
     void StartContinuousCapture(bool isCheck);
-    void ChangeOutputDisplay(QString outputName);
     void LoadWebcam();
     void LoadImages();
     void StopCapture();
@@ -424,13 +419,9 @@ public slots:
     void OpenColorFilterWindow();
     void SelectObjectDetectingAlgorithm(int algorithm);
     void UpdateCircleParameters();
-    void GetObjectSizeFromImage(QRectF rect);
     void GetMappingPointFromImage(QPointF point);
-    void GetNewImageSize();
     void UnselectToolButtons();
     void EditImage(bool isWarp, bool isCropTool);
-    void SendImageToExternalScript(cv::Mat input);
-    void AddDisplayObjectFromExternalScript(QString msg);
     
     // ========== OBJECT TABLE CONTEXT MENU SLOTS ==========
     void showObjectTableContextMenu(const QPoint& pos);
@@ -446,9 +437,8 @@ public slots:
     void ChangeSelectedTracking(int id);
     void ChangeSelectedTrackingEncoder(int id);
     void SaveTrackingManager();
+    void openEncoderPickProbe();
     void setupConveyorVisualization();
-    void updateConveyorVisualization();
-    void updateObjectCount();
 
     // ========== OBJECT MANAGEMENT SLOTS ==========
     void AddObjectAtPosition();
@@ -456,11 +446,7 @@ public slots:
     void ClearAllTrackedObjects();
 
     // ========== POINT TOOL SLOTS ==========
-    void CalculateMappingMatrixTool();
-    void CalculatePointMatrixTool();
     void CalibrateCameraIntrinsics();
-    void CalculateTestPoint();
-    void CalculateVector();
     void UpdateTestPoint(QVector3D testPoint);
     void MoveTestTrackingPoint();
 
@@ -468,7 +454,6 @@ public slots:
     void OpenLoadingPopup();
     void CloseLoadingPopup();
     void MaximizeTab(int index);
-    void OpenCameraWindow();
     void SelectImageProviderOption(int option);
 
     // ========== TIMER SLOTS ==========
@@ -478,14 +463,16 @@ public slots:
     #ifdef JOY_STICK
     // ========== JOYSTICK SLOTS ==========
     void ProcessJoystickButton(const QJoystickButtonEvent& event);
-    void ProcessJoystickAxis(const QJoystickAxisEvent& event);
     void ProcessJoystickPOV(const QJoystickPOVEvent& event);
     #endif
 #endif
 
 signals:
+    void projectSettingsRequested(const QString& projectLabel);
+    void webControlRequested();
+    void phoneControlStateChanged();
     // ========== DEVICE SIGNALS ==========
-    void ChangeDeviceState(QString deviceName, bool isOpen, QString address);
+    void ChangeDeviceState(QString deviceName, bool isOpen, QString address, int baudrate = 0);
     void Send(int device, QString msg);
     void ScanAndConnectRobot();
     void DisconnectRobot();
@@ -506,39 +493,224 @@ protected:
 
 private:
     QSet<int> m_pendingGScriptStarts;
+    // Workers whose current run was started without the operator (CLI/MCP);
+    // values tuned during such a run are not written back into the editor.
+    QSet<int> m_nonInteractiveRuns;
     // ========== ROBOT PARAMETER ACCESS ==========
     bool isRobotParametersValid() const;
     RobotPara getSafeRobotParameters() const;
     
     // ========== PERFORMANCE & TESTING ==========
-    void CheckSettingsSpeed();
     bool hasUnsavedGcodeText() const;
     void markGcodeEditorClean();
+    void setupProgramStart();
+    bool prepareProgramReplacement();
+    bool canEditSelectedProgram() const;
+    void openProgramDialog();
+    void newProgramDocument(const QString& source, const QString& title);
+    bool saveProgramDocument(bool choosePath);
+    bool saveProgramForWorker(int workerIndex, bool choosePath, QWidget* dialogParent,
+                              QSet<QString>* reservedPaths = nullptr);
+    bool canEditProgramWorker(int workerIndex) const;
+    QString programTextForWorker(int workerIndex) const;
+    QList<int> unsavedProgramWorkers() const;
+    void updateProgramTitle();
+    void refreshProgramTargets();
+    void runCurrentProgramLine();
+    void refreshProgramRunSummary();
+    // Sets the program status line and keeps the cell state label consistent with it.
+    void setProgramStatusText(const QString& text);
+    void updateRobotRecoveryControls();
+    QString robotRecoveryAddress(const QString& device) const;
+    void confirmRobotRecovery(const QString& device);
+    void finishRobotRecovery(const QString& error);
     void updateModuleTabLabels();
     void updateHomeAvailability();
     void setupResponsiveShell();
     void updateResponsiveLayout();
     void setDeviceDockVisible(bool visible, bool userInitiated = false);
-    void setSystemBarVisible(bool visible, bool userInitiated = false);
     void updateShellToggleState();
-    void resetWorkspaceSplitter();
+    void applyWorkspaceSplit();
+    void loadDeviceInventory();
+    QString inventoryRemovalBlock(const QString& id) const;
+    QString removeInventoryDevice(const QString& id);
+    void confirmRemoveInventoryDevice(const QString& id, const QString& name);
+    void applyRemovedSerialDevicesToSelectors();
+    void setupDeviceInventory();
+    void addInventoryDevice(const QString& id);
+    void refreshDeviceInventory();
+    CellScene* m_scene = nullptr;
+    QComboBox* m_trackingConveyor = nullptr;
+    QSize m_sceneImageSize;
+    void refreshSceneTracking();
+    void refreshSceneTrackingSelector();
+    QString trackingEncoderType(const QString& encoder) const;
+    QString beltEncoderRoute(const QString& encoder) const;
+    double trackingEncoderScale(const QString& encoder) const;
+    QVector3D measuredBeltDirection(int target, bool* reverse = nullptr) const;
+    bool needsBeltCalibration(int target) const;
+    bool usesCameraMotion(int target) const;
+    int detectorCameraMotionFps(int target) const;
+    void refreshCameraMotionReadout();
+    void refreshBeltTrackingControls();
+    void openBeltCalibration(int target);
+    void setTrackingEncoder(int target, const QString& encoder);
+    QString sceneVisionKey() const;
+    void openDetectorTools();
+    void openYoloDataset(bool collect);
+    void refreshDetectorToolProfile();
+    void refreshSceneVision();
+    enum class SceneMappingKind { LegacyAffine, Similarity, Homography };
+    bool storeSceneVision(const QTransform& matrix, bool negativeY, const QString& method,
+                          SceneMappingKind kind = SceneMappingKind::LegacyAffine,
+                          bool flipImageY = true);
+    void invalidateSceneVision();
+    QString m_liveVisionCamera, m_liveIndustrialCamera;
+    QWidget* m_cameraDevicePage = nullptr;
+    QLabel* m_usbDevicePreview = nullptr;
+    QPointer<QWidget> m_industrialCameraPanel;
+    QComboBox* m_detectorCamera = nullptr;
+    QLabel *m_cameraDeviceState = nullptr, *m_calibrationCamera = nullptr;
+    QCheckBox* m_cameraReopenOnStartup = nullptr;
+    QPushButton *m_cameraDeviceAction = nullptr, *m_cameraUseInDetector = nullptr;
+    QPushButton* m_detectorTrackingButton = nullptr;
+    QPushButton* m_beltTrackingButton = nullptr;
+    QLabel* m_beltTrackingStatus = nullptr;
+    QLabel* m_detectorMotionReadout = nullptr;
+    QSpinBox* m_detectorMotionFps = nullptr;
+    QComboBox* m_beltEncoder = nullptr;
+    QLabel* m_detectorStatus = nullptr;
+    QSpinBox *m_cameraWidth = nullptr, *m_cameraHeight = nullptr;
+    QDoubleSpinBox* m_cameraFps = nullptr;
+    QString m_cameraDeviceId, m_chosenDetectorInput, m_detectorBackend;
+    QString m_pendingCameraDevice;
+    QHash<QString, QString> m_cameraConnectionErrors;
+    bool m_cameraLoadingPopupOpen = false;
+    cv::Mat m_calibrationFrame;
+    QElapsedTimer m_cachedVisionFrameAge;
+    bool m_detectorUsesVideo = false;
+    quint64 m_cameraInputEpoch = 0;
+    bool m_restoringCameraMapping = false;
+    bool m_detectorTracking = false;
+    int m_runningDetectorTrackingId = -1;
+    QTabBar* m_detectorObjectModes = nullptr;
+    QWidget* m_detectedObjectsPane = nullptr;
+    QTableWidget* m_detectedObjectsTable = nullptr;
+    QBoxLayout* m_detectorFooter = nullptr;
+    QToolButton* m_frameAction = nullptr;
+    QLabel* m_frameState = nullptr;
+    QLabel* m_detectedObjectsStatus = nullptr;
+    DetectorViewFrame m_latestDetectorView;
+    QList<QPolygonF> m_displayedDetectorOutlines;
+    bool m_holdingDetectorView = false;
+    QLabel* m_readXYReadout = nullptr;
+    bool m_compactDetectorTools = false;
+    // Vision step bar: one button per setup step, driving the settings pages.
+    QTabWidget* m_visionPages = nullptr;
+    QList<QAbstractButton*> m_visionStepButtons;
+    QList<QLabel*> m_visionStepMarks;
+    QList<QLabel*> m_visionStepSummaries;
+    QWidget* m_visionNotice = nullptr;
+    QLabel* m_visionNoticeText = nullptr;
+    QPushButton* m_visionNoticeJump = nullptr;
+    QLabel* m_visionCalibrationStatus = nullptr;
+    VisionWorkflow::State m_visionState;
+    int m_visionPartCount = 0;
+    std::optional<QPointF> m_readXYPoint;
+    bool m_readXYHasFrame = false;
+    bool m_readXYPinned = false;
+    int m_objectsTrackingTarget = -1;
+    QString m_detectorFault;
+    QString m_detectorTrackingHealth;
+    QString detectorInput() const;
+    bool selectDetectorSource(const QString& id);
+    void selectFirstCameraIfUnset(const QString& id);
+    int detectorTrackingTarget() const;
+    bool detectorHasLiveInput() const;
+    void refreshDetectorTrackingTargets();
+    void refreshDetectorControls();
+    void openPerspectiveTool();
+    void openDetectorXYCalibration();
+    static quint64 nextVisionSnapshotRequest();
+    bool restorePerspectiveTool();
+    void startDetectorTracking(bool start);
+    void stopDetectorTracking();
+    void detectorCaptureTick();
+    QString calibrationLensKey() const;
+    bool cameraEditsAllowed() const;
+    bool loadVisionMedia(const QStringList& files);
+    QString cameraBackend(const QString& id) const;
+    void setupCameraDevices(QMenu* addMenu);
+    void showCameraDevice(const QString& id);
+    void refreshCameraDevices();
+    void refreshDetectorCameraRouting();
+    void migrateDetectorCalibration(const QString& key, const QString& id);
+    void connectCameraDevice();
+    void openUsbCamera(const QString& id, int index, int backend, const QString& native, bool restoring);
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+    void connectSavedUsbCamera(const QString& id, const QString& native, bool restoring);
+#endif
+    void reportCameraConnectionError(const QString& id, const QString& reason);
+    void disconnectLocalCamera();
+    void updateCameraProfile();
+    void logProjectActivity(const QString& message);
+    void recordDeviceError(const QString& device, const QString& message);
+    void recordScriptErrors(int worker, const QString& source, const QList<GScriptDiagnostic>& diagnostics, bool validation = false);
+    QHash<int, QStringList> m_activityValidationErrors;
+    void selectInventoryDevice(const QString& id);
+    QComboBox* deviceSelector(int type) const;
+    void updateConnectionSummary(const QString& id, const QString& port);
+    void loadConveyorSettings();
+    int conveyorProfile(const QString& conveyor) const;
+    void updateConveyorControls();
+    void readConveyorMode(const QString& conveyor);
+    void updateEncoderChannelControl();
     void makeCollapsibleGroup(QGroupBox* group, bool initiallyExpanded);
     void setupPointToolWorkspace();
+    void buildGeometryPages();
+    void setupGeometryPointList();
+    QStackedWidget* m_geometryPages = nullptr;
+    bool saveGeometryVariable(const QString& category, const QString& name, const QVariant& value,
+                              const QVariantMap& details = {});
+    QStackedWidget* m_visionWorkspace = nullptr;
+    void closeDetectorXYCalibration();
+    void refreshHomographyEditor();
+    void clearHomographyImage();
+    XYCalibrationEditor* m_detectorXYEditor = nullptr;
     void setupProgressiveDisclosure();
+    void setupDetectorWorkspace(QWidget* toolbar);
+    void setupReadXY(QWidget* overlay);
+    void updateDetectorImageTools();
+    QWidget* createVisionStepBar();
+    int visionStep() const;
+    void selectVisionStep(int step);
+    void refreshVisionSteps();
+    VisionWorkflow::Inputs visionInputs() const;
+    void updateVisionState();
+    void refreshReadXYAvailability();
+    void updateReadXYReadout();
+    void clearReadXYPoint();
+    void showTrackedObjectList(bool tracked);
+    void showDetectorView(const DetectorViewFrame& frame);
+    void clearDetectorView();
+    void resumeDetectorView();
+    void updateDetectedObjectsStatus();
+    void updateTrackedObjectsView(const QVector<ObjectInfo>& objects);
+    void updateDetectorWorkspaceLayout();
     void integrateBlockProgrammingPanel(QWidget* panel);
     void SaveDetectingUI();
-	void interpolateCircle();
-	void makeEffectExample();
 
     // ========== GCODE EDITOR PRIVATE METHODS ==========
-	QString boldKey(QString key, QString htmlText);
-	QString boldPlusKey(QString key, QString plus, QString htmlText);
-	QString italyKey(QString key, QString htmlText);
-	QString replaceHtmlSection(QString start, int offset, int maxlen, QString finish, QString beforeSection, QString afterSection, QString htmlText);
 
     // ========== DIALOG & UI PRIVATE METHODS ==========
-    bool openConnectionDialog(QSerialPort* comPort, QTcpSocket* socket,QPushButton* connectButton, QLabel* comNameInfo = NULL);
-    QString promptSerialPortPath(const QString& dialogTitle, const QString& defaultPath = "/dev/ttys000");
+    QString promptSerialPortPath(const QString& dialogTitle, const QString& device);
+    void rememberSerialPort(const QString& device, const QString& port, const QString& identity);
+    void startConveyorSerialScan(const QString& conveyor);
+    void updateConveyorConnectionButton();
+    int savedSerialBaudrate(const QString& device) const;
+    int promptSerialBaudrate(const QString& device);
+    void applyEncoderRoute(const QString& encoder);
+    void loadEncoderSettings();
 
     // ========== UTILITY PRIVATE METHODS ==========
     void sendGcode(QString prefix, QString para1, QString para2);
@@ -546,30 +718,23 @@ private:
     void initInputValueLabels();
     void openPositionVariableDialog();
     void initObjectTableContextMenu();
-    void plugValue(QLineEdit* le, float value);
-    bool isItemExit(QListWidget* lw, QString item);
     int getIDfromName(QString fullName);
     QString checkAndCreateDir(const QString& path);
     bool saveImageWithUniqueName(const cv::Mat& image, const QString& dirPath);
     void loadImages(const QString& dirPath, QListWidget* lwImageList);
     void onImageItemClicked(QListWidgetItem* item);
     void pastePointValues(QLineEdit* leX, QLineEdit* leY, QLineEdit* leZ);
-    void pastePointValues(QLineEdit* lePoint);
-    QString normalizePositionVariableName(const QString& rawName) const;
-    bool tryConvertVariantToVector3D(const QVariant& value, QVector3D& out) const;
     void insertOrUpdatePositionDeclaration(const QString& varName, const QVector3D& vector);
     void runPythonFile(QString filePath);
-    QString getModelPath();
+    void createExternalVisionProcess();
 
     // ========== PLUGIN PRIVATE METHODS ==========
     
     // ✅ New safe plugin management methods
     void connectPluginSignals(DeltaXPlugin* plugin);
-    DeltaXPlugin* findPluginByName(const QString& name);
     void updateIndustrialCameraAvailability();
-    QString resolveExternalVisionFile(const QString& relativePath) const;
     void setExternalVisionStatus(const QString& state, const QString& detail,
-                                 const QString& color);
+                                 const QString& statusRole);
     QString selectedDeviceName(int deviceType) const;
     bool submitManualDeviceCommand(const QString& commandLine,
                                    const QString& owner = QStringLiteral("manual/ui"));
@@ -595,12 +760,14 @@ private:
     QAction* actionDeleteObject;
     QAction* actionShowObjectDetails;
     QAction* actionExportObjectData;
-    QModelIndex contextMenuIndex;
+    QPersistentModelIndex contextMenuIndex;
     
     // Controllers
     PointToolController* m_pointToolController;
     ImagePipelineController* m_imagePipelineController = nullptr;
     DeviceCommandBroker* m_deviceCommandBroker = nullptr;
+    RemoteControlApi* m_remoteControl = nullptr;
+    QString m_localJogDevice;
     QSet<QString> m_connectedBrokerTransports;
     CellSupervisor* m_cellSupervisor = nullptr;
     QHash<QString, QMatrix> m_mappingMatrices;
@@ -611,24 +778,38 @@ private:
     #endif
 #endif
 
-    // Process
-    QProcess *process = nullptr;
+    ExternalVisionProcess* m_externalVision = nullptr;
+    QFileInfo m_externalVisionScript; // The script last started.
 
     // Plugin Management
     PluginManager* m_pluginManager = nullptr;
     DeltaXPlugin* industrialCameraPlugin = nullptr;
     bool industrialCameraBackendAvailable = false;
     QString industrialCameraBackendStatus;
+    MouseJogPanel* m_mouseJog = nullptr;
     bool m_selectedRobotConnected = false;
+    QHash<QString, bool> m_confirmedVacuum;
+    void updateVacuumControls();
 
     // Responsive application shell
     QToolButton* m_deviceDockToggle = nullptr;
-    QToolButton* m_systemBarToggle = nullptr;
+    QString m_serverEndpoint;
+    bool m_phoneControlActive = false;
+    QJsonArray m_phoneDevices;
     QTabWidget* m_programModes = nullptr;
     QWidget* m_programPage = nullptr;
-    QList<int> m_splitterSizesBeforeDeviceHide;
+    QStackedWidget* m_programEditorStack = nullptr;
+    double m_preferredDeviceShare = -1.0; // No saved drag: use the responsive default.
+    QStringList m_inventoryIds;
+    QStringList m_removedSerialDevices;
+    QSet<QString> m_openingInventoryDevices;
+    QSet<QString> m_scanningConveyors;
+    QHash<QString, QString> m_inventoryPorts;
+    QSet<QString> m_onlineDevices;
+    DevicePillBar* m_devicePills = nullptr;
+    QString m_activeInventoryId;
+    QStackedWidget* m_deviceNavigation = nullptr;
     bool m_deviceDockUserOverride = false;
-    bool m_systemBarUserOverride = false;
 
     // Widget Pointers
     QList<QLabel*>* lbInputValues;
@@ -642,6 +823,20 @@ private:
     GCodeHighlighter *highlighter;
     QTimer* gscriptValidationTimer = nullptr;
     QLabel* gscriptStatusLabel = nullptr;
+    QLabel* gscriptValidationLabel = nullptr;
+    QLabel* m_programTitle = nullptr;
+    QComboBox* m_programTarget = nullptr;
+    QPushButton* m_programWorkers = nullptr;
+    QFrame* m_programStatusBar = nullptr;
+    QAction* m_runCurrentProgramLine = nullptr;
+    struct ProgramDraft {
+        QString text, clean, title;
+        int cursor = 0;
+        int scroll = 0;
+    };
+    QHash<int, ProgramDraft> m_programDrafts;
+    int m_editorProgramWorker = 0;
+    bool m_loadingProgramDraft = false;
     QLabel* gscriptCursorLabel = nullptr;
     QTableWidget* gscriptProblemsTable = nullptr;
     QTableWidget* gscriptWatchTable = nullptr;
@@ -654,6 +849,12 @@ private:
     QLabel* gscriptSignatureLabel = nullptr;
     QLabel* cellStateLabel = nullptr;
     QPushButton* cellResetButton = nullptr;
+    QPushButton* programReconnectButton = nullptr;
+    QPushButton* m_deviceRobotRecovery = nullptr;
+    QString m_reconnectingRobot;
+    bool m_recoveryResetsCell = false;
+    quint64 m_recoveryPositionRequest = 0;
+    quint64 m_robotRecoveryAttempt = 0;
     QTimer* gscriptRuntimeUiTimer = nullptr;
     QTimer* gscriptCompletionRefreshTimer = nullptr;
     QSet<QString> gscriptPinnedWatch;
@@ -662,7 +863,9 @@ private:
     int gscriptWatchDocumentRevision = -1;
     QList<GScriptDiagnostic> gscriptDiagnostics;
 
-    // External Vision/DXV1 status panel
+    // External Vision/DXV2 status panel
+    bool externalVisionConnected = false;
+    YoloDetectorPanel* m_yoloPanel = nullptr;
     QLabel* externalVisionStatusLabel = nullptr;
     QLabel* externalVisionMetricsLabel = nullptr;
     QLineEdit* externalVisionPythonEdit = nullptr;
@@ -670,10 +873,8 @@ private:
     quint64 externalVisionResultsReceived = 0;
 
     // Buffer Values
-    float encoderLastValue = 0;
     float scheduledStartEncoderValue = 0;
     bool isScheduledEncoder = false;
-    QElapsedTimer encoderUpdateTimer;
     QHash<int, float> m_encoderLastRawPositions;
     QHash<int, float> m_encoderLastCalibratedPositions;
     QHash<int, qint64> m_encoderLastSampleEpochMs;
@@ -693,21 +894,20 @@ private:
     void updateVariableOptimized(const QString& key, const QVariant& value);
     void updateVariablesOptimized(const QHash<QString, QVariant>& variables);
     void batchUpdateVariables(const QString& prefix, const QHash<QString, QVariant>& variables);
-    QVariant getVariableOptimized(const QString& key, const QVariant& defaultValue = QVariant()) const;
     float applyEncoderCalibration(int id, float rawValue) const;
     
     // Batch processing
-    void flushPendingUpdates();
     void scheduleBatchUpdate();
 
 public slots:
     // ========== UI UPDATE SLOTS ==========
-    void updateCameraInfoDisplay();    // Update camera size and zoom info
     void handleLogMessage(QString message);  // Handle log message from GScript
     
     void onMappingMatrixUpdated(QMatrix matrix); // Cache mapping matrix for current detecting
 
 private slots:
+    void industrialSceneConnection(bool connected, QString name);
+    void industrialSceneSources(QStringList names);
     void processBatchUpdates();
     void ClearDetectObjects();
 };

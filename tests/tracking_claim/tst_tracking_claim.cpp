@@ -1,13 +1,25 @@
 #include <QtTest>
+#include <cmath>
 #include <future>
 
 #include "TrackingManager.h"
+#include "CellCalibration.h"
+#include "DetectorMapping.h"
+#include "MonotonicSampleClock.h"
 
 class TrackingClaimTest : public QObject
 {
     Q_OBJECT
 
 private slots:
+    void sceneDirectionChangesOnlyFutureMotion();
+    void measuredBeltCombinesDirectionAndEncoderPolarity();
+    void cameraMotionUsesCommonTranslationAcrossObjects();
+    void cameraMotionRejectsJitterInTwoObjectPasses();
+    void encoderProbePredictsReverseTravelOnAnAngledBelt();
+    void encoderProbeComparesAgainstLaterSamplesWhenSpeedChanges();
+    void encoderProbeRejectsAmbiguousFramesAndWideOrMissingSamples();
+    void encoderProbeUsesThePeriodicTrackingPathWithoutExtraDeviceCommands();
     void claimsDownstreamObjectMatchingType();
     void concurrentWorkersCannotClaimSameObject();
     void detectionRefreshPreservesClaimAndPickedState();
@@ -18,7 +30,11 @@ private slots:
     void correlatedAreaQueryReturnsSnapshotWithoutPublishingTarget();
     void staleTrackingDoesNotIssueNewClaim();
     void staleEncoderDoesNotIssueNewClaim();
+    void encoderDisconnectRejectsPendingReadAndKeepsTrackingUnready();
     void newTracksRequireConfirmation();
+    void removedObjectSuppressesRedetectionWhileItMoves();
+    void rectangleAndPoseCorrectionRespectOwnership();
+    void directedPoseSurvivesMappingTrackingAndPickOffset();
     void globalAssignmentIsIndependentOfDetectionOrder();
     void labelJitterPreservesUidAndUsesTypeHysteresis();
     void missedFramesExpireOnlyUnclaimedTracks();
@@ -33,6 +49,276 @@ private slots:
     void syntheticEncoderStressKeepsPublicationBounded();
     void virtualEncoderFollowsTrackingThread();
 };
+
+namespace {
+constexpr qint64 probeMs = 1000000;
+}
+
+void TrackingClaimTest::encoderProbePredictsReverseTravelOnAnAngledBelt()
+{
+    EncoderPickProbe probe(1, 100, 100);
+    for (int t : {100, 150, 200})
+        QVERIFY(probe.addSample(t * probeMs, (200 - t) * 0.1).isEmpty());
+    QVERIFY(probe.observe(17, 175 * probeMs, 210 * probeMs, 1, {30, 40}, {0.6, 0.8}).isEmpty());
+    QVERIFY(probe.addSample(275 * probeMs, -7.5).isEmpty());
+    const auto rows = probe.addSample(325 * probeMs, -12.5);
+    QCOMPARE(rows.size(), 1);
+    const auto& row = rows.constFirst();
+    QCOMPARE(row.frameId, quint64(17));
+    QCOMPARE(row.contactNs, 310 * probeMs);
+    QCOMPARE(row.speedMmPerSec, -100.0);
+    QCOMPARE(row.status, QStringLiteral("COMPARED_WITH_ENCODER"));
+    QCOMPARE(row.captureGapNs, 50 * probeMs);
+    QCOMPARE(row.contactGapNs, 50 * probeMs);
+    QVERIFY(row.predicted && row.encoderAtContact);
+    QVERIFY(qAbs(row.predicted->x() - 21.9) < 0.001);
+    QVERIFY(qAbs(row.predicted->y() - 29.2) < 0.001);
+    QVERIFY(row.xyErrorMm < 0.001);
+    QCOMPARE(probe.csvFields(row).count(','), EncoderPickProbe::csvHeader().count(','));
+}
+
+void TrackingClaimTest::encoderProbeComparesAgainstLaterSamplesWhenSpeedChanges()
+{
+    EncoderPickProbe probe(1, 100, 100);
+    for (int t : {100, 150, 200})
+        probe.addSample(t * probeMs, (t - 100) * 0.1);
+    QVERIFY(probe.observe(18, 175 * probeMs, 200 * probeMs, 1, {10, 20}, {1, 0}).isEmpty());
+    QVERIFY(probe.addSample(270 * probeMs, 24).isEmpty());
+    const auto rows = probe.addSample(330 * probeMs, 40);
+    QCOMPARE(rows.size(), 1);
+    const auto& row = rows.constFirst();
+    QCOMPARE(row.status, QStringLiteral("COMPARED_WITH_ENCODER"));
+    QVERIFY(row.predicted && row.encoderAtContact);
+    QCOMPARE(*row.predicted, QPointF(22.5, 20));
+    QCOMPARE(*row.encoderAtContact, QPointF(34.5, 20));
+    QCOMPARE(row.alongErrorMm, 12.0);
+    QCOMPARE(row.xyErrorMm, 12.0);
+}
+
+void TrackingClaimTest::encoderProbeRejectsAmbiguousFramesAndWideOrMissingSamples()
+{
+    EncoderPickProbe probe(1, 75, 75);
+    for (int t : {100, 150, 200})
+        probe.addSample(t * probeMs, t * 0.1);
+    QVERIFY(probe.observe(1, 150 * probeMs, 200 * probeMs, 0, {}, {1, 0}).isEmpty());
+    QCOMPARE(probe.observe(2, 150 * probeMs, 200 * probeMs, 2, {}, {1, 0}).first().status,
+             QStringLiteral("MULTIPLE_PARTS"));
+    QCOMPARE(probe.observe(3, 90 * probeMs, 200 * probeMs, 1, {}, {1, 0}).first().status,
+             QStringLiteral("NO_CAPTURE_BRACKET"));
+    QVERIFY(probe.observe(4, 150 * probeMs, 200 * probeMs, 1, {}, {1, 0}).isEmpty());
+    const auto missed = probe.addSample(340 * probeMs, 34);
+    QCOMPARE(missed.size(), 1);
+    QCOMPARE(missed.first().status, QStringLiteral("NO_CONTACT_BRACKET"));
+    QVERIFY(missed.first().predicted);
+    QVERIFY(!missed.first().encoderAtContact);
+    QVERIFY(!std::isfinite(missed.first().xyErrorMm));
+    probe.addSample(390 * probeMs, 39);
+    probe.addSample(440 * probeMs, 44);
+    QVERIFY(probe.observe(5, 405 * probeMs, 440 * probeMs, 1, {}, {1, 0}).isEmpty());
+    QVERIFY(probe.settle(580 * probeMs).isEmpty());
+    const auto timedOut = probe.settle(590 * probeMs);
+    QCOMPARE(timedOut.size(), 1);
+    QCOMPARE(timedOut.first().status, QStringLiteral("CONTACT_SAMPLE_TIMEOUT"));
+}
+
+void TrackingClaimTest::encoderProbeUsesThePeriodicTrackingPathWithoutExtraDeviceCommands()
+{
+    Tracking tracking;
+    tracking.SetLegacyDirection({1, 0, 0});
+    QSignalSpy commands(&tracking, &Tracking::SendGcodeRequest);
+    QSignalSpy rows(&tracking, &Tracking::EncoderPickProbeRow);
+    QSignalSpy finished(&tracking, &Tracking::EncoderPickProbeFinished);
+    tracking.StartEncoderPickProbe(9, 20, 500);
+
+    const auto base = monotonicSampleTimeNs();
+    tracking.OnReceiveEncoderPositionTimed(0, base);
+    tracking.SaveCapturePosition(42, 0);
+    tracking.OnReceiveEncoderPositionTimed(4, base + 40 * probeMs);
+    QTest::qWait(90);
+    tracking.UpdateTrackedObjectsForFrame({{-1, 1, {10, 20, 0}, 10, 8, 0}},
+                                          42, 0, base + 20 * probeMs);
+    tracking.OnReceiveEncoderPositionTimed(8, base + 80 * probeMs);
+    QCOMPARE(tracking.LastCommittedFrameId(), quint64(42));
+    QVERIFY(rows.isEmpty());
+    const auto after = monotonicSampleTimeNs() + 40 * probeMs;
+    tracking.OnReceiveEncoderPositionTimed(float(double(after - base) / (10 * probeMs)), after);
+    QCOMPARE(rows.size(), 1);
+    QCOMPARE(rows.first().at(0).toULongLong(), quint64(9));
+    QCOMPARE(rows.first().at(2).toString(), QStringLiteral("COMPARED_WITH_ENCODER"));
+    QVERIFY(rows.first().at(3).toDouble() < 0.001);
+    tracking.StopEncoderPickProbe(9);
+    QCOMPARE(finished.size(), 1);
+    QCOMPARE(finished.first().at(1).toString(), QStringLiteral("STOPPED"));
+    // These are the pre-existing capture and detect reads. The probe neither
+    // requests extra reads nor emits motion, vacuum or conveyor commands.
+    QCOMPARE(commands.size(), 2);
+    for (const auto& command : commands) {
+        QCOMPARE(command.at(0).toString(), QStringLiteral("encoder0"));
+        QCOMPARE(command.at(1).toString(), QStringLiteral("M317"));
+    }
+    const auto objects = tracking.getTrackedObjectsCopy();
+    for (const auto& object : objects) {
+        QVERIFY(object.claimOwner.isEmpty());
+        QVERIFY(!object.isPicked);
+    }
+}
+
+void TrackingClaimTest::cameraMotionUsesCommonTranslationAcrossObjects()
+{
+    CameraMotionEstimator motion;
+    const auto objects = [](QVector3D travel) {
+        return QVector<ObjectInfo>{
+            {-1, 1, travel + QVector3D(10, 15, 0), 10, 14, 90},
+            {-1, 1, travel + QVector3D(35, 10, 0), 14, 10, 0},
+            {-1, 1, travel + QVector3D(41, 33, 0), 10, 14, 45},
+            {-1, 2, QVector3D(8, 44, 0), 8, 8, 0}
+        };
+    };
+    QVERIFY(!motion.update(100000000, objects({})).ready);
+    QVERIFY(!motion.update(200000000, objects({-9, 12, 0})).ready);
+    auto reordered = objects({-18, 24, 0});
+    std::reverse(reordered.begin(), reordered.end());
+    const auto moved = motion.update(300000000, reordered);
+    QVERIFY(moved.ready);
+    QCOMPARE(moved.matches, 3);
+    QCOMPARE(moved.travel, QPointF(-9, 12));
+    QVERIFY(!moved.speedValid);
+    const auto measured = motion.update(400000000, objects({-27, 36, 0}));
+    QVERIFY(measured.speedValid);
+    QCOMPARE(measured.velocity, QPointF(-90, 120));
+
+    motion.reset();
+    QVERIFY(!motion.update(100000000, objects({})).ready);
+    QVERIFY(!motion.update(200000000, objects({})).ready);
+    QVERIFY(motion.update(300000000, objects({})).ready);
+    const auto stopped = motion.update(400000000, objects({}));
+    QVERIFY(stopped.ready);
+    QVERIFY(stopped.speedValid);
+    QCOMPARE(stopped.velocity, QPointF());
+    QVERIFY(!motion.update(1800000000, objects({})).ready);
+}
+
+void TrackingClaimTest::cameraMotionRejectsJitterInTwoObjectPasses()
+{
+    CameraMotionEstimator motion;
+    const QPointF target(-164., 3.);
+    qint64 elapsedMs = 0;
+    CameraMotionEstimator::Sample last;
+    int measured = 0;
+    for (int frame = 0; frame < 50; ++frame) {
+        elapsedMs += frame % 6 == 0 ? 66 : frame % 2 ? 28 : 38;
+        const QPointF actual = target * (elapsedMs / 1000.);
+        const QPointF jitter(frame == 24 ? 5. : frame % 2 ? .7 : -.7,
+                             frame % 3 == 0 ? .6 : -.3);
+        QVector<ObjectInfo> objects{
+            {-1, 1, QVector3D(actual + jitter + QPointF(60, 12)), 20, 20, 15},
+            {-1, 1, QVector3D(actual + jitter + QPointF(18, 43)), 20, 20, 42}
+        };
+        if (frame == 12 || frame == 35)
+            objects.clear();
+        const auto sample = motion.update(elapsedMs * 1000000, objects);
+        if (elapsedMs < 420 || !sample.speedValid)
+            continue;
+        ++measured;
+        QVERIFY(QLineF(sample.velocity, target).length() < 4.);
+        last = sample;
+    }
+    QVERIFY(measured >= 30);
+    QVERIFY(last.moving);
+    QVERIFY(QLineF(last.passVelocity, target).length() < 2.);
+}
+
+void TrackingClaimTest::measuredBeltCombinesDirectionAndEncoderPolarity()
+{
+    const QVector3D a(20, 30, -280), b(80, 110, -280);
+    const auto measured = CellCalibration::measureBelt(a, b, 1500, 1000);
+    QCOMPARE(measured.travelMm, 100.0);
+    QCOMPARE(measured.mmPerRawUnit, -0.2);
+    QVERIFY((measured.travel(-750) - QVector3D(90, 120, 0)).length() < 1e-4);
+    QCOMPARE(CellCalibration::measureBelt(a, a, 0, 50).travelMm, 0.0);
+    QCOMPARE(CellCalibration::measureBelt(a, b, 50, 50).mmPerRawUnit, 0.0);
+
+    const QString project = QStringLiteral("tracking_belt_test");
+    VariableManager::instance().updateBatchScoped(project, {
+        {"encoder1.Calibration.IsValid", true},
+        {"encoder1.Calibration.Scale", 0.2},
+        {"encoder1.Calibration.RawReference", 1500}
+    });
+    Tracking tracking;
+    tracking.ProjectName = project;
+    tracking.SetEncoderName(QStringLiteral("encoder1"));
+    tracking.SetMeasuredBelt(true, measured.direction, true);
+    tracking.StartRealtimeMonitor();
+    TrackingManager manager;
+    manager.ProjectName = project;
+    manager.Trackings.append(&tracking);
+    // A non-zero first reading sets the baseline instead of shifting stored positions.
+    tracking.AddObjectDirectly(ObjectInfo(-1, 2, a, 10, 10, 35));
+    manager.SetEncoderPosition(1, 1250);
+    QTRY_COMPARE(tracking.RealtimeSnapshot().value("EncoderSamples").toInt(), 1);
+    const auto first = tracking.getTrackedObjectsCopy().first();
+    QCOMPARE(first.center, a);
+    manager.SetEncoderPosition(0, 999);
+    manager.SetEncoderPosition(1, 750);
+    QTRY_COMPARE(tracking.RealtimeSnapshot().value("EncoderSamples").toInt(), 2);
+    const auto moved = tracking.getTrackedObjectsCopy().first();
+    QCOMPARE(moved.center, b);
+    QCOMPARE(moved.uid, first.uid);
+    QCOMPARE(moved.angle, first.angle);
+    QTRY_COMPARE(VariableManager::instance().getVarScoped(project, "#Objects.0.Y").toFloat(), b.y());
+    manager.SetEncoderPosition(1, 1000);
+    QTRY_COMPARE(tracking.getTrackedObjectsCopy().first().center, QVector3D(50, 70, -280));
+
+    VariableManager::instance().updateVarScoped(project, "encoder1.Calibration.Scale", 0.4);
+    manager.ReloadEncoderCalibration(1);
+    QTRY_VERIFY(tracking.getTrackedObjectsCopy().isEmpty());
+    tracking.SetMeasuredBelt(true, {}, false);
+    QCOMPARE(tracking.HealthStatus(), QStringLiteral("BELT_CALIBRATION_REQUIRED"));
+    QSignalSpy rejected(&tracking, &Tracking::DetectionFrameRejected);
+    tracking.SaveCapturePosition(77, 100);
+    QCOMPARE(rejected.size(), 1);
+}
+
+void TrackingClaimTest::sceneDirectionChangesOnlyFutureMotion()
+{
+    Tracking tracking;
+    tracking.VelocityVector = QVector3D(1,0,0);
+    tracking.OnReceiveEncoderPosition(100);
+    tracking.AddObjectDirectly(ObjectInfo(-1,0,QVector3D(20,10,0),10,10,35));
+    tracking.SaveCapturePosition(21,8);
+    QSignalSpy rejected(&tracking,&Tracking::DetectionFrameRejected);
+    tracking.SetSceneDirection({0,1,0});
+    QCOMPARE(rejected.size(),1);
+    const auto original=tracking.getTrackedObjectsCopy().first();
+    QCOMPARE(original.center,QVector3D(20,10,0));
+    tracking.OnReceiveEncoderPosition(110);
+    const auto moved=tracking.getTrackedObjectsCopy().first();
+    QCOMPARE(moved.center,QVector3D(20,20,0));
+    QCOMPARE(moved.uid,original.uid);
+    QCOMPARE(moved.angle,original.angle);
+    tracking.SetSceneDirection({});
+    tracking.OnReceiveEncoderPosition(120);
+    QCOMPARE(tracking.getTrackedObjectsCopy().first().center,QVector3D(30,20,0));
+}
+
+void TrackingClaimTest::encoderDisconnectRejectsPendingReadAndKeepsTrackingUnready()
+{
+    Tracking tracking;
+    tracking.AddObjectDirectly(ObjectInfo(-1, 0, QVector3D(20, 5, 0), 10, 20, 0));
+    tracking.OnReceiveEncoderPosition(20);
+    QCOMPARE(tracking.HealthStatus(), QString("READY"));
+    QSignalSpy completion(&tracking, &Tracking::CorrelatedUpdateTrackingDone);
+    tracking.ReadEncoderCorrelated(42);
+    tracking.OnEncoderUnavailable();
+    QCOMPARE(completion.size(), 1);
+    QCOMPARE(completion.first().at(1).toULongLong(), quint64(42));
+    QCOMPARE(completion.first().at(2).toString(), QString("TrackingFault:ENCODER_UNAVAILABLE"));
+    tracking.AddObjectDirectly(ObjectInfo(-1, 0, QVector3D(30, 5, 0), 10, 20, 0));
+    QCOMPARE(tracking.HealthStatus(), QString("ENCODER_NOT_READY"));
+    QVERIFY(!tracking.ClaimObject("robot0", 0, 100, 0, 10, -1, 5000).value("Found").toBool());
+    tracking.OnReceiveEncoderPosition(21);
+    QCOMPARE(tracking.HealthStatus(), QString("READY"));
+}
 
 void TrackingClaimTest::claimsDownstreamObjectMatchingType()
 {
@@ -345,10 +631,103 @@ void TrackingClaimTest::newTracksRequireConfirmation()
     QCOMPARE(firstClaim.value("Status").toString(), QString("READY"));
     QCOMPARE(tracking.getTrackedObjectsCopy().first().confirmed, false);
 
+    tracking.UpdateTrackedObjects({}, tracking.ListName);
+    tracking.UpdateTrackedObjects(detections, tracking.ListName);
+    QVERIFY(!tracking.ClaimObject("robot0", 0, 20, 0, 20, 2, 5000).value("Found").toBool());
     tracking.UpdateTrackedObjects(detections, tracking.ListName);
     QVariantMap secondClaim = tracking.ClaimObject("robot0", 0, 20, 0, 20, 2, 5000);
     QVERIFY(secondClaim.value("Found").toBool());
     QCOMPARE(tracking.getTrackedObjectsCopy().first().confirmed, true);
+}
+
+void TrackingClaimTest::removedObjectSuppressesRedetectionWhileItMoves()
+{
+    Tracking tracking;
+    tracking.ConfigureAdmission(1, 8);
+    tracking.SetAssociationThresholds(0, 2);
+    tracking.SetSceneDirection({1, 0, 0});
+    tracking.OnReceiveEncoderPosition(0);
+    const auto part = [](float x, int type = 2) {
+        return ObjectInfo(-1, type, QVector3D(x, 10, 0), 3, 3, 15);
+    };
+    tracking.UpdateTrackedObjects({part(10), part(30)}, tracking.ListName);
+    QCOMPARE(tracking.getTrackedObjectsCopy().size(), 2);
+    const auto uid = tracking.ClaimObject("worker", 0, 20, 0, 20).value("UID").toInt();
+    QVERIFY(!tracking.RemoveObject(uid, "other"));
+    QVERIFY(tracking.RemoveObject(uid, "worker"));
+    QCOMPARE(tracking.getTrackedObjectsCopy().size(), 1);
+    tracking.OnReceiveEncoderPosition(20);
+    tracking.UpdateTrackedObjects({part(34, 3), part(50)}, tracking.ListName);
+    QCOMPARE(tracking.getTrackedObjectsCopy().size(), 1);
+    QCOMPARE(tracking.ObjectsInRectangleSnapshot(20, 40, 0, 20, -1).value("Count").toInt(), 0);
+
+    // Disabling the admission guard permits a distinct detection this close.
+    tracking.ConfigureAdmission(1, 0);
+    tracking.UpdateTrackedObjects({part(34, 3), part(50)}, tracking.ListName);
+    QCOMPARE(tracking.ObjectsInRectangleSnapshot(20, 40, 0, 20, -1).value("Count").toInt(), 1);
+}
+
+void TrackingClaimTest::rectangleAndPoseCorrectionRespectOwnership()
+{
+    Tracking tracking;
+    tracking.OnReceiveEncoderPosition(0);
+    tracking.AddObjectDirectly(ObjectInfo(-1, 2, QVector3D(10, 10, 0), 4, 5, 10));
+    tracking.AddObjectDirectly(ObjectInfo(-1, 2, QVector3D(10, 40, 0), 4, 5, 10));
+    QCOMPARE(tracking.ObjectsInRectangleSnapshot(0, 20, 0, 20, 2).value("Count").toInt(), 1);
+    QCOMPARE(tracking.ObjectsInRectangleSnapshot(0, 20, 0, 20, 1).value("Count").toInt(), 0);
+    const auto claim = tracking.ClaimObject("worker", 0, 20, 0, 20, 2);
+    const int uid = claim.value("UID").toInt();
+    QVERIFY(claim.value("Found").toBool());
+    QVERIFY(!tracking.SetObjectOffset(uid, "other", {20, 0, 0}, 15));
+    QVERIFY(tracking.SetObjectOffset(uid, "worker", {20, 0, -5}, 15));
+    tracking.UpdateTrackedObjects({ObjectInfo(-1, 2, QVector3D(11, 10, 0), 4, 5, 10)}, tracking.ListName);
+    const auto corrected = tracking.ClaimObject("worker", 20, 40, 0, 20, 2);
+    QCOMPARE(corrected.value("UID").toInt(), uid);
+    QCOMPARE(corrected.value("X").toFloat(), 31.0f);
+    QCOMPARE(corrected.value("Z").toFloat(), -5.0f);
+    QCOMPARE(corrected.value("A").toDouble(), 25.0);
+    QCOMPARE(tracking.ObjectsInRectangleSnapshot(20, 40, 0, 20, 2).value("Count").toInt(), 0);
+    QVERIFY(tracking.CompleteObject(uid, "worker"));
+    QVERIFY(tracking.getTrackedObjectsCopy().first().isPicked);
+}
+
+void TrackingClaimTest::directedPoseSurvivesMappingTrackingAndPickOffset()
+{
+    ObjectInfo pixel(-1, 0, {30, 30, 0}, 14, 20, 0);
+    pixel.angleDirected = true;
+    pixel.imageHeading = QLineF(18, 22, 38, 38);
+    const QTransform perspective(1, 0.04, 0.003, 0.1, 1, 0.001, 2, 5, 1);
+    const auto head = perspective.map(QPointF(38, -38));
+    const auto tail = perspective.map(QPointF(18, -22));
+    const auto expected = std::fmod(360 + qRadiansToDegrees(std::atan2(head.y() - tail.y(),
+                                                                     head.x() - tail.x())), 360.0);
+    auto mapped = pixel;
+    QVERIFY(DetectorMapping::map(perspective, true, mapped));
+    QVERIFY(qAbs(mapped.angle - expected) < 1.e-8);
+    QVERIFY(mapped.angle > 180);
+    pixel.imageHeading = QLineF(pixel.imageHeading.p2(), pixel.imageHeading.p1());
+    QVERIFY(DetectorMapping::map(perspective, true, pixel));
+    QVERIFY(qAbs(mapped.angle - pixel.angle - 180) < 1.e-8);
+
+    Tracking tracking;
+    tracking.OnReceiveEncoderPosition(0);
+    tracking.AddObjectDirectly(mapped);
+    tracking.UpdateTrackedObjects({mapped}, tracking.ListName);
+    const auto area = tracking.ObjectsInRectangleSnapshot(-100, 100, -100, 100, 0);
+    QCOMPARE(area.value("Count").toInt(), 1);
+    QVERIFY(area.value("0.AngleDirected").toBool());
+    QVERIFY(qAbs(area.value("0.A").toDouble() - expected) < 1.e-8);
+    const auto claim = tracking.ClaimObject("worker", -100, 100, -100, 100, 0);
+    QVERIFY(claim.value("Found").toBool());
+    QVERIFY(claim.value("AngleDirected").toBool());
+    QVERIFY(claim.value("AngleKnown").toBool());
+    QVERIFY(qAbs(claim.value("A").toDouble() - expected) < 1.e-8);
+    QVERIFY(tracking.SetObjectOffset(claim.value("UID").toInt(), "worker", {}, 180));
+    const auto corrected = tracking.ClaimObject("worker", -100, 100, -100, 100, 0);
+    QVERIFY(qAbs(corrected.value("A").toDouble() - pixel.angle) < 1.e-8);
+    mapped.angleKnown = false;
+    tracking.UpdateTrackedObjects({mapped}, tracking.ListName);
+    QVERIFY(!tracking.ClaimObject("worker", -100, 100, -100, 100, 0).value("AngleKnown").toBool());
 }
 
 void TrackingClaimTest::globalAssignmentIsIndependentOfDetectionOrder()

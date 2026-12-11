@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, master, develop]
+    branches: [main, master, develop, Windows-PC]
   pull_request:
 
 permissions:
@@ -115,6 +115,7 @@ jobs:
           arch: clang_64
           modules: qtmultimedia qtserialport
           cache: true
+          setup-python: false
 
       - name: Install OpenCV and build tools
         run: brew install ninja opencv
@@ -168,6 +169,7 @@ jobs:
           arch: win64_msvc2022_64
           modules: qtmultimedia qtserialport
           cache: true
+          setup-python: false
 
       - name: Restore pinned OpenCV cache
         uses: actions/cache@v4
