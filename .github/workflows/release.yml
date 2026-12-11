@@ -280,7 +280,10 @@ jobs:
           DMG: ${{ steps.package.outputs.dmg }}
           NOTARIZED: ${{ steps.package.outputs.notarized }}
         # The bundle carries only the Cocoa platform plugin, as users get it.
+        # The Qt install step exports plugin and import paths into the kit;
+        # clear them so the app can load only what the bundle carries.
         run: |
+          unset QT_PLUGIN_PATH QML2_IMPORT_PATH DYLD_FRAMEWORK_PATH DYLD_LIBRARY_PATH
           "$APP/Contents/MacOS/delta-x-cli" --build-info
           sandbox_home="$(mktemp -d)"
           HOME="$sandbox_home" "$APP/Contents/MacOS/DeltaRobotSoftware" > "$RUNNER_TEMP/app-smoke.log" 2>&1 &
