@@ -12,8 +12,10 @@ semantic versioning after the first governed public release.
   settings (`customUI.ini`), saved camera images and the message log now live
   in `~/Library/Application Support/DeltaXRobotics/DeltaRobotSoftware`, like
   G-code programs already did. Operator settings saved by an earlier version
-  are copied there on first start. Other platforms keep these files beside the
-  application.
+  are copied there on first start; images saved by an earlier version stay in
+  the old app and can be copied over by hand (see
+  [platform setup](docs/platform-setup.md#where-the-macos-app-keeps-its-files)).
+  Other platforms keep these files beside the application.
 - Operator settings are read from the same file they are saved to. Before, they
   were read from the working directory, so a start from another folder showed
   the default operator password and empty lists.

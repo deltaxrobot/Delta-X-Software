@@ -173,6 +173,29 @@ The first camera use triggers the normal macOS camera permission prompt. If
 access was denied, enable it under **System Settings > Privacy & Security >
 Camera**.
 
+### Where the macOS app keeps its files
+
+The application never writes inside `DeltaRobotSoftware.app`: changing a
+signed bundle breaks its code signature and can cost it the camera
+permission. Files it creates while it runs are in
+`~/Library/Application Support/DeltaXRobotics/DeltaRobotSoftware`:
+
+| File or folder | Contents |
+| --- | --- |
+| `customUI.ini` | Operator settings: password, dashboard widgets, variables and programs |
+| `Images/` | Images saved from the camera on the Vision page |
+| `gcode/` | G-code programs |
+| `mylog.txt` | Application message log of release builds |
+
+In Finder, choose **Go > Go to Folder** and paste the path above.
+
+Versions before this change kept operator settings and saved images inside
+the bundle, in `DeltaRobotSoftware.app/Contents/MacOS`. Operator settings are
+copied to the new folder on the first start. Saved images are not moved:
+right-click the old app, choose **Show Package Contents**, open
+`Contents/MacOS/Images`, and copy the images into the new `Images` folder.
+Windows and Linux keep these files beside the application, as before.
+
 `python3 tools/bootstrap.py package` produces a DMG for contributor testing. It
 is not code-signed or notarized. Public macOS distribution requires a project
 signing identity, hardened-runtime review, notarization credentials, and a
