@@ -10,7 +10,7 @@ and macOS.
 | --- | --- | --- | --- | --- |
 | Windows 10/11 x64 | Supported | Build and tests | ZIP; audited public packager is separate | Basler/Hikrobot SDK build supported |
 | Ubuntu 22.04+ x64 | Supported | Build, tests, and TGZ | System-dependent TGZ | Not currently supported |
-| macOS | Supported target | Build, tests, and DMG | Unsigned DMG | GigE Vision via optional Aravis plugin |
+| macOS | Supported target | Build, tests, and DMG | Unsigned DMG; releases add a notarized Apple silicon DMG | GigE Vision via optional Aravis plugin |
 
 The core application includes serial devices, G-Script, tracking, USB/UVC
 cameras, and the external DXV2 vision protocol. Vendor camera SDK support is an
@@ -173,6 +173,11 @@ The first camera use triggers the normal macOS camera permission prompt. If
 access was denied, enable it under **System Settings > Privacy & Security >
 Camera**.
 
+`python3 tools/bootstrap.py package` produces a DMG for contributor testing. It
+is not code-signed or notarized and depends on the Qt and OpenCV installed on
+the build machine. The public Apple silicon DMG is built by the release
+workflow; see [Release process](releasing.md#macos-package).
+
 ### Where the macOS app keeps its files
 
 The application never writes inside `DeltaRobotSoftware.app`: changing a
@@ -195,11 +200,6 @@ copied to the new folder on the first start. Saved images are not moved:
 right-click the old app, choose **Show Package Contents**, open
 `Contents/MacOS/Images`, and copy the images into the new `Images` folder.
 Windows and Linux keep these files beside the application, as before.
-
-`python3 tools/bootstrap.py package` produces a DMG for contributor testing. It
-is not code-signed or notarized. Public macOS distribution requires a project
-signing identity, hardened-runtime review, notarization credentials, and a
-release-policy update.
 
 ## Focused actions
 

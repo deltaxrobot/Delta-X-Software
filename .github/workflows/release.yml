@@ -155,8 +155,202 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish tagged GitHub release
-        if: env.RELEASE_TAG != ''
+  macos-release:
+    name: Verify and package macOS arm64
+    runs-on: macos-15
+    env:
+      RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
+    outputs:
+      notarized: ${{ steps.package.outputs.notarized }}
+      minimum-system: ${{ steps.package.outputs.minimum-system }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.10.1'
+          host: mac
+          target: desktop
+          arch: clang_64
+          modules: qtmultimedia qtserialport
+          cache: true
+          setup-python: false
+
+      - name: Install build tools
+        run: brew install ninja
+
+      - name: Restore pinned OpenCV build
+        uses: actions/cache@v4
+        with:
+          path: build/dependencies/opencv-macos
+          key: macos-opencv-${{ hashFiles('config/dependencies.json', 'tools/build-opencv-macos.py') }}
+
+      - name: Build pinned OpenCV without FFmpeg
+        run: |
+          opencv_dir="$(python tools/build-opencv-macos.py --prefix build/dependencies/opencv-macos --work build/downloads)"
+          echo "DELTA_X_OPENCV_DIR=$opencv_dir" >> "$GITHUB_ENV"
+
+      - name: Validate release contract
+        run: |
+          if [ -n "$RELEASE_TAG" ]; then
+            python tools/check-release.py --tag "$RELEASE_TAG"
+          else
+            python tools/check-release.py
+          fi
+
+      - name: Configure and build application
+        run: |
+          target="$(python -c "import json; print(json.load(open('config/dependencies.json'))['opencv']['macos']['deploymentTarget'])")"
+          cmake -S . -B build/macos-release -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
+            -DOpenCV_DIR="$DELTA_X_OPENCV_DIR" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="$target" \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DDELTAX_MACOS_CODESIGN_IDENTITY=
+          cmake --build build/macos-release --parallel 4
+
+      - name: Import Developer ID certificate
+        id: signing
+        env:
+          CERTIFICATE_P12: ${{ secrets.MACOS_DEVELOPER_ID_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
+        run: |
+          if [ -z "$CERTIFICATE_P12" ] || [ -z "$CERTIFICATE_PASSWORD" ]; then
+            echo "::warning::Developer ID secrets are not set; the macOS package is signed ad hoc and will not be published."
+            echo "identity=-" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/deltax-signing.keychain-db"
+          keychain_password="$(uuidgen)"
+          echo "$CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/developer-id.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/developer-id.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1)"
+          if [ -z "$identity" ]; then
+            echo "::error::The certificate is not a Developer ID Application identity."
+            exit 1
+          fi
+          echo "identity=$identity" >> "$GITHUB_OUTPUT"
+          echo "keychain=$keychain" >> "$GITHUB_OUTPUT"
+
+      - name: Create signed DMG
+        id: package
+        env:
+          IDENTITY: ${{ steps.signing.outputs.identity }}
+          KEYCHAIN: ${{ steps.signing.outputs.keychain }}
+          DELTAX_NOTARY_APPLE_ID: ${{ secrets.MACOS_NOTARY_APPLE_ID }}
+          DELTAX_NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+          DELTAX_NOTARY_TEAM_ID: ${{ secrets.MACOS_NOTARY_TEAM_ID }}
+        run: |
+          arguments=(--build-dir build/macos-release --output-dir dist
+                     --opencv-license build/dependencies/opencv-macos/OPENCV-LICENSE)
+          notarized=false
+          if [ "$IDENTITY" != "-" ]; then
+            arguments+=(--identity "$IDENTITY" --keychain "$KEYCHAIN" --notarize)
+            notarized=true
+          fi
+          python tools/package-macos.py "${arguments[@]}"
+          version="$(tr -d '[:space:]' < VERSION.txt)"
+          dmg="$PWD/dist/DeltaRobotSoftware-$version-macos-arm64.dmg"
+          app="$PWD/dist/macos-stage/DeltaRobotSoftware.app"
+          echo "dmg=$dmg" >> "$GITHUB_OUTPUT"
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+          echo "notarized=$notarized" >> "$GITHUB_OUTPUT"
+          echo "minimum-system=$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test the packaged application
+        env:
+          APP: ${{ steps.package.outputs.app }}
+          DMG: ${{ steps.package.outputs.dmg }}
+          NOTARIZED: ${{ steps.package.outputs.notarized }}
+        # The bundle carries only the Cocoa platform plugin, as users get it.
+        # The Qt install step exports plugin and import paths into the kit;
+        # clear them so the app can load only what the bundle carries.
+        run: |
+          unset QT_PLUGIN_PATH QML2_IMPORT_PATH DYLD_FRAMEWORK_PATH DYLD_LIBRARY_PATH
+          "$APP/Contents/MacOS/delta-x-cli" --build-info
+          sandbox_home="$(mktemp -d)"
+          HOME="$sandbox_home" "$APP/Contents/MacOS/DeltaRobotSoftware" > "$RUNNER_TEMP/app-smoke.log" 2>&1 &
+          pid=$!
+          sleep 15
+          if ! kill -0 "$pid" 2>/dev/null; then
+            cat "$RUNNER_TEMP/app-smoke.log"
+            echo "::error::The packaged application exited during start-up."
+            exit 1
+          fi
+          kill "$pid"
+          if [ "$NOTARIZED" = "true" ]; then
+            spctl --assess --type execute --verbose=2 "$APP"
+            spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
+          fi
+
+      - name: Upload verified package
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeltaRobotSoftware-macos-arm64
+          path: |
+            ${{ steps.package.outputs.dmg }}
+            ${{ steps.package.outputs.dmg }}.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove signing keychain
+        if: always() && steps.signing.outputs.keychain != ''
+        env:
+          KEYCHAIN: ${{ steps.signing.outputs.keychain }}
+        run: security delete-keychain "$KEYCHAIN"
+
+  publish:
+    name: Publish tagged GitHub release
+    needs: [windows-release, macos-release]
+    if: >-
+      always() && needs.windows-release.result == 'success' &&
+      (github.ref_type == 'tag' || inputs.release_tag != '')
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
+      INCLUDE_MACOS: ${{ needs.macos-release.result == 'success' && needs.macos-release.outputs.notarized == 'true' }}
+      MACOS_MINIMUM: ${{ needs.macos-release.outputs.minimum-system }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
+
+      - name: Download Windows package
+        uses: actions/download-artifact@v4
+        with:
+          name: DeltaRobotSoftware-windows-x64
+          path: dist
+
+      - name: Download macOS package
+        if: env.INCLUDE_MACOS == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: DeltaRobotSoftware-macos-arm64
+          path: dist
+
+      - name: Report a release without macOS
+        if: env.INCLUDE_MACOS != 'true'
+        run: echo "::warning::This release has no macOS package (macOS job result ${{ needs.macos-release.result }}, notarized '${{ needs.macos-release.outputs.notarized }}')."
+
+      - name: Publish verified release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -165,15 +359,23 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $false
           $version = (Get-Content VERSION.txt -Raw).Trim()
           $tag = $env:RELEASE_TAG
-          $archive = "${{ steps.package.outputs.archive }}"
-          $setup = "${{ steps.package.outputs.setup }}"
+          $archive = Join-Path $PWD "dist/DeltaRobotSoftware-$version-windows-x64.zip"
+          $setup = Join-Path $PWD "dist/DeltaRobotSoftware-$version-windows-x64-setup.exe"
           $files = @($setup, "$setup.sha256", $archive, "$archive.sha256")
+          $dmg = Join-Path $PWD "dist/DeltaRobotSoftware-$version-macos-arm64.dmg"
+          if ($env:INCLUDE_MACOS -eq 'true') { $files += @($dmg, "$dmg.sha256") }
+          foreach ($file in $files) {
+            if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Verified package is missing: $file" }
+          }
           $draft = gh release view $tag --json isDraft 2>$null
           if ($LASTEXITCODE -eq 0) {
             if (-not ($draft | ConvertFrom-Json).isDraft) { throw "Release $tag is already published." }
           } else {
-            $download = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/$([IO.Path]::GetFileName($setup))"
-            $notes = "**Windows x64:** [Download the per-user installer]($download). No administrator access required. The ZIP remains available as a portable option."
+            $base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag"
+            $notes = "**Windows x64:** [Download the per-user installer]($base/$([IO.Path]::GetFileName($setup))). No administrator access required. The ZIP remains available as a portable option."
+            if ($env:INCLUDE_MACOS -eq 'true') {
+              $notes += "`n`n**macOS (Apple silicon, macOS $env:MACOS_MINIMUM or newer):** [Download the DMG]($base/$([IO.Path]::GetFileName($dmg))). Signed and notarized by Apple. Open it and drag Delta X Software to Applications."
+            }
             gh release create $tag --draft --verify-tag --generate-notes --notes $notes --title "Delta X Software $version"
             if ($LASTEXITCODE -ne 0) { throw 'Could not create release draft.' }
           }
