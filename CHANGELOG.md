@@ -5,6 +5,13 @@ semantic versioning after the first governed public release.
 
 ## Unreleased
 
+### Added
+
+- Releases include a macOS package for Apple silicon Macs: a DMG signed with
+  the project's Developer ID and notarized by Apple, so Gatekeeper opens it
+  without a warning. Open the DMG and drag Delta X Software to Applications.
+  It also contains `delta-x-cli`. Intel Macs still build from source.
+
 ## [2.4.0] - 2026-12-11
 
 ### Added

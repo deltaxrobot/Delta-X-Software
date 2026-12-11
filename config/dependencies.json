@@ -12,6 +12,12 @@
       "url": "https://github.com/opencv/opencv/releases/download/4.11.0/opencv-4.11.0-windows.exe",
       "sha256": "7c9d1c0b70db1b1952cc815252fced9a07f51267563cf3eaa1674d734c49b8e4",
       "worldVersion": "4110"
+    },
+    "macos": {
+      "url": "https://github.com/opencv/opencv/archive/refs/tags/4.11.0.tar.gz",
+      "sha256": "9a7c11f924eff5f8d8070e297b322ee68b9227e003fd600d4b8122198091665f",
+      "deploymentTarget": "13.0",
+      "architecture": "arm64"
     }
   },
   "qt": {

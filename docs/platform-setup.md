@@ -10,7 +10,7 @@ and macOS.
 | --- | --- | --- | --- | --- |
 | Windows 10/11 x64 | Supported | Build and tests | ZIP; audited public packager is separate | Basler/Hikrobot SDK build supported |
 | Ubuntu 22.04+ x64 | Supported | Build, tests, and TGZ | System-dependent TGZ | Not currently supported |
-| macOS | Supported target | Build, tests, and DMG | Unsigned DMG | GigE Vision via optional Aravis plugin |
+| macOS | Supported target | Build, tests, and DMG | Unsigned DMG; releases add a notarized Apple silicon DMG | GigE Vision via optional Aravis plugin |
 
 The core application includes serial devices, G-Script, tracking, USB/UVC
 cameras, and the external DXV2 vision protocol. Vendor camera SDK support is an
@@ -174,9 +174,9 @@ access was denied, enable it under **System Settings > Privacy & Security >
 Camera**.
 
 `python3 tools/bootstrap.py package` produces a DMG for contributor testing. It
-is not code-signed or notarized. Public macOS distribution requires a project
-signing identity, hardened-runtime review, notarization credentials, and a
-release-policy update.
+is not code-signed or notarized and depends on the Qt and OpenCV installed on
+the build machine. The public Apple silicon DMG is built by the release
+workflow; see [Release process](releasing.md#macos-package).
 
 ## Focused actions
 
