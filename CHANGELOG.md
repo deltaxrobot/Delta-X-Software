@@ -5,6 +5,19 @@ semantic versioning after the first governed public release.
 
 ## Unreleased
 
+### Fixed
+
+- On macOS the app no longer writes into its own application bundle, which
+  broke its code signature and could cost it the camera permission. Operator
+  settings (`customUI.ini`), saved camera images and the message log now live
+  in `~/Library/Application Support/DeltaXRobotics/DeltaRobotSoftware`, like
+  G-code programs already did. Operator settings saved by an earlier version
+  are copied there on first start. Other platforms keep these files beside the
+  application.
+- Operator settings are read from the same file they are saved to. Before, they
+  were read from the working directory, so a start from another folder showed
+  the default operator password and empty lists.
+
 ## [2.4.0] - 2026-12-11
 
 ### Added
