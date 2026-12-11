@@ -1,5 +1,6 @@
 #include "RobotWindow.h"
 #include "MainWindow.h"
+#include "AppStoragePaths.h"
 #include <QApplication>
 #include <QCursor>
 #include "AccountWindow.h"
@@ -70,7 +71,8 @@ void showMainWindow(QWidget& window)
 void myMessageOutput(QtMsgType type, const QMessageLogContext &context, const QString &msg)
 {
     // Open the log file
-    QFile outFile("mylog.txt");
+    static const QString logPath = AppStoragePaths::logFile();
+    QFile outFile(logPath);
     if (!outFile.open(QIODevice::WriteOnly | QIODevice::Append))
         return;
 
