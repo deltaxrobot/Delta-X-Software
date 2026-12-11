@@ -117,4 +117,6 @@ and the [plugin system guide](plugin-system.md).
 - No direct device-command bypass is introduced.
 - New queues are bounded and cancellation-safe.
 - User-visible changes have operator documentation.
-- Hardware-sensitive changes state their simulator/HIL coverage.
+- Hardware-sensitive changes state their simulator/HIL coverage, and add or
+  update a step in [Hardware checks](hardware-checks.md) for what only a real
+  device can show.

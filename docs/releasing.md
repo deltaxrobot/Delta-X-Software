@@ -13,7 +13,8 @@ artifact is a clean, traceable output; it is not a copy of a developer's
 3. Run `python tools/check-repository.py`, `python tools/run-tests.py`, and a
    Release build.
 4. Record simulator and hardware-in-the-loop status for motion, encoder,
-   conveyor, camera, vacuum, and E-stop-related changes.
+   conveyor, camera, vacuum, and E-stop-related changes. Run the
+   [hardware checks](hardware-checks.md) that cover the release's changes.
 5. Verify a candidate tag locally:
 
    ```bash

@@ -135,7 +135,8 @@ relevant workspaces. The main commissioning guides are
 `docs/external-vision.md`. The source-derived controller baseline and hardware
 inspection checklist for this firmware snapshot are in the
 [Delta X 3 firmware reference](docs/robot-firmware-delta-x-3.md); other robot
-models require their own branch-specific profiles.
+models require their own branch-specific profiles. Before a release, run the
+[hardware checks](docs/hardware-checks.md) on a real cell.
 
 The versioned plugin SDK supports permission-checked host services, dynamic
 G-Script primitives, namespaced devices, tracking/vision access, operator
