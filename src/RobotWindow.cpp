@@ -4882,7 +4882,7 @@ void RobotWindow::LoadObjectDetectorSetting()
             .getVar(prefix + QStringLiteral("ExternalVision.Script"),
                     QStringLiteral("script-example/receive_image_json.py"))
             .toString());
-    
+
     // Load model path setting (for future UI field)
     m_visionPage->ui->cbImageSource->setCurrentText(VariableManager::instance().getVar(prefix + "ImageSource", m_visionPage->ui->cbImageSource->currentText()).toString());
 
@@ -10262,7 +10262,7 @@ void RobotWindow::AddRandomObject()
     m_visionPage->ui->leAddObjectY->setText(QString::number(y, 'f', 1));
     m_visionPage->ui->leAddObjectWidth->setText(QString::number(width, 'f', 1));
     m_visionPage->ui->leAddObjectHeight->setText(QString::number(height, 'f', 1));
-    
+
     const int selectedEncoderID = detectorTrackingTarget();
     if (selectedEncoderID < 0) {
         statusBar()->showMessage(tr("Select a tracking target in Track."), 4000);
