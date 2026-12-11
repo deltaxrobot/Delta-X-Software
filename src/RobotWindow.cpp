@@ -7,6 +7,7 @@
 #include "ui_ExternalDevicePage.h"
 #include "ui_SliderPage.h"
 #include "RobotWindow.h"
+#include "AppStoragePaths.h"
 #include "ui_RobotWindow.h"
 #include "GeometryPage.h"
 #include "ui_GeometryPage.h"
@@ -132,13 +133,7 @@ constexpr bool showCell3DWorkspace = false;
 
 QString defaultGcodeDirectory()
 {
-#ifdef Q_OS_MACOS
-    // A signed .app must stay immutable when the operator edits programs.
-    return QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
-        .filePath(QStringLiteral("gcode"));
-#else
-    return QCoreApplication::applicationDirPath() + QStringLiteral("/gcode");
-#endif
+    return AppStoragePaths::gcodeDirectory();
 }
 
 QString programPathKey(const QString& path)
@@ -9157,21 +9152,9 @@ void RobotWindow::UpdateTermite(QString mess)
 
 QString RobotWindow::checkAndCreateDir(const QString &path)
 {
-    QString appDirPath = QCoreApplication::applicationDirPath();
-    QDir imagesDir(appDirPath + "/Images");
-
-    if (imagesDir.exists()) {
-    return imagesDir.absolutePath();  // Return absolute path if it exists
-    }
-
-    // The directory doesn't exist, create it.
-    bool success = imagesDir.mkdir(".");
-    if (!success) {
-    return QString(); // Return an empty string if creation fails
-    }
-
-    return imagesDir.absolutePath();  // Return absolute path after creation
-
+    Q_UNUSED(path);
+    const QString images = AppStoragePaths::imageDirectory();
+    return QDir().mkpath(images) ? QDir(images).absolutePath() : QString();
 }
 
 bool RobotWindow::saveImageWithUniqueName(const cv::Mat &image, const QString &dirPath) {

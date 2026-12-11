@@ -3,6 +3,7 @@ CONFIG += ordered
 
 SUBDIRS += \
     update_release \
+    app_storage_paths \
     cell_scene \
     mouse_jog \
     motion_time \
@@ -47,6 +48,7 @@ SUBDIRS += \
 
 control_plane.file = $$PWD/control_plane/control_plane.pro
 update_release.file = $$PWD/update_release/update_release.pro
+app_storage_paths.file = $$PWD/app_storage_paths/app_storage_paths.pro
 cell_scene.file = $$PWD/cell_scene/cell_scene.pro
 mouse_jog.file = $$PWD/mouse_jog/mouse_jog.pro
 motion_time.file = $$PWD/motion_time/motion_time.pro

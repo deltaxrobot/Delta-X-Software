@@ -1,5 +1,6 @@
 #include "ActivityPanel.h"
 #include "MainWindow.h"
+#include "AppStoragePaths.h"
 #include "SoftwareManager.h"
 #include "ui_MainWindow.h"
 #include "SettingsManager.h"
@@ -391,8 +392,8 @@ void MainWindow::InitProjectToOperator()
 
 void MainWindow::SaveOperatorSettings()
 {
-    const QString settingsPath =
-        QCoreApplication::applicationDirPath() + "/customUI.ini";
+    const QString settingsPath = AppStoragePaths::operatorSettingsFile();
+    QDir().mkpath(QFileInfo(settingsPath).absolutePath());
     QFile file(settingsPath);
     if (!file.exists())
     {
@@ -432,7 +433,7 @@ void MainWindow::SaveOperatorSettings()
 
 void MainWindow::LoadOperatorSettings()
 {
-    QSettings settings("customUI.ini", QSettings::IniFormat);
+    QSettings settings(AppStoragePaths::operatorSettingsFile(), QSettings::IniFormat);
 
     ui->leAuthorityPassword->setText(settings.value("AdminPassword", "1234").toString());
 
