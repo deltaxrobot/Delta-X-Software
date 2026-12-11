@@ -5,6 +5,8 @@ semantic versioning after the first governed public release.
 
 ## Unreleased
 
+## [2.4.0] - 2026-12-11
+
 ### Added
 
 - An X Encoder linked to an X Conveyor can be connected from the Encoder page.

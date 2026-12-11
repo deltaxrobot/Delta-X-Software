@@ -1,6 +1,9 @@
 {
-  "latest": "2.3.2",
+  "latest": "2.4.0",
   "versions": {
+    "2.4.0": {
+      "url": "https://github.com/deltaxrobot/Delta-X-Software/releases/download/v2.4.0/DeltaRobotSoftware-2.4.0-windows-x64.zip"
+    },
     "2.3.2": {
       "url": "https://github.com/deltaxrobot/Delta-X-Software/releases/download/v2.3.2/DeltaRobotSoftware-2.3.2-windows-x64.zip"
     },
