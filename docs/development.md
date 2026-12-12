@@ -120,3 +120,48 @@ and the [plugin system guide](plugin-system.md).
 - Hardware-sensitive changes state their simulator/HIL coverage, and add or
   update a step in [Hardware checks](hardware-checks.md) for what only a real
   device can show.
+
+## Delta X and YOLO memory endurance test
+
+Use a separate Release build directory with `-DDELTA_X_VISION_SOAK=ON`. The
+diagnostic runs a real Delta X project window, media camera, Vision preview,
+DXV2 connection, detector and overlays. It uses an isolated test project,
+a loopback listener and one repeated image. No hardware is needed. Build the
+executable with the same Qt and OpenCV kit as the release:
+
+```sh
+cmake -S . -B build/vision-soak -DCMAKE_BUILD_TYPE=Release -DDELTA_X_VISION_SOAK=ON
+cmake --build build/vision-soak --config Release --target DeltaRobotSoftware
+```
+
+Run the monitor using the Python environment containing Ultralytics, OpenCV,
+PyTorch and psutil. Choose a trusted local model and an image on which it
+detects at least one object. Give each run a new output directory. Example on
+macOS (use the executable under diagnostics on other platforms):
+
+```sh
+caffeinate -i python tools/vision-soak.py \
+  --app build/vision-soak/diagnostics/DeltaXVisionSoak.app/Contents/MacOS/DeltaXVisionSoak \
+  --model script-example/yolov8n.pt --image /path/to/bus.jpg \
+  --output /path/to/new-run --hours 48
+```
+
+The default is one capture every 500 ms, one memory sample per minute and CPU
+inference. Use `--hours 72` for a longer run or `--device` for another
+Ultralytics backend. RSS and physical footprint (macOS) or USS (elsewhere)
+are sampled separately for the application and detector PIDs. These measure
+process memory. Dedicated GPU memory is a separate measurement.
+
+Time starts after the first positive result reaches the preview. A disconnected
+worker, failed preview, 90 seconds without a completed frame, or a monitor gap
+over 120 seconds fails the run. Keep the test machine powered and awake.
+Inspect `status.json` for live progress and `samples.csv` for the time series.
+To stop, create an empty file named `stop` in the run directory. A normal
+completion, failure or stop writes `report.json` and ends both child processes.
+If the host reboots or the monitor is killed abruptly, a stale status without a
+final report is an interrupted test. Start a new run.
+
+The final report excludes the first hour and any partial final hour. It fits
+a line through the remaining hourly medians and flags a process for review
+when the slope is at least 0.5 MiB/hour and the last median exceeds the first
+by at least 32 MiB. Confirm a suspected leak with allocation profiling.

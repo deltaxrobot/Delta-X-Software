@@ -64,6 +64,14 @@ file(GLOB DELTA_X_FORMS CONFIGURE_DEPENDS
 )
 
 option(DELTA_X_CELL_SCENE_SMOKE "Build an isolated Cell 3D integration test entry point" OFF)
+option(DELTA_X_VISION_SOAK "Build the isolated camera and YOLO endurance test entry point" OFF)
+if(DELTA_X_CELL_SCENE_SMOKE AND DELTA_X_VISION_SOAK)
+    message(FATAL_ERROR "Select one diagnostic entry point per build directory")
+endif()
+if(DELTA_X_VISION_SOAK)
+    list(REMOVE_ITEM DELTA_X_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp")
+    list(APPEND DELTA_X_SOURCES tests/vision_soak/VisionSoak.cpp tests/common/TestIsolation.cpp)
+endif()
 if(DELTA_X_CELL_SCENE_SMOKE)
     find_package(Qt6 6.2 REQUIRED COMPONENTS Test)
     list(REMOVE_ITEM DELTA_X_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp")
@@ -141,6 +149,12 @@ if(DELTA_X_CELL_SCENE_SMOKE)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/diagnostics")
 endif()
 
+if(DELTA_X_VISION_SOAK)
+    set_target_properties(DeltaRobotSoftware PROPERTIES
+        OUTPUT_NAME DeltaXVisionSoak
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/diagnostics")
+endif()
+
 if(WIN32)
     target_link_libraries(DeltaRobotSoftware PRIVATE strmiids mfuuid ole32 oleaut32 user32)
     # Give the executable its icon in Explorer and the taskbar.
@@ -175,6 +189,12 @@ set_target_properties(DeltaRobotSoftware PROPERTIES
     MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
 )
 
+if(APPLE AND DELTA_X_VISION_SOAK)
+    set_target_properties(DeltaRobotSoftware PROPERTIES
+        MACOSX_BUNDLE_GUI_IDENTIFIER "deltaxrobotics.DeltaXVisionSoak"
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_ROOT}/Modules/MacOSXBundleInfo.plist.in")
+endif()
+
 # On a new Mac build, prefer the single available development identity. Cache
 # the choice so subsequent builds never switch teams as keychains change.
 if(APPLE AND NOT DEFINED DELTAX_MACOS_CODESIGN_IDENTITY)
@@ -194,7 +214,7 @@ set(DELTAX_MACOS_CODESIGN_IDENTITY "${_deltax_default_identity}" CACHE STRING
 if(APPLE AND DELTAX_MACOS_CODESIGN_IDENTITY)
     add_custom_command(TARGET DeltaRobotSoftware POST_BUILD
         COMMAND codesign --force --sign "${DELTAX_MACOS_CODESIGN_IDENTITY}"
-                --identifier deltaxrobotics.DeltaRobotSoftware --timestamp=none
+                --identifier "$<TARGET_PROPERTY:DeltaRobotSoftware,MACOSX_BUNDLE_GUI_IDENTIFIER>" --timestamp=none
                 "$<TARGET_BUNDLE_DIR:DeltaRobotSoftware>"
         COMMAND codesign --verify --strict "$<TARGET_BUNDLE_DIR:DeltaRobotSoftware>"
         COMMENT "Signing DeltaRobotSoftware.app"
