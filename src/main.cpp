@@ -1,6 +1,7 @@
 #include "RobotWindow.h"
 #include "MainWindow.h"
 #include "AppStoragePaths.h"
+#include "RotatingMessageLog.h"
 #include <QApplication>
 #include <QCursor>
 #include "AccountWindow.h"
@@ -70,34 +71,10 @@ void showMainWindow(QWidget& window)
 
 void myMessageOutput(QtMsgType type, const QMessageLogContext &context, const QString &msg)
 {
-    // Open the log file
-    static const QString logPath = AppStoragePaths::logFile();
-    QFile outFile(logPath);
-    if (!outFile.open(QIODevice::WriteOnly | QIODevice::Append))
-        return;
-
-    // Write the message to the log file
-    QTextStream ts(&outFile);
-    switch (type) {
-    case QtDebugMsg:
-        ts << "Debug: " << msg << Qt::endl;
-        break;
-    case QtInfoMsg:
-        ts << "Info: " << msg << Qt::endl;
-        break;
-    case QtWarningMsg:
-        ts << "Warning: " << msg << Qt::endl;
-        break;
-    case QtCriticalMsg:
-        ts << "Critical: " << msg << Qt::endl;
-        break;
-    case QtFatalMsg:
-        ts << "Fatal: " << msg << Qt::endl;
+    static RotatingMessageLog log(AppStoragePaths::logFile());
+    log.append(type, msg);
+    if (type == QtFatalMsg)
         abort();
-    }
-
-    // Close the log file
-    outFile.close();
 }
 
 int main(int argc, char *argv[])

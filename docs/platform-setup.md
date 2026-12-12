@@ -190,7 +190,9 @@ permission. Files it creates while it runs are in
 | `customUI.ini` | Operator settings: password, dashboard widgets, variables and programs |
 | `Images/` | Images saved from the camera on the Vision page |
 | `gcode/` | G-code programs |
-| `mylog.txt` | Application message log of release builds |
+| `mylog.txt`, `mylog.txt.1` | Current and previous application message logs of release builds, up to 4 MiB each |
+
+The release logger keeps the newest 4 MiB of an oversized legacy log on its first rotation. Oversized messages are shortened. If another instance holds the log lock or the archive cannot be written, a message may be skipped.
 
 In Finder, choose **Go > Go to Folder** and paste the path above.
 

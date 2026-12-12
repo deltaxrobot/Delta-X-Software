@@ -14,6 +14,8 @@ semantic versioning after the first governed public release.
 
 ### Fixed
 
+- Release message logs rotate at 4 MiB and retain one previous file.
+
 - The External Device receive view continues updating across midnight and
   samples each project independently.
 

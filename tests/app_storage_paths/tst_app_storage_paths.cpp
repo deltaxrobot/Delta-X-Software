@@ -1,4 +1,6 @@
 #include "AppStoragePaths.h"
+#include "RotatingMessageLog.h"
+#include <QLockFile>
 
 #include <QCoreApplication>
 #include <QDir>
@@ -27,6 +29,47 @@ class AppStoragePathsTest : public QObject
     Q_OBJECT
 
 private slots:
+    void rotationsReplaceOnlyTheOldestLog()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("mylog.txt");
+        RotatingMessageLog log(path);
+        QVERIFY(log.append(QtWarningMsg, "first"));
+        QCOMPARE(readFile(path), QByteArray("Warning: first\n"));
+        const QString large(RotatingMessageLog::FileBytes, QChar(0x20ac));
+        QVERIFY(log.append(QtInfoMsg, large));
+        QCOMPARE(readFile(path + ".1"), QByteArray("Warning: first\n"));
+        const auto full = readFile(path);
+        QVERIFY(full.size() <= RotatingMessageLog::FileBytes);
+        QVERIFY(full.endsWith("... [truncated]\n"));
+        QCOMPARE(QString::fromUtf8(full).toUtf8(), full);
+        QVERIFY(log.append(QtCriticalMsg, "next"));
+        QCOMPARE(readFile(path + ".1"), full);
+        QCOMPARE(readFile(path), QByteArray("Critical: next\n"));
+        QCOMPARE(QDir(dir.path()).entryList(QDir::Files).size(), 2);
+    }
+
+    void largeLegacyLogAndUnavailableArchive()
+    {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("mylog.txt");
+        const QByteArray tail(RotatingMessageLog::FileBytes, 'b');
+        QVERIFY(writeFile(path, "older bytes" + tail));
+        RotatingMessageLog log(path);
+        QVERIFY(QDir().mkdir(path + ".1"));
+        QVERIFY(!log.append(QtInfoMsg, "blocked"));
+        QCOMPARE(QFileInfo(path).size(), tail.size() + 11);
+        QVERIFY(QDir().rmdir(path + ".1"));
+        QVERIFY(log.append(QtInfoMsg, "ready"));
+        QCOMPARE(readFile(path + ".1"), tail);
+        QCOMPARE(readFile(path), QByteArray("Info: ready\n"));
+        QLockFile other(path + ".lock");
+        QVERIFY(other.tryLock());
+        QVERIFY(!log.append(QtInfoMsg, "busy"));
+        other.unlock();
+        QVERIFY(log.append(QtInfoMsg, "recovered"));
+    }
+
     void immutableBundleWritesToAppData()
     {
         QCOMPARE(AppStoragePaths::writableRoot("/Apps/X.app/Contents/MacOS", "/Users/u/Data", true),
