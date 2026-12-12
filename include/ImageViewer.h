@@ -16,6 +16,10 @@
 class CustomScene : public QGraphicsScene
 {
     Q_OBJECT
+public:
+    using QGraphicsScene::QGraphicsScene;
+
+private:
     QGraphicsLineItem *item;
 protected:
     void mousePressEvent(QGraphicsSceneMouseEvent *event){
@@ -862,7 +866,7 @@ class ImageViewer2 : public QGraphicsView
     Q_OBJECT
 public:
     ImageViewer2(QWidget *parent = 0){
-        ViewerScene = new CustomScene();
+        ViewerScene = new CustomScene(this);
         setScene(ViewerScene);
 
         ImageItem = new QGraphicsPixmapItem();

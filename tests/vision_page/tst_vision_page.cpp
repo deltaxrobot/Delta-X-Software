@@ -46,6 +46,7 @@ class VisionPageTest : public QObject
     void circleParametersFallBackToDefaults();
     void drawnRectangleGivesTheSizeFilter();
     void imageInfoShowsSizeAndZoom();
+    void closingViewersReleasesTheirLastFrame();
 };
 
 void VisionPageTest::formKeepsTheNamesItsUsersLookUp()
@@ -155,6 +156,23 @@ void VisionPageTest::imageInfoShowsSizeAndZoom()
     QCOMPARE(f.page.ui->lbMatSize->text(), QStringLiteral("640 × 480"));
     const int zoom = qRound(f.page.ui->gvImageViewer->GetRatio() * 100);
     QCOMPARE(f.page.ui->lbDisplayRatio->text(), QString("%1%").arg(zoom));
+}
+
+void VisionPageTest::closingViewersReleasesTheirLastFrame()
+{
+    QPointer<QGraphicsScene> visionScene, previewScene;
+    {
+        ImageViewer vision;
+        ImageViewer2 preview;
+        QPixmap frame(1280, 720);
+        frame.fill(Qt::blue);
+        vision.SetImage(frame);
+        preview.SetImage(frame);
+        visionScene = vision.scene();
+        previewScene = preview.scene();
+    }
+    QVERIFY(visionScene.isNull());
+    QVERIFY(previewScene.isNull());
 }
 
 QTEST_MAIN(VisionPageTest)

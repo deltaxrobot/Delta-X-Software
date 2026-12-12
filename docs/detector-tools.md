@@ -25,6 +25,8 @@ If **Start tracking** cannot start yet, clicking it opens the step that is
 missing and shows the reason. The same reason appears on the **Run** step with
 a button that takes you to the step to fix.
 
+Closing a project releases its Vision view and the last image held by that view.
+
 ## 1. Connect and prepare the image
 
 1. In **Devices**, connect the USB or industrial camera. In **Vision**,

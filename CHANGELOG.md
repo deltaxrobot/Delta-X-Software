@@ -14,6 +14,9 @@ semantic versioning after the first governed public release.
 
 ### Fixed
 
+- Closing a Vision image view releases its scene and final frame. Reopening
+  projects repeatedly no longer retains those images in memory.
+
 - On macOS the app no longer writes into its own application bundle, which
   broke its code signature and could cost it the camera permission. Operator
   settings (`customUI.ini`), saved camera images and the message log now live

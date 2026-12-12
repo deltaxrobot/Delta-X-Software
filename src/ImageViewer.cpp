@@ -4,7 +4,7 @@
 ImageViewer::ImageViewer(QWidget *parent) :
     QGraphicsView(parent)
 {
-    ViewerScene = new CustomScene();
+    ViewerScene = new CustomScene(this);
     setScene(ViewerScene);
     const QColor viewerBackground(QStringLiteral("#1E1E20"));
     ViewerScene->setBackgroundBrush(viewerBackground);
