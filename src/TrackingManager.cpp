@@ -1152,51 +1152,44 @@ QVector<int> Tracking::solveGlobalAssignmentLocked(const QVector<ObjectInfo>& de
     if (detections.isEmpty() || TrackedObjects.isEmpty())
         return result;
 
-    QVector<int> trackIndices;
-    for (int i = 0; i < TrackedObjects.size(); ++i) {
-        trackIndices.append(i);
-    }
-    if (trackIndices.isEmpty())
-        return result;
+    // Rectangular Hungarian assignment. Each real pair saves two unmatched
+    // penalties (one track and one detection). Give each row its own dummy
+    // column at that price. Unused real columns then cost a constant overall.
+    // Put the smaller set on the row side and evaluate edges as needed, so
+    // temporary storage is linear even when a large set of tracks goes missing.
+    const bool rowsAreDetections = detections.size() <= TrackedObjects.size();
+    const int rows = std::min(detections.size(), TrackedObjects.size());
+    const int realColumns = std::max(detections.size(), TrackedObjects.size());
+    const int columns = realColumns + rows;
+    constexpr double infinity = std::numeric_limits<double>::infinity();
+    const double unmatchedCost = std::max(10.0, static_cast<double>(DistanceThreshold) * 2.0 + 10.0);
+    const double dummyCost = std::min(1.0e9, 2.0 * unmatchedCost);
+    const auto cost = [&](int row, int column) {
+        if (column >= realColumns)
+            return column - realColumns == row ? dummyCost : infinity;
+        const double value = associationCostLocked(detections.at(rowsAreDetections ? row : column),
+                                                   TrackedObjects.at(rowsAreDetections ? column : row));
+        return value < 5.0e8 ? value : infinity;
+    };
 
-    const int detectionCount = detections.size();
-    const int trackCount = trackIndices.size();
-    const int size = detectionCount + trackCount;
-    const double invalidCost = 1.0e9;
-    const double unmatchedCost = std::max(10.0,
-        static_cast<double>(DistanceThreshold) * 2.0 + 10.0);
-
-    QVector<QVector<double>> cost(size, QVector<double>(size, 0.0));
-    for (int row = 0; row < size; ++row) {
-        for (int column = 0; column < size; ++column) {
-            if (row < detectionCount && column < trackCount) {
-                cost[row][column] = associationCostLocked(
-                    detections.at(row), TrackedObjects.at(trackIndices.at(column)));
-            } else if (row < detectionCount || column < trackCount) {
-                cost[row][column] = unmatchedCost;
-            }
-        }
-    }
-
-    // Hungarian algorithm on a square matrix. Dummy rows and columns make
-    // unmatched detections/tracks explicit, so the result maximizes valid
-    // one-to-one matches before minimizing their geometric cost.
-    QVector<double> u(size + 1, 0.0), v(size + 1, 0.0);
-    QVector<int> p(size + 1, 0), way(size + 1, 0);
-    for (int row = 1; row <= size; ++row) {
+    QVector<double> u(rows + 1, 0.0), v(columns + 1, 0.0);
+    QVector<int> p(columns + 1, 0), way(columns + 1, 0);
+    QVector<double> minValue(columns + 1);
+    QVector<bool> used(columns + 1);
+    for (int row = 1; row <= rows; ++row) {
         p[0] = row;
         int column0 = 0;
-        QVector<double> minValue(size + 1, invalidCost);
-        QVector<bool> used(size + 1, false);
+        minValue.fill(infinity);
+        used.fill(false);
         do {
             used[column0] = true;
             const int row0 = p[column0];
-            double delta = invalidCost;
+            double delta = infinity;
             int column1 = 0;
-            for (int column = 1; column <= size; ++column) {
+            for (int column = 1; column <= columns; ++column) {
                 if (used[column])
                     continue;
-                const double current = cost[row0 - 1][column - 1] - u[row0] - v[column];
+                const double current = cost(row0 - 1, column - 1) - u[row0] - v[column];
                 if (current < minValue[column]) {
                     minValue[column] = current;
                     way[column] = column0;
@@ -1206,7 +1199,7 @@ QVector<int> Tracking::solveGlobalAssignmentLocked(const QVector<ObjectInfo>& de
                     column1 = column;
                 }
             }
-            for (int column = 0; column <= size; ++column) {
+            for (int column = 0; column <= columns; ++column) {
                 if (used[column]) {
                     u[p[column]] += delta;
                     v[column] -= delta;
@@ -1224,16 +1217,14 @@ QVector<int> Tracking::solveGlobalAssignmentLocked(const QVector<ObjectInfo>& de
         } while (column0 != 0);
     }
 
-    QVector<int> rowToColumn(size, -1);
-    for (int column = 1; column <= size; ++column) {
-        if (p[column] > 0)
-            rowToColumn[p[column] - 1] = column - 1;
-    }
-    for (int row = 0; row < detectionCount; ++row) {
-        const int column = rowToColumn.at(row);
-        if (column >= 0 && column < trackCount &&
-            cost[row][column] < invalidCost * 0.5)
-            result[row] = trackIndices.at(column);
+    for (int column = 1; column <= realColumns; ++column) {
+        if (!p[column])
+            continue;
+        const int row = p[column] - 1;
+        if (rowsAreDetections)
+            result[row] = column - 1;
+        else
+            result[column - 1] = row;
     }
     return result;
 }

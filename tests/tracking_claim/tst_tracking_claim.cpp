@@ -36,6 +36,8 @@ private slots:
     void rectangleAndPoseCorrectionRespectOwnership();
     void directedPoseSurvivesMappingTrackingAndPickOffset();
     void globalAssignmentIsIndependentOfDetectionOrder();
+    void unbalancedFramesPreserveTheMatchingUidAndClaim();
+    void invalidAndExcessiveCostPairsRemainUnmatched();
     void labelJitterPreservesUidAndUsesTypeHysteresis();
     void missedFramesExpireOnlyUnclaimedTracks();
     void staleRecoveryDropsUnclaimedGhosts();
@@ -749,6 +751,55 @@ void TrackingClaimTest::globalAssignmentIsIndependentOfDetectionOrder()
     QCOMPARE(snapshot.at(0).center.x(), 6.0f);
     QCOMPARE(snapshot.at(1).uid, 1);
     QCOMPARE(snapshot.at(1).center.x(), 11.0f);
+}
+
+void TrackingClaimTest::unbalancedFramesPreserveTheMatchingUidAndClaim()
+{
+    QVector<ObjectInfo> many;
+    for (int i = 0; i < 512; ++i)
+        many.append(ObjectInfo(-1, 1, QVector3D(i % 32 * 20, i / 32 * 20, 0), 10, 10, 0));
+    const int target = 317;
+    const auto point = many.at(target).center;
+    for (bool manyTracks : {true, false}) {
+        Tracking tracking;
+        tracking.minConfirmationHits = 1;
+        tracking.IoUThreshold = 0;
+        tracking.DistanceThreshold = 5;
+        tracking.OnReceiveEncoderPosition(0);
+        tracking.UpdateTrackedObjects(manyTracks ? many : QVector<ObjectInfo>{many.at(target)},
+                                      tracking.ListName);
+        const auto claim = tracking.ClaimObject("worker", point.x() - 2, point.x() + 2,
+                                                point.y() - 2, point.y() + 2);
+        QVERIFY(claim.value("Found").toBool());
+        auto frame = manyTracks ? QVector<ObjectInfo>{many.at(target)} : many;
+        frame[manyTracks ? 0 : target].center.setX(point.x() + 1);
+        tracking.UpdateTrackedObjects(frame, tracking.ListName);
+        const auto snapshot = tracking.getTrackedObjectsCopy();
+        QCOMPARE(snapshot.size(), many.size());
+        const auto& match = snapshot.at(manyTracks ? target : 0);
+        QCOMPARE(match.uid, manyTracks ? target : 0);
+        QCOMPARE(match.center.x(), point.x() + 1);
+        QCOMPARE(match.claimOwner, QString("worker"));
+        QCOMPARE(match.missedFrames, 0);
+    }
+}
+
+void TrackingClaimTest::invalidAndExcessiveCostPairsRemainUnmatched()
+{
+    Tracking tracking;
+    tracking.DistanceThreshold = 10;
+    tracking.IoUThreshold = 0;
+    tracking.AddObjectDirectly(ObjectInfo(-1, 1, QVector3D(0, 0, 0), 1, 1, 0));
+    tracking.AddObjectDirectly(ObjectInfo(-1, 1, QVector3D(100, 0, 0), 1, 1, 0));
+    tracking.UpdateTrackedObjects({ObjectInfo(-1, 1, QVector3D(2, 0, 0), 100, 100, 0),
+                                   ObjectInfo(-1, 1, QVector3D(200, 0, 0), 1, 1, 0)},
+                                  tracking.ListName);
+    const auto snapshot = tracking.getTrackedObjectsCopy();
+    QCOMPARE(snapshot.size(), 4);
+    QCOMPARE(snapshot.at(0).missedFrames, 1);
+    QCOMPARE(snapshot.at(1).missedFrames, 1);
+    QCOMPARE(snapshot.at(2).center.x(), 2.0f);
+    QCOMPARE(snapshot.at(3).center.x(), 200.0f);
 }
 
 void TrackingClaimTest::labelJitterPreservesUidAndUsesTypeHysteresis()

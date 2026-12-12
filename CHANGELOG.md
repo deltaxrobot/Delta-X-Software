@@ -14,6 +14,9 @@ semantic versioning after the first governed public release.
 
 ### Fixed
 
+- Tracking uses linear temporary storage for global matching and avoids
+  processing a square table of dummy objects when the scene changes quickly.
+
 - Creating a G-Script file in the explorer preserves existing programs and
   reports invalid names and write failures.
 

@@ -40,6 +40,8 @@ The camera pipeline must ultimately produce poses in `C`. Each worker maps the c
 
 A claim is an owner-specific, time-limited lease. It is the lock that prevents two workers from selecting the same part. Selection prefers the eligible object furthest downstream along the conveyor velocity vector.
 
+Tracking matches the smaller of the detection and track lists against the larger one. Temporary matching storage grows linearly with the combined number of objects, including when only a few objects are visible after a crowded frame.
+
 The lifecycle is `TENTATIVE -> CONFIRMED -> CLAIMED -> PICKED`; temporarily missing confirmed tracks enter `LOST`. By default, a detection must appear in two consecutive frames before it can be claimed. A `CONFIRMED` track is not claimable unless vision and encoder health are `READY`.
 
 ## 3. Recommended installation
