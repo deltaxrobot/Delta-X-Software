@@ -3,9 +3,19 @@
 #include "ConveyorProtocol.h"
 
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QRegularExpression>
 
 namespace {
+
+constexpr int MaxWaitingCommands = 64;
+
+qint64 monotonicMs()
+{
+    QElapsedTimer clock;
+    clock.start();
+    return clock.msecsSinceReference();
+}
 
 int conveyorModeReply(const QString& response)
 {
@@ -359,7 +369,7 @@ quint64 DeviceCommandBroker::SubmitMotion(const QString& owner, const QString& d
     pending.deviceId = device;
     pending.transportId = device;
     pending.command = command;
-    pending.deadlineMs = QDateTime::currentMSecsSinceEpoch() + qBound(10, timeoutMs, 120000);
+    pending.deadlineMs = monotonicMs() + qBound(10, timeoutMs, 120000);
     static const QRegularExpression move(QStringLiteral("^G01(?: [XYZFAJSE]-?[0-9]+(?:\\.[0-9]+)?)+$"));
     static const QRegularExpression x2Move(QStringLiteral("^G01(?: [XYZF]-?[0-9]+(?:\\.[0-9]+)?)+$"));
     const bool x2 = m_deltaX2Robots.contains(device);
@@ -494,7 +504,7 @@ quint64 DeviceCommandBroker::submit(const QString& owner, const QString& deviceI
     pending.waitForResponse = waitForResponse;
     pending.conveyorOriginReset = conveyorOriginReset;
     pending.vacuumCommand = vacuumCommand;
-    pending.deadlineMs = QDateTime::currentMSecsSinceEpoch() + qBound(10, timeoutMs, 86400000);
+    pending.deadlineMs = monotonicMs() + qBound(10, timeoutMs, 86400000);
 
     // A stop emitted by the current automation owner is a preemptive safety
     // operation, not another command to place behind the motion being stopped.
@@ -547,6 +557,10 @@ quint64 DeviceCommandBroker::submit(const QString& owner, const QString& deviceI
         return pending.requestId;
     }
 
+    if (m_queues.value(device).size() >= MaxWaitingCommands) {
+        rejectCommand(pending, tr("Device command queue is full."));
+        return 0;
+    }
     m_queues[pending.transportId].enqueue(pending);
     emit QueueDepthChanged(pending.transportId, pendingCommandCount(pending.transportId));
     dispatchNext(pending.transportId);
@@ -578,9 +592,14 @@ void DeviceCommandBroker::dispatchNext(const QString& deviceId)
     if (m_activeCommands.contains(device))
         return;
 
-    QQueue<PendingCommand>& queue = m_queues[device];
-    while (!queue.isEmpty()) {
-        PendingCommand command = queue.dequeue();
+    // Rejection and dispatch callbacks may synchronously cancel or submit work.
+    // Never retain a queue reference or assume the transport is still idle.
+    while (!m_activeCommands.contains(device) && !m_queues.value(device).isEmpty()) {
+        PendingCommand command = m_queues[device].dequeue();
+        if (command.deadlineMs <= monotonicMs()) {
+            rejectCommand(command, tr("Command expired before dispatch."));
+            continue;
+        }
         QString reason;
         if (!canSubmit(command, reason)) {
             rejectCommand(command, reason);
@@ -593,7 +612,7 @@ void DeviceCommandBroker::dispatchNext(const QString& deviceId)
         if (command.waitForResponse) {
             if (command.origin == Origin::GScript && m_deltaX2Robots.contains(device) &&
                 command.command == QStringLiteral("PositionOffset"))
-                command.positionProbeAtMs = QDateTime::currentMSecsSinceEpoch() + 500;
+                command.positionProbeAtMs = monotonicMs() + 500;
             m_activeCommands.insert(device, command);
         }
         emit DispatchCommand(device, command.command);
@@ -604,7 +623,7 @@ void DeviceCommandBroker::dispatchNext(const QString& deviceId)
             return;
         }
     }
-    emit QueueDepthChanged(device, 0);
+    emit QueueDepthChanged(device, pendingCommandCount(device));
 }
 
 void DeviceCommandBroker::HandleDeviceResponse(const QString& deviceId,
@@ -646,7 +665,7 @@ void DeviceCommandBroker::HandleDeviceResponse(const QString& deviceId,
         // Answer to the question about an overdue command: a busy robot gets
         // more time; an idle or halted one lets the command time out.
         const QString state = response.trimmed();
-        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        const qint64 now = monotonicMs();
         active->stateProbeMs = 0;
         if (isBusyState(state) && now < active->firstDeadlineMs + BusyCapMs) {
             active->deadlineMs = now + BusyGraceMs;
@@ -730,7 +749,7 @@ void DeviceCommandBroker::HandleDeviceResponse(const QString& deviceId,
         response.trimmed().compare("Ok", Qt::CaseInsensitive) == 0) {
         if (m_cellState == "Ready") {
             active->command = active->vacuumCommand;
-            active->deadlineMs = QDateTime::currentMSecsSinceEpoch() + 5000;
+            active->deadlineMs = monotonicMs() + 5000;
             const PendingCommand next = active.value();
             emit DispatchCommand(device, next.command);
             emit CommandDispatched(next.requestId, next.owner, device, next.command, next.origin);
@@ -746,7 +765,7 @@ void DeviceCommandBroker::HandleDeviceResponse(const QString& deviceId,
         m_conveyorModes.insert(device, 2);
         if (m_cellState == "Ready") {
             active->command = QStringLiteral("M310 1");
-            active->deadlineMs = QDateTime::currentMSecsSinceEpoch() + 5000;
+            active->deadlineMs = monotonicMs() + 5000;
             const PendingCommand next = active.value();
             emit DispatchCommand(device, next.command);
             emit CommandDispatched(next.requestId, next.owner, device, next.command, next.origin);
@@ -1031,7 +1050,26 @@ void DeviceCommandBroker::rejectCommand(const PendingCommand& command,
 
 void DeviceCommandBroker::expireCommands()
 {
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 now = monotonicMs();
+    // Deadlines include time spent waiting behind another owner. No firmware
+    // reply is outstanding for an unsent command, so reject only that request.
+    const auto waitingDevices = m_queues.keys();
+    for (const auto& device : waitingDevices) {
+        QList<PendingCommand> expired;
+        auto queue = m_queues.find(device);
+        if (queue == m_queues.end() || queue->isEmpty())
+            continue;
+        queue->removeIf([&](const PendingCommand& request) {
+            if (request.deadlineMs > now)
+                return false;
+            expired.append(request);
+            return true;
+        });
+        for (const auto& request : expired)
+            rejectCommand(request, tr("Command expired before dispatch."));
+        if (!expired.isEmpty())
+            emit QueueDepthChanged(device, pendingCommandCount(device));
+    }
     const auto resyncing = m_resyncs.keys();
     for (const auto& device : resyncing)
         stepResync(device, now);
@@ -1095,7 +1133,7 @@ void DeviceCommandBroker::noteStrayState(const QString& device, const PendingCom
         return;
     auto& stray = m_strayStateReplies[device];
     ++stray.count;
-    stray.untilMs = QDateTime::currentMSecsSinceEpoch() + StrayStateMs;
+    stray.untilMs = monotonicMs() + StrayStateMs;
 }
 
 bool DeviceCommandBroker::consumeStrayState(const QString& device, const QString& line)
@@ -1103,7 +1141,7 @@ bool DeviceCommandBroker::consumeStrayState(const QString& device, const QString
     const auto stray = m_strayStateReplies.find(device);
     if (stray == m_strayStateReplies.end())
         return false;
-    if (stray->untilMs < QDateTime::currentMSecsSinceEpoch()) {
+    if (stray->untilMs < monotonicMs()) {
         m_strayStateReplies.erase(stray);
         return false;
     }
@@ -1120,7 +1158,7 @@ void DeviceCommandBroker::startResync(const QString& device)
     // devices still need a reconnect.
     if (!device.startsWith(QStringLiteral("robot")))
         return;
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 now = monotonicMs();
     auto& resync = m_resyncs[device];
     if (!resync.giveUpMs)
         resync.giveUpMs = now + ResyncGiveUpMs;
@@ -1171,7 +1209,7 @@ void DeviceCommandBroker::feedResync(const QString& device, const QString& line)
     auto resync = m_resyncs.find(device);
     if (resync == m_resyncs.end())
         return;
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 now = monotonicMs();
     const QString state = line.trimmed();
     if (resync->phase == Resync::Phase::Asked && isStateReply(state)) {
         resync->unanswered = 0;

@@ -18,6 +18,8 @@ private slots:
     void controlledStopCoversKnownActuators();
     void lockedRobotRejectionNamesTheOriginalCause();
     void timeoutCancelsTheDeviceQueue();
+    void queuedDeadlinesAreEnforcedBeforeDispatch();
+    void waitingQueueIsBoundedPerTransport();
     void cellFaultStopsOnceAndRequiresExplicitReset();
     void robotRecoveryAllowsOnlyTypedPositionAfterReconnect();
     void idleMotorReleaseKeepsTheTransportUsable();
@@ -789,6 +791,57 @@ void ControlPlaneTest::lockedRobotRejectionNamesTheOriginalCause()
     reason = submitMove();
     QVERIFY2(reason.contains(QStringLiteral("(Cell paused;")), qPrintable(reason));
     QVERIFY2(!reason.contains(QStringLiteral("Operator pressed Stop")), qPrintable(reason));
+}
+
+void ControlPlaneTest::queuedDeadlinesAreEnforcedBeforeDispatch()
+{
+    DeviceCommandBroker broker;
+    using Origin = DeviceCommandBroker::Origin;
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    QSignalSpy rejected(&broker, &DeviceCommandBroker::CommandRejected);
+    QSignalSpy replies(&broker, &DeviceCommandBroker::ResponseForOwner);
+    QVERIFY(broker.Submit("active", "robot0", "G01 X1", Origin::GScript));
+    QVERIFY(broker.Submit("stale", "robot0", "G01 X2", Origin::GScript, true, 10));
+    QVERIFY(broker.Submit("fresh", "robot0", "G01 X3", Origin::GScript));
+    // Complete the active command before the timeout timer gets a turn.
+    QTest::qSleep(25);
+    broker.HandleDeviceResponse("robot0", "Ok");
+    QCOMPARE(rejected.size(), 1);
+    QCOMPARE(rejected.first().first().toString(), QString("stale"));
+    QCOMPARE(writes.size(), 2);
+    QCOMPARE(writes.last().at(1).toString(), QString("G01 X3"));
+    QCOMPARE(replies.size(), 1);
+    QVERIFY(!broker.needsReconnect("robot0"));
+
+    QVERIFY(broker.Submit("valid", "robot0", "G01 X4", Origin::GScript));
+    QVERIFY(broker.Submit("short", "robot0", "G01 X5", Origin::GScript, true, 10));
+    QTRY_COMPARE_WITH_TIMEOUT(rejected.size(), 2, 500);
+    QCOMPARE(rejected.last().first().toString(), QString("short"));
+    QCOMPARE(broker.pendingCommandCount("robot0"), 2);
+    broker.HandleDeviceResponse("robot0", "Ok");
+    QCOMPARE(writes.last().at(1).toString(), QString("G01 X4"));
+    broker.HandleDeviceResponse("robot0", "Ok");
+    QCOMPARE(broker.pendingCommandCount(), 0);
+}
+
+void ControlPlaneTest::waitingQueueIsBoundedPerTransport()
+{
+    DeviceCommandBroker broker;
+    using Origin = DeviceCommandBroker::Origin;
+    QSignalSpy writes(&broker, &DeviceCommandBroker::DispatchCommand);
+    QSignalSpy rejected(&broker, &DeviceCommandBroker::CommandRejected);
+    for (int i = 0; i <= 64; ++i)
+        QVERIFY(broker.Submit("feed", "robot0", "G01 X1", Origin::Plugin));
+    QCOMPARE(broker.Submit("excess", "robot0", "G01 X2", Origin::Plugin), quint64(0));
+    QCOMPARE(rejected.size(), 1);
+    QCOMPARE(rejected.first().first().toString(), QString("excess"));
+    QCOMPARE(broker.pendingCommandCount("robot0"), 65);
+    QVERIFY(broker.Submit("other", "robot1", "Position", Origin::GScript));
+    QVERIFY(broker.Submit("stop", "robot0", "M112", Origin::Safety));
+    QCOMPARE(writes.size(), 3);
+    QCOMPARE(writes.last().at(1).toString(), QString("M112"));
+    QCOMPARE(broker.pendingCommandCount("robot0"), 0);
+    QCOMPARE(broker.pendingCommandCount("robot1"), 1);
 }
 
 void ControlPlaneTest::timeoutCancelsTheDeviceQueue()

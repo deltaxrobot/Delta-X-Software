@@ -117,6 +117,11 @@ M98 Psend(device0, #IoCommand, #IoReply, 1500)
 
 While waiting, the thread is in `WaitingForDevice`. A motion or device fault stops the program. In a diagnostic script that has only sent read-only robot queries such as `Position` or `ROBOTMODEL`, a query timeout ends that program in `Failed` and leaves the cell available. The robot is checked and accepts commands again after a moment; press **Run** to retry. If it stays locked, use **Reconnect robot** in Program. A program that has already sent device actions still uses the cell fault path.
 
+Each physical connection holds at most 64 waiting commands. A request that
+exceeds this limit or expires while waiting is rejected before transmission.
+Check the issuing worker or plugin for repeated requests if the queue fills.
+Controlled stops retain priority.
+
 Each physical device processes only one response-bearing command at a time. `DeviceCommandBroker` queues commands from multiple G-Script threads in FIFO order and routes each response to the owning request. Manual and remote motion commands are blocked in AUTO. Safety stop commands have priority and may cancel queued work. Do not bypass the broker with another G-code path.
 
 Explicit numeric arguments must be finite and valid for their field. Durations
