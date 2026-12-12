@@ -860,14 +860,8 @@ void Tracking::publishTrackedObjectsSnapshot(bool force)
         realtime = realtimeSnapshotLocked(monotonicNowMs());
     }
 
-    VariableManager& variables = VariableManager::instance();
-    variables.updateObjectSnapshot(ProjectName, ListName, objects);
-
-    for (int i = objects.size(); i < publishedObjectCount; ++i)
-        variables.removeVarScoped(ProjectName, ListName + '.' + QString::number(i));
-
     QHash<QString, QVariant> values;
-    values.reserve(objects.size() * 21 + 1);
+    values.reserve(objects.size() * 23 + realtime.size());
     for (int i = 0; i < objects.size(); ++i) {
         const ObjectInfo& object = objects.at(i);
         const QString name = ListName + '.' + QString::number(i) + '.';
@@ -895,13 +889,10 @@ void Tracking::publishTrackedObjectsSnapshot(bool force)
         values.insert(name + "MissedFrames", object.missedFrames);
         values.insert(name + "LastSeenAt", object.lastSeenAtMs);
     }
-    values.insert(ListName + ".Count", objects.size());
     const QString telemetryPrefix = QString("Tracking.%1.").arg(ID);
     for (auto it = realtime.cbegin(); it != realtime.cend(); ++it)
         values.insert(telemetryPrefix + it.key(), it.value());
-    variables.updateBatchScoped(ProjectName, values,
-                                VariableManager::Persistence::Runtime);
-    publishedObjectCount = objects.size();
+    VariableManager::instance().publishTrackingSnapshot(ProjectName, ListName, objects, values);
     lastPublicationTimer.restart();
 
     const qint64 durationUs = publishDuration.nsecsElapsed() / 1000;

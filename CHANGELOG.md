@@ -14,6 +14,9 @@ semantic versioning after the first governed public release.
 
 ### Fixed
 
+- Tracking retires old runtime rows in one transaction with the new list
+  count. Clearing the list preserves stored operator settings.
+
 - Tracking uses linear temporary storage for global matching and avoids
   processing a square table of dummy objects when the scene changes quickly.
 

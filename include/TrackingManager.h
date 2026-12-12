@@ -322,7 +322,6 @@ private:
     void publishTrackedObjectsSnapshot(bool force = true);
     QVariantMap realtimeSnapshotLocked(qint64 nowMonotonicMs) const;
     void emitRejectedFrames(const QVector<PendingFrame>& frames, const QString& reason);
-    int publishedObjectCount = 0;
 
 };
 

@@ -38,6 +38,7 @@ private slots:
     void globalAssignmentIsIndependentOfDetectionOrder();
     void unbalancedFramesPreserveTheMatchingUidAndClaim();
     void invalidAndExcessiveCostPairsRemainUnmatched();
+    void clearingTracksPublishesOneConsistentChange();
     void labelJitterPreservesUidAndUsesTypeHysteresis();
     void missedFramesExpireOnlyUnclaimedTracks();
     void staleRecoveryDropsUnclaimedGhosts();
@@ -800,6 +801,42 @@ void TrackingClaimTest::invalidAndExcessiveCostPairsRemainUnmatched()
     QCOMPARE(snapshot.at(1).missedFrames, 1);
     QCOMPARE(snapshot.at(2).center.x(), 2.0f);
     QCOMPARE(snapshot.at(3).center.x(), 200.0f);
+}
+
+void TrackingClaimTest::clearingTracksPublishesOneConsistentChange()
+{
+    Tracking tracking;
+    tracking.ProjectName = "tracking_shrink_test";
+    tracking.ListName = "#Objects";
+    tracking.minConfirmationHits = 1;
+    auto& vars = VariableManager::instance();
+    const auto project = tracking.ProjectName;
+    QVector<ObjectInfo> frame;
+    for (int i = 0; i < 16; ++i)
+        frame.append(ObjectInfo(-1, 1, QVector3D(i * 20, 0, 0), 5, 5, 0));
+    tracking.UpdateTrackedObjects(frame, tracking.ListName);
+    QCOMPARE(vars.getVarScoped(project, "Objects.Count").toInt(), 16);
+    vars.updateVarScoped(project, "Objects.1.OperatorNote", "saved");
+    vars.updateVarScoped(project, "ObjectsBackup.10.X", 99, VariableManager::Persistence::Runtime);
+    vars.updateVarScoped(project + "2", "Objects.10.X", 42, VariableManager::Persistence::Runtime);
+    QObject receiver;
+    int notifications = 0;
+    int countAtRemoval = -1;
+    connect(&vars, &VariableManager::varsRemoved, &receiver, [&](const QStringList&) {
+        ++notifications;
+        countAtRemoval = vars.getVarScoped(project, "Objects.Count").toInt();
+    });
+    tracking.ClearTrackedObjects();
+    QCOMPARE(notifications, 1);
+    QCOMPARE(countAtRemoval, 0);
+    QVERIFY(!vars.getVarScoped(project, "Objects.0.X").isValid());
+    QVERIFY(!vars.getVarScoped(project, "Objects.10.X").isValid());
+    QCOMPARE(vars.getVarScoped(project, "Objects.1.OperatorNote").toString(), QString("saved"));
+    QCOMPARE(vars.getVarScoped(project, "ObjectsBackup.10.X").toInt(), 99);
+    QCOMPARE(vars.getVarScoped(project + "2", "Objects.10.X").toInt(), 42);
+    vars.clearRuntimeScoped(project);
+    vars.clearRuntimeScoped(project + "2");
+    vars.removeVar(project);
 }
 
 void TrackingClaimTest::labelJitterPreservesUidAndUsesTypeHysteresis()

@@ -25,6 +25,8 @@ When a running program deletes a variable, its value disappears from the Variabl
 
 When the interface is busy, the Variables tree and G-Script completion list merge repeated worker updates by key. They display the latest state when the interface catches up. Programs and other runtime readers still see each committed batch immediately.
 
+Tracking publishes indexed values, the object snapshot and the new count together. When multiple objects leave at once, one removal batch retires the old runtime rows. Persistent operator settings and other projects are preserved.
+
 ## Atomic batch updates
 
 Related values are written with `updateBatchScoped`. The complete batch holds the write lock only once, and a reader calling `snapshot()` observes either the state before or the state after the batch, never a partially updated state.

@@ -296,7 +296,8 @@ QString VariableManager::normalizeKey(const QString& key)
 {
     QString result = key.trimmed();
     result.remove('#');
-    result.remove(QRegularExpression(QStringLiteral("\\s+")));
+    static const QRegularExpression whitespace(QStringLiteral("\\s+"));
+    result.remove(whitespace);
     while (result.contains(QStringLiteral("..")))
         result.replace(QStringLiteral(".."), QStringLiteral("."));
     while (result.startsWith('.'))
@@ -648,6 +649,60 @@ void VariableManager::updateObjectSnapshot(const QString& scope,
         return;
     QWriteLocker locker(&m_objectLock);
     m_objectSnapshots.insert(key, objects);
+}
+
+void VariableManager::publishTrackingSnapshot(const QString& scope, const QString& listName,
+                                              const QVector<ObjectInfo>& objects,
+                                              const QHash<QString, QVariant>& fields)
+{
+    const QString root = scopedKey(scope, listName);
+    if (normalizeKey(scope).isEmpty() || normalizeKey(listName).isEmpty())
+        return;
+    const QString prefix = root + '.';
+    QHash<QString, QVariant> values;
+    values.reserve(fields.size() + 1);
+    for (auto it = fields.cbegin(); it != fields.cend(); ++it)
+        values.insert(scopedKey(scope, it.key()), normalizeInputValue(it.value()));
+    values.insert(prefix + "Count", objects.size());
+
+    QStringList removed;
+    {
+        // Commit the indexed variables, count and object fallback together.
+        // Always acquire data before objects. No callbacks run under either lock.
+        QWriteLocker data(&m_dataLock);
+        QWriteLocker snapshots(&m_objectLock);
+        auto& previous = m_objectSnapshots[root];
+        if (objects.size() < previous.size()) {
+            // Scan only once when many tracks leave the scene in one frame.
+            for (auto it = m_runtimeKeys.begin(); it != m_runtimeKeys.end();) {
+                if (it->startsWith(prefix)) {
+                    const auto end = it->indexOf('.', prefix.size());
+                    const auto token = it->mid(prefix.size(), end < 0 ? -1 : end - prefix.size());
+                    bool ok = false;
+                    const int index = token.toInt(&ok);
+                    if (ok && index >= objects.size() && index < previous.size() &&
+                        token == QString::number(index)) {
+                        removed.append(*it);
+                        m_data.remove(*it);
+                        it = m_runtimeKeys.erase(it);
+                        continue;
+                    }
+                }
+                ++it;
+            }
+        }
+        previous = objects;
+        for (auto it = values.cbegin(); it != values.cend(); ++it) {
+            m_data.insert(it.key(), it.value());
+            m_runtimeKeys.insert(it.key());
+        }
+    }
+    if (!removed.isEmpty()) {
+        emit varsRemoved(removed);
+        for (const auto& key : std::as_const(removed))
+            emit varRemoved(key);
+    }
+    emit varsUpdated(values);
 }
 
 void VariableManager::removeObjectSnapshot(const QString& scope,

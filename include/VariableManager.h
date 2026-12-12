@@ -81,6 +81,9 @@ public:
     void updateObjectSnapshot(const QString& scope, const QString& listName,
                               const QVector<ObjectInfo>& objects);
     void removeObjectSnapshot(const QString& scope, const QString& listName);
+    void publishTrackingSnapshot(const QString& scope, const QString& listName,
+                                 const QVector<ObjectInfo>& objects,
+                                 const QHash<QString, QVariant>& fields);
 
     QHash<QString, QVariant> snapshot(bool includeRuntime = true) const;
     QStringList keys(const QString& scope = QString(),
