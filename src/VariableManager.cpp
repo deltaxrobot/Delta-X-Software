@@ -110,7 +110,8 @@ bool encodeForSettings(const QVariant& input, QVariant& output, QString& typeTag
     if (typeId == qMetaTypeId<QTransform>()) {
         const QTransform value = input.value<QTransform>();
         QStringList coefficients;
-        if (value.isAffine() && value.m33() == 1.0) {
+        // isAffine() uses a tolerance. Only omit exactly zero perspective terms.
+        if (value.m13() == 0.0 && value.m23() == 0.0 && value.m33() == 1.0) {
             for (const auto coefficient : {value.m11(), value.m12(), value.m21(),
                                            value.m22(), value.m31(), value.m32()})
                 coefficients << QString::number(coefficient, 'g', 17);

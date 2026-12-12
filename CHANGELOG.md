@@ -14,6 +14,10 @@ semantic versioning after the first governed public release.
 
 ### Fixed
 
+- Project saves preserve small perspective coefficients and measured
+  calibration points. Derived OpenCV matrices and calculated mapping
+  statistics are kept in memory.
+
 - The Program terminal limits messages without line breaks and releases
   project references when tabs close.
 

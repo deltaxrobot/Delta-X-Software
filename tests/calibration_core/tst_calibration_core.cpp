@@ -121,6 +121,21 @@ void CalibrationCoreTest::cloudMappingIsExactAndDeterministic()
     QVERIFY(first.isValid);
     QCOMPARE(first.averageError, second.averageError);
     QCOMPARE(first.maxError, second.maxError);
+
+    const QString key = "CalibrationCoreTest.CloudMapping";
+    auto& vars = VariableManager::instance();
+    QVERIFY(mapper.exportToVariableManager(key));
+    QVERIFY(vars.containsFullKey(key + "_stats"));
+    QVERIFY(!vars.snapshot(false).contains(key + "_stats"));
+    QVERIFY(vars.saveToQSettings());
+    vars.removeVar("CalibrationCoreTest");
+    vars.loadFromQSettings();
+    QVERIFY(!vars.containsFullKey(key + "_stats"));
+    CloudPointMapper restored;
+    QVERIFY(restored.importFromVariableManager(key));
+    QCOMPARE(restored.getPointCount(), mapper.getPointCount());
+    QCOMPARE(restored.transformImageToReal(QVector3D(50, 50, 0), CloudPointMapper::LINEAR).transformedPoint,
+             QVector3D(50, 50, 0));
 }
 
 void CalibrationCoreTest::cloudImportIsTransactional()

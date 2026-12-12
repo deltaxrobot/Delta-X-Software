@@ -276,7 +276,16 @@ private slots:
         QCOMPARE(inputs.value("references").toList().size(), 4);
         QVERIFY(!inputs.contains("verification"));
         QCOMPARE(vars.getVarScoped(Project, "detect0.Calibration.Mapping.PointCount").toInt(), 4);
-        QVERIFY(vars.getVarScoped(Project, "PerspectiveTransform").isValid());
+        const auto transform = vars.getVarScoped(Project, "PerspectiveTransform").value<QTransform>();
+        QVERIFY(!transform.isIdentity());
+        QVERIFY(vars.containsFullKeyScoped(Project, "PerspectiveMatrix"));
+        QVERIFY(!vars.snapshot(false).contains(Project + ".PerspectiveMatrix"));
+        QVERIFY(vars.saveToQSettings());
+        vars.removeVarScoped(Project);
+        vars.loadFromQSettings();
+        QCOMPARE(vars.getVarScoped(Project, "PerspectiveTransform").value<QTransform>(), transform);
+        QCOMPARE(vars.getVarScoped(Project, Source + ".MappingInputs").toMap(), inputs);
+        QVERIFY(!vars.containsFullKeyScoped(Project, "PerspectiveMatrix"));
     }
 
     void similarityUsesTwoPairsAndTheFlip()

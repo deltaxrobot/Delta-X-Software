@@ -19,6 +19,8 @@
 | `Persistent` | Calibration, setpoints, COM ports, matrices, recipes | Yes |
 | `Runtime` | Current robot pose, tracks, UIDs, claims, frame state | No |
 
+The saved XY transform and measured reference pairs restore planar calibration. The OpenCV matrix and point mapping statistics are runtime values. The interpolated mapping profile is saved as JSON.
+
 High-frequency runtime data therefore does not grow the configuration file or restore stale tracks after the application restarts.
 
 When a running program deletes a variable, its value disappears from the Variables tree. Empty folders disappear as well. A folder stays visible while it contains another variable or has a value of its own.

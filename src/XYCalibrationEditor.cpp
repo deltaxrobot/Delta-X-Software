@@ -834,7 +834,9 @@ void XYCalibrationEditor::apply()
                                  t.m32(), t.m13(), t.m23(), t.m33()};
         for (int i = 0; i < 9; ++i)
             matrix.at<double>(i / 3, i % 3) = cells[i];
-        values.insert("PerspectiveMatrix", QVariant::fromValue(matrix));
+        // PerspectiveTransform and the measured pairs are the durable values.
+        vars.updateVarScoped(m_host.project(), "PerspectiveMatrix", QVariant::fromValue(matrix),
+                             VariableManager::Persistence::Runtime);
     }
     vars.updateBatchScoped(m_host.project(), values);
     vars.scheduleSave();

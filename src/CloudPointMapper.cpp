@@ -839,8 +839,10 @@ bool CloudPointMapper::exportToVariableManager(const QString& variableName) cons
         return false;
     const QString json = QString::fromUtf8(QJsonDocument(mappingToJson()).toJson(QJsonDocument::Compact));
     VariableManager::instance().updateVar(variableName + QStringLiteral("_mapping"), json);
-    VariableManager::instance().updateVar(variableName + QStringLiteral("_stats"),
-                                          QVariant::fromValue(m_currentStats));
+    // Statistics are rebuilt from the saved mapping when it is imported.
+    VariableManager::instance().updateBatchAbsolute(
+        {{variableName + QStringLiteral("_stats"), QVariant::fromValue(m_currentStats)}},
+        VariableManager::Persistence::Runtime);
     return true;
 }
 
