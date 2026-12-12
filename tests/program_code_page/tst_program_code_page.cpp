@@ -3,6 +3,7 @@
 #include "ui_ProgramCodePage.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileSystemModel>
 #include <QLayout>
 #include <QTemporaryDir>
@@ -43,6 +44,8 @@ class ProgramCodePageTest : public QObject
     void explorerGoesUpOneFolder();
     void explorerStopsAtTheTop();
     void explorerRefreshShowsTheTypedFolder();
+    void newProgramNeverReplacesAnExistingFile();
+    void newProgramRejectsInvalidDestinations();
     void terminalAppendsText();
     void terminalClearsPastTwoHundredLines();
 };
@@ -143,6 +146,51 @@ void ProgramCodePageTest::explorerRefreshShowsTheTypedFolder()
     f.page.refreshFolder();
 
     QCOMPARE(rootPath(f, model), QDir::cleanPath(dir.filePath("b")));
+}
+
+void ProgramCodePageTest::newProgramNeverReplacesAnExistingFile()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QVERIFY(QDir(dir.path()).mkdir("programs"));
+    Fixture f;
+    QFileSystemModel model;
+    model.setRootPath(dir.path());
+    f.page.ui->tvGcodeExplorer->setModel(&model);
+    f.page.showFolder(dir.path());
+    f.page.ui->tvGcodeExplorer->setCurrentIndex(model.index(dir.filePath("programs")));
+    QString error;
+    QVERIFY2(f.page.createProgramFile("cell.gcode", error), qPrintable(error));
+    QFile file(dir.filePath("programs/cell.gcode"));
+    QVERIFY(file.open(QIODevice::ReadWrite | QIODevice::Text));
+    QCOMPARE(file.readAll(), QByteArray("G28\n"));
+    QVERIFY(file.write("#Speed = 123\n") > 0);
+    file.close();
+
+    QVERIFY(!f.page.createProgramFile(" cell.gcode ", error));
+    QVERIFY(!error.isEmpty());
+    QVERIFY(file.open(QIODevice::ReadOnly | QIODevice::Text));
+    QCOMPARE(file.readAll(), QByteArray("G28\n#Speed = 123\n"));
+}
+
+void ProgramCodePageTest::newProgramRejectsInvalidDestinations()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Fixture f;
+    QString error;
+    f.page.ui->leGcodeExplorer->setText(dir.filePath("missing"));
+    QVERIFY(!f.page.createProgramFile("cell.gcode", error));
+    QVERIFY(!error.isEmpty());
+    f.page.ui->leGcodeExplorer->setText(dir.path());
+    for (const auto* name : {" ", ".", "..", "../cell.gcode", "sub\\file", "C:file"})
+    {
+        QVERIFY(!f.page.createProgramFile(name, error));
+        QVERIFY(!error.isEmpty());
+    }
+    QVERIFY(f.page.createProgramFile("cell.gcode", error));
+    QVERIFY(error.isEmpty());
+    QVERIFY(QFileInfo::exists(dir.filePath("cell.gcode")));
 }
 
 void ProgramCodePageTest::terminalAppendsText()

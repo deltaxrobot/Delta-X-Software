@@ -7,14 +7,14 @@
       "files": [
         "src/RobotWindow*.cpp"
       ],
-      "maxLines": 15329
+      "maxLines": 15290
     },
     {
       "name": "RobotWindow header",
       "files": [
         "include/RobotWindow.h"
       ],
-      "maxLines": 915
+      "maxLines": 914
     },
     {
       "name": "RobotWindow form",

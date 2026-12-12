@@ -28,6 +28,7 @@ class ProgramCodePage : public QObject
     void showFolder(const QString& path);
     void showParentFolder();
     void refreshFolder();
+    bool createProgramFile(const QString& name, QString& error);
 
     // Appends text to the terminal panel. The panel is cleared once it holds
     // more than 200 lines, so a chatty device cannot grow it without limit.

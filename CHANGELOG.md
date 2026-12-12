@@ -14,6 +14,9 @@ semantic versioning after the first governed public release.
 
 ### Fixed
 
+- Creating a G-Script file in the explorer preserves existing programs and
+  reports invalid names and write failures.
+
 - The Variables tree and G-Script suggestions coalesce repeated worker updates
   while the interface is busy, reducing memory use during telemetry bursts.
 

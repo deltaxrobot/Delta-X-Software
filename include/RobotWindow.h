@@ -360,7 +360,6 @@ public slots:
     void LoadGcode(QString filePath);
     void SelectGcodeExplorer();
     void CreateNewGcodeFile();
-    QString SaveGcodeFile(QString fileName, QString content);
     void DeleteGcodeFile();
     void ChangeSelectedEditorThread(int id);
 

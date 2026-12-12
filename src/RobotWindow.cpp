@@ -3453,54 +3453,15 @@ void RobotWindow::SelectGcodeExplorer()
 
 void RobotWindow::CreateNewGcodeFile()
 {
-    const QString fileName = QInputDialog::getText(nullptr,
-                                                   tr("Enter the file name you want to create"),
-                                                   tr("Gcode file name:"),
-                                                   QLineEdit::Normal,
-                                                   QString(),
-                                                   nullptr,
-                                                   Qt::Dialog | Qt::MSWindowsFixedSizeDialogHint);
-
-    // L?y du?ng d?n d?n thu m?c dang ch?n tr�n dir view
-
-    if (fileName == "")
+    bool accepted = false;
+    const QString name = QInputDialog::getText(this, tr("New G-Script file"), tr("File name"),
+                                               QLineEdit::Normal, QString(), &accepted);
+    if (!accepted)
         return;
 
-    QString content = "G28\n";
-
-    SaveGcodeFile(fileName, content);
-}
-
-QString RobotWindow::SaveGcodeFile(QString fileName, QString content)
-{
-    fileName = fileName.trimmed();
-    if (fileName.isEmpty())
-        return QString();
-
-    QModelIndex index = m_programCodePage->ui->tvGcodeExplorer->currentIndex();
-    QString path = explorerModel.filePath(index);
-
-    if (path == "")
-    {
-        path = m_programCodePage->ui->leGcodeExplorer->text();
-    }
-    else
-    {
-        QFileInfo fileInfo(path);
-        if (fileInfo.isFile())
-            path = fileInfo.absolutePath();
-    }
-
-    // T?o d?i tu?ng QFile d? t?o file m?i v� m? file d? vi?t d? li?u v�o
-    QFile file(path + QString("/") + fileName);
-    if (file.open(QIODevice::WriteOnly | QIODevice::Text))
-    {
-        QTextStream out(&file);
-        out << content;
-        file.close();
-        return QFileInfo(file).absoluteFilePath();
-    }
-    return QString();
+    QString error;
+    if (!m_programCodePage->createProgramFile(name, error))
+        QMessageBox::warning(this, tr("New G-Script file"), error);
 }
 
 void RobotWindow::DeleteGcodeFile()

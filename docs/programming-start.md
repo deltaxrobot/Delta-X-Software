@@ -21,6 +21,8 @@ so the assertion should fail. Inspect **Problems**, the worker state and
 `GScript.thread0.LastError` (substitute the actual worker ID). This is a
 way to learn how faults look without involving hardware.
 
+When creating a file from the program explorer, select a folder and enter a file name. If the name already exists, choose another name. The existing file is preserved.
+
 ## What do you want to do next?
 
 | Task | Read or try |
