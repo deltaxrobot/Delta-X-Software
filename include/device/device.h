@@ -88,7 +88,7 @@ private:
     QString confirmRequest;
     QString confirmResponse;
     QString feedback;
-    QString rxBuffer; // line buffer for partial reads (serial/socket)
+    QByteArray rxBuffer; // line buffer for partial reads (serial/socket)
     // Socket endpoint
     QString hostName;
     int tcpPort = 0;

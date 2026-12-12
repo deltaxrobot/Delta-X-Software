@@ -14,6 +14,9 @@ semantic versioning after the first governed public release.
 
 ### Fixed
 
+- Serial and TCP device connections close with a diagnostic if a single
+  reply exceeds 64 KiB before its line feed.
+
 - The Variables tree removes deleted values and empty folders during operation.
 
 - Closing a Vision image view releases its scene and final frame. Reopening

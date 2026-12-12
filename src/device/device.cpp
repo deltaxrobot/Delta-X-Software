@@ -3,6 +3,8 @@
 #include <QRegularExpression>
 
 namespace {
+constexpr qsizetype maxReplyBytes = 64 * 1024;
+
 QString tcpAddressPart(const QString& address)
 {
     QString endpoint = address.trimmed();
@@ -82,6 +84,7 @@ void Device::Connect()
     if (looksLikeSocket) {
         if (tcpSocket == nullptr) {
             tcpSocket = new QTcpSocket(this);
+            tcpSocket->setReadBufferSize(maxReplyBytes + 1);
             connect(tcpSocket, &QTcpSocket::disconnected, this, [this]() {
                 closeTransport(tr("TCP connection lost"));
             });
@@ -179,6 +182,7 @@ void Device::Connect()
 
 void Device::watchSerialErrors()
 {
+    serialPort->setReadBufferSize(maxReplyBytes + 1);
     connect(serialPort, &QSerialPort::errorOccurred, this, [this](QSerialPort::SerialPortError error) {
         if (error == QSerialPort::ResourceError || error == QSerialPort::DeviceNotFoundError ||
             error == QSerialPort::PermissionError || error == QSerialPort::ReadError ||
@@ -257,7 +261,7 @@ QString Device::GetResponse(int timeout_ms) {
     timer.start();
     while (timer.elapsed() < timeout_ms) {
         dev->waitForReadyRead(1);
-        if (dev->canReadLine()) {
+        if (dev->canReadLine() || dev->bytesAvailable() > maxReplyBytes) {
             break;
         }
     }
@@ -286,18 +290,23 @@ void Device::ReadData()
         return;
     QIODevice* dev = activeIODevice();
     if (!dev) return;
-    QByteArray chunk = dev->readAll();
-    if (chunk.isEmpty()) return;
-
-    rxBuffer.append(QString::fromLocal8Bit(chunk));
-
-    int idx = -1;
-    while ((idx = rxBuffer.indexOf('\n')) != -1) {
-        QString line = rxBuffer.left(idx);
-        rxBuffer.remove(0, idx + 1);
-        line.replace("\r", "");
-        if (line.isEmpty()) continue;
-        deliverLine(line);
+    const QByteArray chunk = dev->readAll();
+    qsizetype start = 0;
+    while (start < chunk.size() && IsOpen()) {
+        const auto newline = chunk.indexOf('\n', start);
+        const auto length = (newline < 0 ? chunk.size() : newline) - start;
+        if (rxBuffer.size() + length > maxReplyBytes) {
+            closeTransport(tr("Device reply exceeds 64 KiB"));
+            return;
+        }
+        rxBuffer.append(chunk.constData() + start, length);
+        if (newline < 0)
+            return;
+        const auto line = QString::fromLocal8Bit(rxBuffer).remove('\r');
+        rxBuffer.clear();
+        if (!line.isEmpty())
+            deliverLine(line);
+        start = newline + 1;
     }
 }
 
@@ -310,7 +319,12 @@ void Device::deliverLine(const QString& line)
 QString Device::ReadLine(){
     QIODevice* dev = activeIODevice();
     if (!dev) return QString();
-    QString data = QString(dev->readAll());
+    const auto bytes = dev->readAll();
+    if (bytes.size() > maxReplyBytes && !bytes.contains('\n')) {
+        closeTransport(tr("Device reply exceeds 64 KiB"));
+        return {};
+    }
+    const QString data = QString::fromUtf8(bytes);
     QStringList lines = data.split("\n");
     foreach(QString line, lines)
     {

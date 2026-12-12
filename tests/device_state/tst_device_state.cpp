@@ -98,6 +98,7 @@ private slots:
     void sameChannelOnTwoConveyorsDoesNotMixSamples();
     void builtInEncoderStaysSeparateFromHubChannelOne();
     void tcpPeerLossPublishesClosedAndReconnectClearsPartialLine();
+    void oversizedPartialReplyClosesTransportAndReconnectsCleanly();
     void serialBaudrateReachesEachDeviceType();
     void deltaX2SyncKeepsRotationAndFeedrate();
     void deltaX2SyncTargetsTheFirmwareArrivalTime();
@@ -644,6 +645,35 @@ void DeviceStateTest::tcpPeerLossPublishesClosedAndReconnectClearsPartialLine()
     server.nextPendingConnection()->write("Ok\n");
     QTRY_COMPARE(replies.size(), 2);
     QCOMPARE(replies.last().at(1).toString(), QString("Ok"));
+}
+
+void DeviceStateTest::oversizedPartialReplyClosesTransportAndReconnectsCleanly()
+{
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost));
+    const auto address = QString("127.0.0.1:%1").arg(server.serverPort());
+    Device device("", 115200, "", "", false);
+    QSignalSpy closed(&device, &Device::transportClosed);
+    QSignalSpy lines(&device, &Device::receivedMsg);
+    device.OpenAtAddress(address);
+    QTRY_VERIFY(server.hasPendingConnections());
+    auto* peer = server.nextPendingConnection();
+    const QByteArray halfLine(32 * 1024, 'x');
+    peer->write(halfLine + halfLine + "\n");
+    QTRY_COMPARE(lines.size(), 1);
+    QCOMPARE(lines.at(0).at(1).toString().size(), 64 * 1024);
+    peer->write("ready\r\n" + halfLine);
+    QTRY_COMPARE(lines.size(), 2);
+    QCOMPARE(lines.last().at(1).toString(), QString("ready"));
+    peer->write(halfLine + "x");
+    QTRY_COMPARE(closed.size(), 1);
+    QVERIFY(!device.IsOpen());
+    QCOMPARE(lines.size(), 2);
+    device.OpenAtAddress(address);
+    QTRY_VERIFY(server.hasPendingConnections());
+    server.nextPendingConnection()->write("Ok\n");
+    QTRY_COMPARE(lines.size(), 3);
+    QCOMPARE(lines.last().at(1).toString(), QString("Ok"));
 }
 
 void DeviceStateTest::serialBaudrateReachesEachDeviceType()
