@@ -16,8 +16,18 @@ ExternalDevicePage::ExternalDevicePage(QWidget* tab)
 
 ExternalDevicePage::~ExternalDevicePage() = default;
 
+void ExternalDevicePage::appendReceivedSample(const QString& text)
+{
+    if (text.isEmpty() || (m_lastSample.isValid() && m_lastSample.elapsed() < 500))
+        return;
+    m_lastSample.start();
+    appendReceived(text);
+}
+
 void ExternalDevicePage::appendReceived(QString text)
 {
+    if (text.isEmpty())
+        return;
     QString lastText = ui->teReceiveFromMCU->toPlainText();
     if (lastText.split('\n').count() > 50)
         lastText = "";

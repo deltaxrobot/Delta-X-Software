@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QObject>
 #include <QString>
 #include <memory>
@@ -20,6 +21,7 @@ class ExternalDevicePage : public QObject
     ~ExternalDevicePage() override;
 
     const std::unique_ptr<Ui::ExternalDevicePage> ui;
+    void appendReceivedSample(const QString& text);
 
   public slots:
     // Adds text received from the device. The view is cleared once it holds
@@ -30,4 +32,7 @@ class ExternalDevicePage : public QObject
     // Return was pressed in the transmit field. The field is cleared after
     // the signal has been handled.
     void textEntered(const QString& text);
+
+  private:
+    QElapsedTimer m_lastSample;
 };

@@ -6076,17 +6076,8 @@ void RobotWindow::GetDeviceResponse(QString idName, QString response)
     VariableManager::instance().updateBatchScoped(
         ProjectName, responseState, VariableManager::Persistence::Runtime);
 
-    static QTime previousEncoderUITime = QTime::currentTime();
-    int timeDiff = previousEncoderUITime.msecsTo(QTime::currentTime());
-    if (timeDiff < 500)
-        return;
-    previousEncoderUITime = QTime::currentTime();
-
     if (idName.contains("device"))
-    {
-        m_externalDevicePage->appendReceived(response);
-    }
-
+        m_externalDevicePage->appendReceivedSample(response);
 }
 
 void RobotWindow::UpdateVarToView(QString fullKey, QVariant value)

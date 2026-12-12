@@ -31,6 +31,7 @@ class DevicePagesTest : public QObject
     void externalDeviceFormKeepsNames();
     void externalDeviceSendsAndClearsTheField();
     void externalDeviceShowsReceivedLines();
+    void externalDeviceSamplesIndependentlyForEachProject();
     void encoderFormKeepsNamesAndMargins();
     void encoderShowsControlsForItsType_data();
     void encoderShowsControlsForItsType();
@@ -135,6 +136,21 @@ void DevicePagesTest::externalDeviceShowsReceivedLines()
     QVERIFY(view->toPlainText().startsWith("first\n"));
     page.appendReceived("fresh");
     QCOMPARE(view->toPlainText(), QString("fresh\n"));
+}
+
+void DevicePagesTest::externalDeviceSamplesIndependentlyForEachProject()
+{
+    QWidget firstTab, secondTab;
+    ExternalDevicePage first(&firstTab), second(&secondTab);
+    first.appendReceivedSample({});
+    first.appendReceivedSample("first reply");
+    first.appendReceivedSample("busy");
+    second.appendReceivedSample("another project");
+    QCOMPARE(first.ui->teReceiveFromMCU->toPlainText(), QString("first reply\n"));
+    QCOMPARE(second.ui->teReceiveFromMCU->toPlainText(), QString("another project\n"));
+    QTest::qWait(510);
+    first.appendReceivedSample("next reply");
+    QCOMPARE(first.ui->teReceiveFromMCU->toPlainText(), QString("first reply\nnext reply\n"));
 }
 
 void DevicePagesTest::encoderFormKeepsNamesAndMargins()

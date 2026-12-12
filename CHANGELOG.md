@@ -14,6 +14,9 @@ semantic versioning after the first governed public release.
 
 ### Fixed
 
+- The External Device receive view continues updating across midnight and
+  samples each project independently.
+
 - Serial and TCP device connections close with a diagnostic if a single
   reply exceeds 64 KiB before its line feed.
 

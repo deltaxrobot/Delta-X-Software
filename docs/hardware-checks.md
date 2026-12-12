@@ -36,6 +36,9 @@ Record each check as **Pass**, **Fail** or **Not run**:
 | 6 | X Encoder button mode | X Conveyor board | | |
 | 7 | Vision with a robot | Camera, robot | | |
 
+In **External Device**, the receive view displays the first reply and samples
+later replies at most twice a second per project, including across midnight.
+
 If the Log shows **Device reply exceeds 64 KiB**, the device connection closed
 after receiving more than 65,536 bytes without a line feed. Verify the selected
 port, baud rate and controller protocol before reconnecting. Reconnecting a
