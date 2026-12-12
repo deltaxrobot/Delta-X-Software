@@ -2487,27 +2487,24 @@ void RobotWindow::InitGScriptWorkspace()
     });
 
     VariableManager& variables = VariableManager::instance();
-    auto scheduleCompletionRefresh = [this]() {
-        if (gscriptCompletionRefreshTimer && !gscriptCompletionRefreshTimer->isActive())
-            gscriptCompletionRefreshTimer->start();
-    };
-    connect(&variables, &VariableManager::varAdded, this,
-            [this, scheduleCompletionRefresh](const QString& key, const QVariant&) {
-        if (!gscriptKnownCompletionKeys.contains(key))
-            scheduleCompletionRefresh();
-    });
-    connect(&variables, &VariableManager::varsUpdated, this,
-            [this, scheduleCompletionRefresh](const QHash<QString, QVariant>& values) {
-        for (auto it = values.cbegin(); it != values.cend(); ++it) {
-            if (!gscriptKnownCompletionKeys.contains(it.key())) {
-                scheduleCompletionRefresh();
-                break;
+    connect(&variables, &VariableManager::modelKeysChanged, this,
+            [this](const QStringList& present, const QStringList& removed) {
+        if (!gscriptCompletionRefreshTimer || gscriptCompletionRefreshTimer->isActive())
+            return;
+        const QString root = VariableManager::normalizeKey(ProjectName);
+        const QString prefix = root.isEmpty() ? QString() : root + '.';
+        for (const auto& key : present) {
+            if (key.startsWith(prefix) && !gscriptKnownCompletionKeys.contains(key)) {
+                gscriptCompletionRefreshTimer->start();
+                return;
             }
         }
-    });
-    connect(&variables, &VariableManager::varsRemoved, this,
-            [scheduleCompletionRefresh](const QStringList&) {
-        scheduleCompletionRefresh();
+        for (const auto& key : removed) {
+            if (gscriptKnownCompletionKeys.contains(key)) {
+                gscriptCompletionRefreshTimer->start();
+                return;
+            }
+        }
     });
 
     gscriptRuntimeUiTimer = new QTimer(this);

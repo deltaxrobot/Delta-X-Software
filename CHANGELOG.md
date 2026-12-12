@@ -14,6 +14,9 @@ semantic versioning after the first governed public release.
 
 ### Fixed
 
+- The Variables tree and G-Script suggestions coalesce repeated worker updates
+  while the interface is busy, reducing memory use during telemetry bursts.
+
 - Each device connection limits its waiting queue to 64 requests and rejects
   expired commands before transmission. Timeouts use a monotonic clock.
 

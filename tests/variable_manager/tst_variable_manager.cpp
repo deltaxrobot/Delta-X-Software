@@ -17,6 +17,7 @@ private slots:
     void scopesAreIndependent();
     void treeReleasesRetiredValuesAndKeepsLiveParents();
     void queuedUpdatesCannotResurrectRemovedValues();
+    void busyGuiMergesWorkerBurstsWithoutLosingFinalState();
     void removalRespectsKeyBoundaries();
     void runtimeValuesAreExcludedFromPersistenceSnapshot();
     void compareAndSetRejectsStaleAndRuntimeValues();
@@ -88,6 +89,41 @@ void VariableManagerTest::queuedUpdatesCannotResurrectRemovedValues()
     QCOMPARE(model.item(0)->rowCount(), 1);
     QCOMPARE(model.item(0)->child(0)->text(), QString("sensor"));
     QCOMPARE(model.item(0)->child(0, 1)->text(), QString("2"));
+}
+
+void VariableManagerTest::busyGuiMergesWorkerBurstsWithoutLosingFinalState()
+{
+    auto& vars = VariableManager::instance();
+    QCoreApplication::sendPostedEvents(&vars, QEvent::MetaCall);
+    QStandardItemModel model;
+    vars.addItemModel(&model);
+    QSignalSpy refreshes(&vars, &VariableManager::modelKeysChanged);
+    std::atomic<int> writes{0};
+    QObject receiver;
+    connect(&vars, &VariableManager::varsUpdated, &receiver, [&] { ++writes; }, Qt::DirectConnection);
+    std::async(std::launch::async, [&] {
+        for (int i = 0; i < 2000; ++i)
+            vars.updateBatchScoped(scopeA, {{"sensor", i}, {"transient", i}},
+                                   VariableManager::Persistence::Runtime);
+        vars.removeVarScoped(scopeA, "transient");
+    }).get();
+
+    QCOMPARE(writes.load(), 2000);
+    QCOMPARE(vars.getVarScoped(scopeA, "sensor").toInt(), 1999);
+    QCOMPARE(refreshes.count(), 0);
+    QCOMPARE(model.rowCount(), 0);
+    QCoreApplication::sendPostedEvents(&vars, QEvent::MetaCall);
+    QCOMPARE(refreshes.count(), 1);
+    QCOMPARE(refreshes.first().at(0).toStringList(), QStringList{scopeA + ".sensor"});
+    QCOMPARE(refreshes.first().at(1).toStringList(), QStringList{scopeA + ".transient"});
+    QCOMPARE(model.rowCount(), 1);
+    QCOMPARE(model.item(0)->rowCount(), 1);
+    QCOMPARE(model.item(0)->child(0, 1)->text(), QString("1999"));
+
+    std::async(std::launch::async, [&] { vars.removeVarScoped(scopeA); }).get();
+    QCoreApplication::sendPostedEvents(&vars, QEvent::MetaCall);
+    QCOMPARE(refreshes.count(), 2);
+    QCOMPARE(model.rowCount(), 0);
 }
 
 void VariableManagerTest::scopesAreIndependent()

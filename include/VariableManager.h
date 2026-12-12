@@ -102,8 +102,11 @@ signals:
     void varUpdated(QString key, QVariant value);
     void varsUpdated(QHash<QString, QVariant> values);
     void varsRemoved(QStringList keys);
+    // Presentation only. Worker notifications are merged before delivery on the GUI thread.
+    void modelKeysChanged(const QStringList& present, const QStringList& removed);
 
 private:
+    void scheduleModelRefresh(const QStringList& keys);
     void refreshModelKeys(const QStringList& keys);
     explicit VariableManager(QObject* parent = nullptr);
     Q_DISABLE_COPY_MOVE(VariableManager)
@@ -125,6 +128,7 @@ private:
 
     mutable QReadWriteLock m_modelLock;
     QList<QPointer<QStandardItemModel>> m_itemModels;
+    QSet<QString> m_pendingModelKeys;
 
     QSettings m_settings;
     QTimer* m_saveTimer = nullptr;

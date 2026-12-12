@@ -23,6 +23,8 @@ High-frequency runtime data therefore does not grow the configuration file or re
 
 When a running program deletes a variable, its value disappears from the Variables tree. Empty folders disappear as well. A folder stays visible while it contains another variable or has a value of its own.
 
+When the interface is busy, the Variables tree and G-Script completion list merge repeated worker updates by key. They display the latest state when the interface catches up. Programs and other runtime readers still see each committed batch immediately.
+
 ## Atomic batch updates
 
 Related values are written with `updateBatchScoped`. The complete batch holds the write lock only once, and a reader calling `snapshot()` observes either the state before or the state after the batch, never a partially updated state.

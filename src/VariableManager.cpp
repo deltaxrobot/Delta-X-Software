@@ -274,15 +274,16 @@ VariableManager::VariableManager(QObject* parent)
     qRegisterMetaType<QHash<QString, QVariant>>("QHash<QString,QVariant>");
     m_saveTimer->setSingleShot(true);
     connect(m_saveTimer, &QTimer::timeout, this, &VariableManager::saveToQSettings);
-    // Worker updates may already be obsolete by the time the GUI receives them.
-    // The tree reflects the latest stored value or removal of each notified key.
-    connect(this, &VariableManager::varAdded, this,
-            [this](const QString& key) { refreshModelKeys({key}); });
-    connect(this, &VariableManager::varUpdated, this,
-            [this](const QString& key) { refreshModelKeys({key}); });
+    // Only the key collector runs in the writer's thread. Do not queue a copy
+    // of every batch while the GUI is busy or a project is opening.
+    const auto single = [this](const QString& key) { scheduleModelRefresh({key}); };
+    connect(this, &VariableManager::varAdded, this, single, Qt::DirectConnection);
+    connect(this, &VariableManager::varUpdated, this, single, Qt::DirectConnection);
     connect(this, &VariableManager::varsUpdated, this,
-            [this](const QHash<QString, QVariant>& values) { refreshModelKeys(values.keys()); });
-    connect(this, &VariableManager::varsRemoved, this, &VariableManager::refreshModelKeys);
+            [this](const QHash<QString, QVariant>& values) { scheduleModelRefresh(values.keys()); },
+            Qt::DirectConnection);
+    connect(this, &VariableManager::varsRemoved, this, &VariableManager::scheduleModelRefresh,
+            Qt::DirectConnection);
 }
 
 VariableManager& VariableManager::instance()
@@ -917,6 +918,32 @@ void removeTreeValue(QStandardItemModel& model, const QString& key)
 }
 } // namespace
 
+void VariableManager::scheduleModelRefresh(const QStringList& keys)
+{
+    if (keys.isEmpty())
+        return;
+    if (QThread::currentThread() == thread()) {
+        refreshModelKeys(keys);
+        return;
+    }
+    {
+        QWriteLocker lock(&m_modelLock);
+        const bool scheduled = !m_pendingModelKeys.isEmpty();
+        for (const auto& key : keys)
+            m_pendingModelKeys.insert(key);
+        if (scheduled)
+            return;
+    }
+    QMetaObject::invokeMethod(this, [this] {
+        QSet<QString> pending;
+        {
+            QWriteLocker lock(&m_modelLock);
+            pending.swap(m_pendingModelKeys);
+        }
+        refreshModelKeys(pending.values());
+    }, Qt::QueuedConnection);
+}
+
 void VariableManager::refreshModelKeys(const QStringList& keys)
 {
     QList<QPointer<QStandardItemModel>> models;
@@ -924,17 +951,19 @@ void VariableManager::refreshModelKeys(const QStringList& keys)
         QReadLocker lock(&m_modelLock);
         models = m_itemModels;
     }
-    if (models.isEmpty())
-        return;
+    QStringList removed;
     QHash<QString, QVariant> current;
     {
         QReadLocker lock(&m_dataLock);
         for (const auto& key : keys) {
             const auto it = m_data.constFind(key);
-            if (it != m_data.cend())
+            if (it == m_data.cend())
+                removed.append(key);
+            else
                 current.insert(key, it.value());
         }
     }
+    emit modelKeysChanged(removed.isEmpty() ? keys : current.keys(), removed);
     for (const auto& model : models) {
         if (!model)
             continue;
