@@ -9,6 +9,7 @@
 ProgramCodePage::ProgramCodePage(QWidget* tab) : QObject(tab), ui(std::make_unique<Ui::ProgramCodePage>())
 {
     ui->setupUi(tab);
+    ui->teDebug->document()->setMaximumBlockCount(201);
 }
 
 ProgramCodePage::~ProgramCodePage() = default;
@@ -91,9 +92,14 @@ bool ProgramCodePage::createProgramFile(const QString& name, QString& error)
 
 void ProgramCodePage::appendTerminalText(const QString& text)
 {
-    if (ui->teDebug->document()->blockCount() > 200)
-        ui->teDebug->setText(QString());
+    constexpr qsizetype characterLimit = 64 * 1024;
+    const auto* document = ui->teDebug->document();
+    if (document->blockCount() > 200 || document->characterCount() - 1 + text.size() > characterLimit)
+        ui->teDebug->clear();
+    auto tail = QStringView(text).right(qMin(text.size(), characterLimit));
+    if (!tail.isEmpty() && tail.front().isLowSurrogate())
+        tail = tail.sliced(1);
     ui->teDebug->moveCursor(QTextCursor::End);
-    ui->teDebug->insertPlainText(text);
+    ui->teDebug->insertPlainText(tail.toString());
     ui->teDebug->moveCursor(QTextCursor::End);
 }

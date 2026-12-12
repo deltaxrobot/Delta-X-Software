@@ -48,6 +48,7 @@ class ProgramCodePageTest : public QObject
     void newProgramRejectsInvalidDestinations();
     void terminalAppendsText();
     void terminalClearsPastTwoHundredLines();
+    void terminalBoundsUnterminatedAndOversizedMessages();
 };
 
 void ProgramCodePageTest::formKeepsTheNamesItsUsersLookUp()
@@ -221,6 +222,22 @@ void ProgramCodePageTest::terminalClearsPastTwoHundredLines()
     // Past 200 the panel starts again with the new text only.
     f.page.appendTerminalText("fresh\n");
     QCOMPARE(f.page.ui->teDebug->toPlainText(), QString("fresh\n"));
+}
+
+void ProgramCodePageTest::terminalBoundsUnterminatedAndOversizedMessages()
+{
+    Fixture f;
+    auto* terminal = f.page.ui->teDebug;
+    for (int i = 0; i < 20; ++i)
+        f.page.appendTerminalText(QString(4096, 'a'));
+    QVERIFY(terminal->toPlainText().size() <= 65536);
+    f.page.appendTerminalText(QString(100000, 'b') + "end");
+    QCOMPARE(terminal->toPlainText().size(), 65536);
+    QVERIFY(terminal->toPlainText().endsWith("end"));
+    f.page.appendTerminalText(QString(5000, '\n') + "resumed");
+    QVERIFY(terminal->document()->blockCount() <= 201);
+    QVERIFY(terminal->toPlainText().endsWith("resumed"));
+    QVERIFY(!terminal->document()->isUndoAvailable());
 }
 
 QTEST_MAIN(ProgramCodePageTest)

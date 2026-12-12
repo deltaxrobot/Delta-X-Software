@@ -30,8 +30,7 @@ class ProgramCodePage : public QObject
     void refreshFolder();
     bool createProgramFile(const QString& name, QString& error);
 
-    // Appends text to the terminal panel. The panel is cleared once it holds
-    // more than 200 lines, so a chatty device cannot grow it without limit.
+    // Limit both the line history and unterminated device output.
     void appendTerminalText(const QString& text);
 
     const std::unique_ptr<Ui::ProgramCodePage> ui;

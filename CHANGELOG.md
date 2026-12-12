@@ -14,6 +14,9 @@ semantic versioning after the first governed public release.
 
 ### Fixed
 
+- The Program terminal limits messages without line breaks and releases
+  project references when tabs close.
+
 - Tracking retires old runtime rows in one transaction with the new list
   count. Clearing the list preserves stored operator settings.
 

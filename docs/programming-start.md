@@ -23,6 +23,8 @@ way to learn how faults look without involving hardware.
 
 When creating a file from the program explorer, select a folder and enter a file name. If the name already exists, choose another name. The existing file is preserved.
 
+The Program terminal keeps a short live history. It starts a fresh buffer after 200 lines or when incoming text would exceed 65,536 characters. An oversized message displays its most recent text.
+
 ## What do you want to do next?
 
 | Task | Read or try |

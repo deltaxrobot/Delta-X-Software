@@ -586,7 +586,6 @@ void RobotWindow::InitVariables()
 #endif
 
     // ------- Log and Debug -----
-    Debugs.push_back(m_programCodePage->ui->teDebug);
     QFont debugFont = m_programCodePage->ui->teDebug->document()->defaultFont();
     if (debugFont.pointSize() <= 0)
         debugFont.setPointSize(11);
