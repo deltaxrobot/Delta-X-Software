@@ -9,10 +9,11 @@ INCLUDEPATH += \
 
 SOURCES += \
     $$PWD/tst_variable_manager.cpp \
-    $$PWD/UnityTool_stub.cpp \
+    $$PWD/../../src/UnityTool.cpp \
     $$PWD/../../src/VariableManager.cpp
 
 HEADERS += \
+    $$PWD/../../include/ActivityLog.h \
     $$PWD/../../include/ObjectInfo.h \
     $$PWD/../../include/VariableManager.h
 

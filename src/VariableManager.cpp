@@ -274,12 +274,15 @@ VariableManager::VariableManager(QObject* parent)
     qRegisterMetaType<QHash<QString, QVariant>>("QHash<QString,QVariant>");
     m_saveTimer->setSingleShot(true);
     connect(m_saveTimer, &QTimer::timeout, this, &VariableManager::saveToQSettings);
-    connect(this, &VariableManager::varAdded,
-            this, &VariableManager::UpdateVarToModel);
-    connect(this, &VariableManager::varUpdated,
-            this, &VariableManager::UpdateVarToModel);
-    connect(this, &VariableManager::varsUpdated,
-            this, &VariableManager::UpdateVarsToModels);
+    // Worker updates may already be obsolete by the time the GUI receives them.
+    // The tree reflects the latest stored value or removal of each notified key.
+    connect(this, &VariableManager::varAdded, this,
+            [this](const QString& key) { refreshModelKeys({key}); });
+    connect(this, &VariableManager::varUpdated, this,
+            [this](const QString& key) { refreshModelKeys({key}); });
+    connect(this, &VariableManager::varsUpdated, this,
+            [this](const QHash<QString, QVariant>& values) { refreshModelKeys(values.keys()); });
+    connect(this, &VariableManager::varsRemoved, this, &VariableManager::refreshModelKeys);
 }
 
 VariableManager& VariableManager::instance()
@@ -332,6 +335,7 @@ void VariableManager::addItemModel(QStandardItemModel* model)
         return;
     model->setHorizontalHeaderLabels({QStringLiteral("Name"), QStringLiteral("Value")});
     QWriteLocker locker(&m_modelLock);
+    m_itemModels.removeAll(nullptr);
     for (const QPointer<QStandardItemModel>& existing : std::as_const(m_itemModels)) {
         if (existing == model)
             return;
@@ -880,6 +884,68 @@ void VariableManager::loadFromQSettings()
 QSettings* VariableManager::getSettings()
 {
     return &m_settings;
+}
+
+namespace {
+void removeTreeValue(QStandardItemModel& model, const QString& key)
+{
+    auto* root = model.invisibleRootItem();
+    auto* item = root;
+    for (const auto& part : key.split('.')) {
+        QStandardItem* child = nullptr;
+        for (int row = 0; row < item->rowCount(); ++row) {
+            auto* candidate = item->child(row);
+            if (candidate && candidate->text() == part) {
+                child = candidate;
+                break;
+            }
+        }
+        if (!child)
+            return;
+        item = child;
+    }
+
+    auto* parent = item->parent() ? item->parent() : root;
+    delete parent->takeChild(item->row(), 1);
+    while (!item->hasChildren() && !parent->child(item->row(), 1)) {
+        parent->removeRow(item->row());
+        if (parent == root)
+            break;
+        item = parent;
+        parent = item->parent() ? item->parent() : root;
+    }
+}
+} // namespace
+
+void VariableManager::refreshModelKeys(const QStringList& keys)
+{
+    QList<QPointer<QStandardItemModel>> models;
+    {
+        QReadLocker lock(&m_modelLock);
+        models = m_itemModels;
+    }
+    if (models.isEmpty())
+        return;
+    QHash<QString, QVariant> current;
+    {
+        QReadLocker lock(&m_dataLock);
+        for (const auto& key : keys) {
+            const auto it = m_data.constFind(key);
+            if (it != m_data.cend())
+                current.insert(key, it.value());
+        }
+    }
+    for (const auto& model : models) {
+        if (!model)
+            continue;
+        for (const auto& key : keys) {
+            const auto it = current.constFind(key);
+            if (it == current.cend())
+                removeTreeValue(*model, key);
+            else
+                UnityTool::UpdateVarToModel(model->invisibleRootItem(), key, it.value());
+        }
+    }
 }
 
 void VariableManager::UpdateVarToModel(QString key, QVariant value)

@@ -104,6 +104,7 @@ signals:
     void varsRemoved(QStringList keys);
 
 private:
+    void refreshModelKeys(const QStringList& keys);
     explicit VariableManager(QObject* parent = nullptr);
     Q_DISABLE_COPY_MOVE(VariableManager)
 

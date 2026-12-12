@@ -14,6 +14,8 @@ semantic versioning after the first governed public release.
 
 ### Fixed
 
+- The Variables tree removes deleted values and empty folders during operation.
+
 - Closing a Vision image view releases its scene and final frame. Reopening
   projects repeatedly no longer retains those images in memory.
 

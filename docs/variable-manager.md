@@ -21,6 +21,8 @@
 
 High-frequency runtime data therefore does not grow the configuration file or restore stale tracks after the application restarts.
 
+When a running program deletes a variable, its value disappears from the Variables tree. Empty folders disappear as well. A folder stays visible while it contains another variable or has a value of its own.
+
 ## Atomic batch updates
 
 Related values are written with `updateBatchScoped`. The complete batch holds the write lock only once, and a reader calling `snapshot()` observes either the state before or the state after the batch, never a partially updated state.

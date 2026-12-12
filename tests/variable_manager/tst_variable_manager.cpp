@@ -15,6 +15,8 @@ private slots:
     void init();
     void cleanup();
     void scopesAreIndependent();
+    void treeReleasesRetiredValuesAndKeepsLiveParents();
+    void queuedUpdatesCannotResurrectRemovedValues();
     void removalRespectsKeyBoundaries();
     void runtimeValuesAreExcludedFromPersistenceSnapshot();
     void compareAndSetRejectsStaleAndRuntimeValues();
@@ -44,6 +46,48 @@ void VariableManagerTest::cleanup()
     VariableManager::instance().removeObjectSnapshot(scopeA, "Objects");
     VariableManager::instance().removeObjectSnapshot(scopeB, "Objects");
     VariableManager::instance().saveToQSettings();
+}
+
+void VariableManagerTest::treeReleasesRetiredValuesAndKeepsLiveParents()
+{
+    auto& vars = VariableManager::instance();
+    QStandardItemModel model;
+    vars.addItemModel(&model);
+    vars.updateVarScoped(scopeA, "group.child", 1);
+    vars.updateVarScoped(scopeA, "group", 2);
+    for (int i = 0; i < 100; ++i) {
+        const auto key = QString("group.tmp.%1").arg(i);
+        vars.updateVarScoped(scopeA, key, i, VariableManager::Persistence::Runtime);
+        vars.removeVarScoped(scopeA, key);
+    }
+    auto* scope = model.item(0);
+    QCOMPARE(scope->rowCount(), 1);
+    QCOMPARE(scope->child(0)->rowCount(), 1);
+    QCOMPARE(scope->child(0, 1)->text(), QString("2"));
+    vars.removeVarScoped(scopeA, "group.child");
+    QCOMPARE(scope->child(0)->rowCount(), 0);
+    QCOMPARE(scope->child(0, 1)->text(), QString("2"));
+    vars.updateVarScoped(scopeA, "group.child", 3);
+    vars.removeVarScoped(scopeA);
+    QCOMPARE(model.rowCount(), 0);
+}
+
+void VariableManagerTest::queuedUpdatesCannotResurrectRemovedValues()
+{
+    auto& vars = VariableManager::instance();
+    QStandardItemModel model;
+    vars.addItemModel(&model);
+    std::async(std::launch::async, [&] {
+        vars.updateBatchScoped(scopeA, {{"sensor", 1}, {"transient", 1}});
+        vars.removeVarScoped(scopeA, "sensor");
+    }).get();
+    vars.updateVarScoped(scopeA, "sensor", 2);
+    vars.removeVarScoped(scopeA, "transient");
+    QCoreApplication::sendPostedEvents(&vars, QEvent::MetaCall);
+    QCOMPARE(model.rowCount(), 1);
+    QCOMPARE(model.item(0)->rowCount(), 1);
+    QCOMPARE(model.item(0)->child(0)->text(), QString("sensor"));
+    QCOMPARE(model.item(0)->child(0, 1)->text(), QString("2"));
 }
 
 void VariableManagerTest::scopesAreIndependent()

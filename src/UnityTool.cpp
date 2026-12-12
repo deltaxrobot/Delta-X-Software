@@ -1,6 +1,8 @@
 #include "ActivityLog.h"
 #include <UnityTool.h>
-#include "RobotWindow.h"
+#include <QPolygonF>
+#include <QTransform>
+#include <QVector3D>
 #include <qlist.h>
 #include <QElapsedTimer>
 #include <QFont>
@@ -181,7 +183,10 @@ namespace UnityTool
         bool found = false;
         for (int i = 0; i < parent->rowCount(); ++i) {
             if (parent->child(i)->text() == parts.last()) {
-                parent->child(i, 1)->setText(valueString);
+                if (auto* cell = parent->child(i, 1))
+                    cell->setText(valueString);
+                else
+                    parent->setChild(i, 1, new QStandardItem(valueString));
                 found = true;
                 break;
             }
