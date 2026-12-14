@@ -334,14 +334,14 @@ jobs:
           ref: ${{ inputs.release_tag && format('refs/tags/{0}', inputs.release_tag) || github.ref }}
 
       - name: Download Windows package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: DeltaRobotSoftware-windows-x64
           path: dist
 
       - name: Download macOS package
         if: env.INCLUDE_MACOS == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: DeltaRobotSoftware-macos-arm64
           path: dist
