@@ -4,6 +4,9 @@ $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
 $env:QT_PLUGIN_PATH = $Package
 $env:QT_QPA_PLATFORM = 'windows'
 $env:QT_MEDIA_BACKEND = 'windows'
+foreach ($unused in 'D3Dcompiler_47.dll','vccorlib140.dll') {
+    if (Test-Path (Join-Path $Package $unused)) { throw "Unexpected modern library $unused" }
+}
 $exe = Join-Path $Package 'DeltaRobotSoftware.exe'
 $process = Start-Process $exe -WorkingDirectory $Package -PassThru
 try {
