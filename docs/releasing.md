@@ -7,8 +7,10 @@ artifact is a clean, traceable output; it is not a copy of a developer's
 ## Windows 7 portable preview
 
 The optional Windows 7 job in the release workflow promotes a verified ZIP from
-the Windows 7 portable workflow. Inspect the package and its Windows 7 imports
-first. Tag the verified build commit as `win7-<version>-preview.<run_number>`
+the Windows 7 portable workflow. Run the release workflow with only
+`windows7_run` to inspect the archive digest and compare static imports
+against the Windows 7 SP1 x64 WinExports catalog. The check excludes the
+optional Python installer and assumes that Universal CRT is present. Tag the verified build commit as `win7-<version>-preview.<run_number>`
 and push that tag. Supply the successful run ID and the locally computed ZIP SHA-256 in
 `windows7_run` and `windows7_sha256`. Leave `release_tag` blank. The preview
 has a separate tag and never becomes the latest stable release. See the

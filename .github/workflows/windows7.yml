@@ -6,6 +6,8 @@ on:
     paths-ignore:
       - .github/workflows/release.yml
       - docs/releasing.md
+      - tests/windows7/check_imports.py
+      - .github/workflows/windows7.yml
 permissions:
   contents: read
 jobs:

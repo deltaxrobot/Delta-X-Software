@@ -406,9 +406,41 @@ jobs:
           gh release edit $tag --draft=false --latest
           if ($LASTEXITCODE -ne 0) { throw 'Could not publish the verified release.' }
 
-  windows7-preview:
-    name: Publish verified Windows 7 portable preview
+  windows7-imports:
+    name: Check Windows 7 SP1 x64 static imports
     if: github.event_name == 'workflow_dispatch' && inputs.windows7_run != '' && inputs.release_tag == ''
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: learn-more/winexports
+          ref: dcfa0c6860719931bfba7317b43bcb4eb27fb1bf
+          path: catalog
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: win7-x64
+          run-id: ${{ inputs.windows7_run }}
+          github-token: ${{ github.token }}
+          path: dist
+      - name: Check archive and imported functions
+        run: |
+          set -eu
+          python3 -m pip install pefile==2024.8.26
+          sha256sum dist/*.zip
+          unzip -q dist/*.zip -d package
+          python3 tests/windows7/check_imports.py package catalog/data/exports/nt61_x64
+
+  windows7-preview:
+    needs: windows7-imports
+    name: Publish verified Windows 7 portable preview
+    if: inputs.windows7_sha256 != ''
     runs-on: ubuntu-latest
     permissions:
       actions: read
