@@ -4,6 +4,16 @@ Public releases are produced only by `.github/workflows/release.yml`. A release
 artifact is a clean, traceable output; it is not a copy of a developer's
 `release/`, `plugin/`, or `models/` directory.
 
+## Windows 7 portable preview
+
+The optional Windows 7 job in the release workflow promotes a verified ZIP from
+the Windows 7 portable workflow. Inspect the package and its Windows 7 imports
+first. Tag the verified build commit as `win7-<version>-preview.<run_number>`
+and push that tag. Supply the successful run ID and the locally computed ZIP SHA-256 in
+`windows7_run` and `windows7_sha256`. Leave `release_tag` blank. The preview
+has a separate tag and never becomes the latest stable release. See the
+[compatibility notes](windows7.md) for limitations.
+
 ## Prepare a version
 
 1. Choose a semantic version and update `VERSION.txt`, `version.json`, and the

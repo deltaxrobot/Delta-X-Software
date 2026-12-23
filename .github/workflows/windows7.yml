@@ -3,6 +3,9 @@ on:
   workflow_dispatch:
   push:
     branches: [codex/windows7-x64]
+    paths-ignore:
+      - .github/workflows/release.yml
+      - docs/releasing.md
 permissions:
   contents: read
 jobs:

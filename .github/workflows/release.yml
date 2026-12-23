@@ -3,6 +3,14 @@ name: Release
 on:
   workflow_dispatch:
     inputs:
+      windows7_run:
+        description: Successful Windows 7 portable workflow run ID for a separate preview
+        type: string
+        required: false
+      windows7_sha256:
+        description: Locally verified ZIP SHA-256 for that preview
+        type: string
+        required: false
       release_tag:
         description: Existing version tag to publish (leave blank for package verification only)
         type: string
@@ -20,6 +28,7 @@ concurrency:
 
 jobs:
   windows-release:
+    if: inputs.windows7_run == '' && inputs.windows7_sha256 == ''
     name: Verify and package Windows x64
     runs-on: windows-2022
     env:
@@ -156,6 +165,7 @@ jobs:
           retention-days: 30
 
   macos-release:
+    if: inputs.windows7_run == '' && inputs.windows7_sha256 == ''
     name: Verify and package macOS arm64
     runs-on: macos-15
     env:
@@ -395,3 +405,49 @@ jobs:
           }
           gh release edit $tag --draft=false --latest
           if ($LASTEXITCODE -ne 0) { throw 'Could not publish the verified release.' }
+
+  windows7-preview:
+    name: Publish verified Windows 7 portable preview
+    if: github.event_name == 'workflow_dispatch' && inputs.windows7_run != '' && inputs.release_tag == ''
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify source, smoke test, archive and release digests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.windows7_run }}
+          EXPECTED: ${{ inputs.windows7_sha256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ && "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")
+          jq -e '.path == ".github/workflows/windows7.yml" and .head_branch == "codex/windows7-x64" and .conclusion == "success" and .head_repository.full_name == .repository.full_name' <<< "$run"
+          sha=$(jq -r .head_sha <<< "$run")
+          git merge-base --is-ancestor "$sha" HEAD
+          git diff --exit-code "$sha" HEAD -- src include ui plugin sdk CMakeLists.txt VERSION.txt tools
+          gh run download "$RUN_ID" -n win7-x64 -D dist
+          version=$(tr -d '\r\n' < VERSION.txt)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          name="DeltaRobotSoftware-$version-win7-sp1-x64.zip"
+          tag="win7-$version-preview.$(jq -r .run_number <<< "$run")"
+          [[ "$(git rev-parse "refs/tags/$tag^{commit}")" == "$sha" ]]
+          cd dist
+          echo "$EXPECTED  $name" > "$name.sha256"
+          sha256sum --check "$name.sha256"
+          unzip -p "$name" BUILD-METADATA.json | jq -e --arg sha "$sha" '.gitCommit == $sha and .sourceDirty == false'
+          notes="Experimental portable build for Windows 7 SP1 x64 with Universal C Runtime and Media Foundation. Extract the entire ZIP to a new folder and open DeltaRobotSoftware.exe. Tested for startup on Windows Server 2022. Windows 7 hardware is unverified. Test with devices disconnected. The standard updater is disabled. Local YOLO and industrial camera drivers are outside this preview."
+          gh release create "$tag" --verify-tag --draft --prerelease --title "Delta X Software $version for Windows 7 SP1 x64 (preview)" --notes "$notes" "$name" "$name.sha256"
+          id=$(gh release view "$tag" --json databaseId --jq .databaseId)
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id" > draft.json
+          for file in "$name" "$name.sha256"; do
+            digest=$(sha256sum "$file" | cut -d ' ' -f1)
+            jq -e --arg file "$file" --arg digest "sha256:$digest" 'any(.assets[]; .name == $file and .digest == $digest and .state == "uploaded")' draft.json
+          done
+          gh release edit "$tag" --draft=false --prerelease --latest=false
