@@ -21,7 +21,11 @@ mark when it needs you.
 | 4 Output | Choose where parts go: the program only, or a tracking list for a moving belt | **Read XY** |
 | 5 Run | Start tracking and watch the detected and tracked parts | **Read XY** |
 
-If **Start tracking** cannot start yet, clicking it opens the step that is
+To test without a camera, click **Select source**, choose **Images / video file**
+and click **Open file…**. Cancel keeps the current preview. File input is for
+preview only. To track parts, select a connected camera in the source menu.
+
+For a connected camera, **Go to** opens the step that is
 missing and shows the reason. The same reason appears on the **Run** step with
 a button that takes you to the step to fix.
 

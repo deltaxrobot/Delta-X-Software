@@ -1,6 +1,8 @@
 #include "VisionPage.h"
 
 #include "Object.h"
+#include "VisionWorkflow.h"
+#include <QSignalSpy>
 #include "ui_VisionPage.h"
 
 #include <QGroupBox>
@@ -39,6 +41,7 @@ class VisionPageTest : public QObject
     Q_OBJECT
 
   private slots:
+    void toolbarRoutesOnlyTheDisplayedAction();
     void formKeepsTheNamesItsUsersLookUp();
     void formKeepsTheMargins();
     void groupBoxesShowAndHideTheirFrames();
@@ -48,6 +51,42 @@ class VisionPageTest : public QObject
     void imageInfoShowsSizeAndZoom();
     void closingViewersReleasesTheirLastFrame();
 };
+
+void VisionPageTest::toolbarRoutesOnlyTheDisplayedAction()
+{
+    Fixture f;
+    QSignalSpy sources(&f.page, &VisionPage::selectSourceRequested);
+    QSignalSpy files(f.page.ui->pbLoadTestImage, &QAbstractButton::clicked);
+    QSignalSpy setup(&f.page, &VisionPage::setupStepRequested);
+    QSignalSpy tracking(&f.page, &VisionPage::trackingRequested);
+    VisionWorkflow::State state;
+    using VisionWorkflow::Action;
+    state.action = Action::SelectSource;
+    f.page.triggerToolbarAction(state);
+    QCOMPARE(sources.count(), 1);
+    QCOMPARE(files.count(), 0);
+    state.action = Action::OpenFile;
+    f.page.triggerToolbarAction(state);
+    QCOMPARE(files.count(), 1);
+    state.action = Action::Unavailable;
+    f.page.triggerToolbarAction(state);
+    QCOMPARE(files.count(), 1);
+    QCOMPARE(sources.count(), 1);
+    QCOMPARE(setup.count(), 0);
+    QCOMPARE(tracking.count(), 0);
+    state.action = Action::GoToStep;
+    state.blockedStep = VisionWorkflow::Calibration;
+    f.page.triggerToolbarAction(state);
+    QCOMPARE(setup.count(), 1);
+    QCOMPARE(setup.first().first().toInt(), int(VisionWorkflow::Calibration));
+    state.action = Action::Start;
+    f.page.triggerToolbarAction(state);
+    state.action = Action::Stop;
+    f.page.triggerToolbarAction(state);
+    QCOMPARE(tracking.count(), 2);
+    QVERIFY(tracking.first().first().toBool());
+    QVERIFY(!tracking.last().first().toBool());
+}
 
 void VisionPageTest::formKeepsTheNamesItsUsersLookUp()
 {

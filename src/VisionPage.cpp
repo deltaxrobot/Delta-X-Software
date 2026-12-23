@@ -1,6 +1,7 @@
 #include "VisionPage.h"
 
 #include "Object.h"
+#include "VisionWorkflow.h"
 #include "ui_VisionPage.h"
 
 VisionPage::VisionPage(QWidget* tab) : QObject(tab), ui(std::make_unique<Ui::VisionPage>())
@@ -9,6 +10,29 @@ VisionPage::VisionPage(QWidget* tab) : QObject(tab), ui(std::make_unique<Ui::Vis
 }
 
 VisionPage::~VisionPage() = default;
+
+void VisionPage::triggerToolbarAction(const VisionWorkflow::State& state)
+{
+    using VisionWorkflow::Action;
+    switch (state.action)
+    {
+    case Action::SelectSource:
+        emit selectSourceRequested();
+        break;
+    case Action::OpenFile:
+        ui->pbLoadTestImage->click();
+        break;
+    case Action::GoToStep:
+        emit setupStepRequested(state.blockedStep, state.blocked);
+        break;
+    case Action::Start:
+    case Action::Stop:
+        emit trackingRequested(state.action == Action::Start);
+        break;
+    case Action::Unavailable:
+        break;
+    }
+}
 
 CircleDetectionParameters VisionPage::circleParameters() const
 {

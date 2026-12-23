@@ -17,6 +17,9 @@ semantic versioning after the first governed public release.
 
 ### Fixed
 
+- The Vision toolbar opens the source menu when offline and the file picker
+  for test media. It no longer sends both actions back to the Image step.
+
 - Project saves preserve small perspective coefficients and measured
   calibration points. Derived OpenCV matrices and calculated mapping
   statistics are kept in memory.

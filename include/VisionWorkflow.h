@@ -46,7 +46,12 @@ struct StepState {
     QString summary;
 };
 
+enum class Action { Start, Stop, SelectSource, OpenFile, GoToStep, Unavailable };
+
 struct State {
+    Action action = Action::Unavailable;
+    QString actionLabel;
+    QString actionHint;
     std::array<StepState, StepCount> steps;
     QString blocked;         // why tracking cannot start, empty when it can
     int blockedStep = -1;    // step that removes the block, -1 when no step does

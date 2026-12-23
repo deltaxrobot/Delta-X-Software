@@ -671,6 +671,12 @@ void RobotWindow::refreshVisionSteps()
 {
     if (!m_visionPages || m_visionStepButtons.isEmpty())
         return;
+    const auto action = m_visionState.action;
+    m_detectorTrackingButton->setEnabled(action != VisionWorkflow::Action::Unavailable);
+    m_detectorTrackingButton->setToolTip(m_visionState.actionHint);
+    m_detectorTrackingButton->setText(m_visionState.actionLabel);
+    UiTheme::setControlRole(m_detectorTrackingButton, m_detectorTracking ? QStringLiteral("danger") :
+        action == VisionWorkflow::Action::Start ? QStringLiteral("success") : QStringLiteral("primary"));
     // Re-polishing restyles the widget, so only do it when the role changes.
     const auto setRole = [](QWidget* widget, const QString& role) {
         if (widget->property("statusRole").toString() != role)

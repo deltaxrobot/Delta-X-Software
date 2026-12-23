@@ -65,6 +65,24 @@ private slots:
         QCOMPARE(state.steps[Image].level, Level::Ok);
     }
 
+    void toolbarMatchesSourceAndOwnership()
+    {
+        Inputs in;
+        QCOMPARE(evaluate(in).action, Action::SelectSource);
+        in.sourceReady = true;
+        QCOMPARE(evaluate(in).action, Action::OpenFile);
+        QCOMPARE(evaluate(in).actionLabel, QStringLiteral("Open file…"));
+        in.editsAllowed = false;
+        QCOMPARE(evaluate(in).action, Action::Unavailable);
+        in = ready();
+        QCOMPARE(evaluate(in).action, Action::Start);
+        in.calibrated = false;
+        QCOMPARE(evaluate(in).action, Action::GoToStep);
+        in.editsAllowed = false;
+        in.tracking = true;
+        QCOMPARE(evaluate(in).action, Action::Stop);
+    }
+
     void cameraFaultFlagsTheImageStep()
     {
         Inputs in = ready();

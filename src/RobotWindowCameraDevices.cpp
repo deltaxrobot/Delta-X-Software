@@ -159,22 +159,8 @@ void RobotWindow::refreshDetectorControls()
         return;
     const auto inputs = visionInputs();
     m_visionState = VisionWorkflow::evaluate(inputs);
-    const QString& blocked = m_visionState.blocked;
     const bool ready = inputs.sourceReady;
     const int target = inputs.trackingTarget;
-    // A blocked button stays clickable when a step can fix the problem: the
-    // click opens that step instead of starting.
-    const int fix = m_visionState.blockedStep;
-    m_detectorTrackingButton->setEnabled(m_detectorTracking || blocked.isEmpty() || fix >= 0);
-    m_detectorTrackingButton->setToolTip(blocked.isEmpty()
-        ? tr("Send detections to the selected tracking list.")
-        : fix >= 0 ? tr("%1. Click to open the %2 step.").arg(blocked, VisionWorkflow::title(fix))
-                   : blocked);
-    const bool opensSetup = !m_detectorTracking && !blocked.isEmpty() && fix >= 0;
-    m_detectorTrackingButton->setText(m_detectorTracking ? tr("Stop tracking") :
-        opensSetup ? tr("Open %1").arg(VisionWorkflow::title(fix)) : tr("Start tracking"));
-    UiTheme::setControlRole(m_detectorTrackingButton, m_detectorTracking ? QStringLiteral("danger") :
-        opensSetup ? QStringLiteral("primary") : QStringLiteral("success"));
     m_visionPage->ui->cbTrackingThreadForCamera->setEnabled(!m_detectorTracking && cameraEditsAllowed());
     m_visionPage->ui->pbClearDetectObjects->setEnabled(target >= 0 && ObjectModel->rowCount() > 0 &&
                                          !m_detectorTracking && cameraEditsAllowed());
@@ -478,15 +464,14 @@ void RobotWindow::setupCameraDevices(QMenu* menu)
     m_visionPage->ui->pbCapture->hide();
     runRow->addWidget(m_detectorTrackingButton);
     runRow->addStretch();
+    connect(m_visionPage, &VisionPage::selectSourceRequested, m_detectorCamera, &QComboBox::showPopup);
+    connect(m_visionPage, &VisionPage::trackingRequested, this, &RobotWindow::startDetectorTracking);
+    connect(m_visionPage, &VisionPage::setupStepRequested, this, [this](int step, const QString& reason) {
+        selectVisionStep(step);
+        statusBar()->showMessage(reason, 5000);
+    });
     connect(m_detectorTrackingButton, &QPushButton::clicked, this, [this] {
-        // While something is missing, the button leads to the step that fixes it.
-        if (!m_detectorTracking && !m_visionState.blocked.isEmpty()) {
-            if (m_visionState.blockedStep >= 0)
-                selectVisionStep(m_visionState.blockedStep);
-            statusBar()->showMessage(m_visionState.blocked, 5000);
-            return;
-        }
-        startDetectorTracking(!m_detectorTracking);
+        m_visionPage->triggerToolbarAction(m_visionState);
     });
     connect(m_visionPage->ui->cbTrackingThreadForCamera, &QComboBox::currentIndexChanged, this, [this] {
         if (!cameraEditsAllowed() || m_detectorTracking)

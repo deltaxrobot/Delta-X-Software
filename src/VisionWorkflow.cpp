@@ -91,6 +91,30 @@ State evaluate(const Inputs& in)
         state.blocked = text("A program is controlling the cell");
     }
 
+    // A file is a preview source. Never start tracking or switch away from a
+    // camera just because the operator wants to browse available sources.
+    if (in.tracking) {
+        state.action = Action::Stop;
+        state.actionLabel = text("Stop tracking");
+        state.actionHint = text("Stop sending detections to the tracking list.");
+    } else if (!in.editsAllowed) {
+        state.actionLabel = text("Start tracking");
+        state.actionHint = text("A program is controlling the cell");
+    } else if (state.blockedStep == Image) {
+        state.action = testMedia ? Action::OpenFile : Action::SelectSource;
+        state.actionLabel = testMedia ? text("Open file…") : text("Select source");
+        state.actionHint = testMedia ? text("Preview images or a video without tracking.")
+                                     : text("Choose a camera or test media.");
+    } else if (state.blockedStep >= 0) {
+        state.action = Action::GoToStep;
+        state.actionLabel = text("Go to %1").arg(title(state.blockedStep));
+        state.actionHint = state.blocked;
+    } else if (state.blocked.isEmpty()) {
+        state.action = Action::Start;
+        state.actionLabel = text("Start tracking");
+        state.actionHint = text("Send detections to the selected tracking list.");
+    }
+
     auto& run = state.steps[Run];
     if (in.tracking) {
         if (in.trackingReady) {

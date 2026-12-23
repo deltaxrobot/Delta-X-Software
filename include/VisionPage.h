@@ -3,6 +3,8 @@
 #include <QObject>
 #include <memory>
 
+namespace VisionWorkflow { struct State; }
+
 class Object;
 class QRectF;
 
@@ -45,5 +47,12 @@ class VisionPage : public QObject
     // Shows the image size and the zoom of the image viewer.
     void showImageInfo();
 
+    void triggerToolbarAction(const VisionWorkflow::State& state);
+
     const std::unique_ptr<Ui::VisionPage> ui;
+
+  signals:
+    void selectSourceRequested();
+    void setupStepRequested(int step, const QString& reason);
+    void trackingRequested(bool start);
 };
