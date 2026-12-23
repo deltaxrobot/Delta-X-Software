@@ -71,7 +71,7 @@ void VersionManager::setAutomatic(bool enabled)
 
 bool VersionManager::canInstall() const
 {
-#if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64)
+#if defined(Q_OS_WIN) && defined(Q_PROCESSOR_X86_64) && !defined(DELTA_X_WIN7_PORTABLE)
     const QDir dir(QCoreApplication::applicationDirPath());
     return QCoreApplication::applicationFilePath().endsWith("/DeltaRobotSoftware.exe", Qt::CaseInsensitive) &&
            QFileInfo(dir.filePath("BUILD-METADATA.json")).isFile() &&
@@ -101,6 +101,11 @@ void VersionManager::showResult(const QString& message, bool manual)
 void VersionManager::check(bool manual)
 {
     if (m_busy || m_ready) return;
+#ifdef DELTA_X_WIN7_PORTABLE
+    if (manual)
+        showResult(tr("Windows 7 requires a separate portable release."), true);
+    return;
+#endif
     if (!manual && !canInstall()) return;
     m_busy = true;
     m_manual = manual;

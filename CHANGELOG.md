@@ -7,6 +7,9 @@ semantic versioning after the first governed public release.
 
 ### Added
 
+- An experimental Windows 7 SP1 x64 portable build uses a separate download
+  and does not install updates for modern Windows.
+
 - Releases include a macOS package for Apple silicon Macs: a DMG signed with
   the project's Developer ID and notarized by Apple, so Gatekeeper opens it
   without a warning. Open the DMG and drag Delta X Software to Applications.
